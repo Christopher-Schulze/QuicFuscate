@@ -1,8 +1,8 @@
 import { createErrorReporter, installWindowErrorReporting } from "@quicfuscate/error-reporting";
-import { env } from "$env/dynamic/public";
+import { PUBLIC_SENTRY_DSN } from "$app/env/public";
 
 const reporter = createErrorReporter({
-  dsn: env.PUBLIC_SENTRY_DSN,
+  dsn: PUBLIC_SENTRY_DSN,
   environment: "admin",
 });
 

@@ -396,7 +396,7 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |   |   |-- .npmrc
 |   |   |-- package.json
 |   |   |-- playwright.config.ts
-|   |   |-- svelte.config.js
+|   |   |-- sveltekit.config.js
 |   |   |-- src
 |   |   |   |-- app.css
 |   |   |   |-- app.d.ts
@@ -447,7 +447,7 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |   |   |-- .npmrc
 |   |   |-- package.json
 |   |   |-- playwright.config.ts
-|   |   |-- svelte.config.js
+|   |   |-- sveltekit.config.js
 |   |   |-- src
 |   |   |   |-- app.css
 |   |   |   |-- app.d.ts

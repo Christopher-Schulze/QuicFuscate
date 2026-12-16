@@ -141,36 +141,32 @@ else:
     alternate_scanner = {"status": "ERROR", "detail": scan_text[-500:]}
     errors.append(f"bun pm scan failed outside the approved unavailable state: {scan_text[-500:]}")
 
-expected_overrides = {
-    "cookie": "0.7.2",
-    "esbuild": "0.28.1",
-    "nanoid": "3.3.18",
-    "picomatch": "4.0.4",
-    "postcss": "8.5.23",
-    "undici": "7.29.0",
-    "vite": "7.3.6",
-}
+# SvelteKit 3 / Vite 8 resolve every formerly pinned transitive package
+# (cookie, esbuild, nanoid, picomatch, postcss, undici, vite) to a patched
+# release on their own; a root override would now force versions below the
+# ranges those packages require.
+expected_overrides = {}
 expected_workspace_versions = {
     "apps/svelte-admin/package.json": {
         "@playwright/test": playwright_version,
-        "@sveltejs/kit": "^2.70.2",
+        "@sveltejs/kit": "^3.5.3",
         "@types/node": "22.20.1",
-        "svelte": "^5.56.8",
-        "vite": "^7.3.6",
-        "vitest": "^4.1.11",
+        "svelte": "^5.61.1",
+        "vite": "^8.4.4",
+        "vitest": "^4.1.12",
     },
     "apps/svelte-desktop/package.json": {
         "@playwright/test": playwright_version,
-        "@sveltejs/kit": "^2.70.2",
+        "@sveltejs/kit": "^3.5.3",
         "@types/node": "22.20.1",
-        "svelte": "^5.56.8",
-        "vite": "^7.3.6",
-        "vitest": "^4.1.11",
+        "svelte": "^5.61.1",
+        "vite": "^8.4.4",
+        "vitest": "^4.1.12",
     },
     "packages/ui/package.json": {
-        "svelte": "^5.56.8",
-        "vite": "^7.3.6",
-        "vitest": "^4.1.11",
+        "svelte": "^5.61.1",
+        "vite": "^8.4.4",
+        "vitest": "^4.1.12",
     },
 }
 
