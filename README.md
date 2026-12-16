@@ -491,9 +491,9 @@ Release artifacts are built only for `v*` tags or an explicit manual workflow di
 
 ## Releases
 
-This project is published as open source plus CI-built GitHub Release artifacts. The current public release is [`v0.5.0`](https://github.com/Christopher-Schulze/QuicFuscate/releases/tag/v0.5.0). The root package version is `0.5.0`.
+This project is published as open source plus CI-built GitHub Release artifacts. The current public release is [`v0.6.1`](https://github.com/Christopher-Schulze/QuicFuscate/releases/tag/v0.6.1). The root package version is `0.6.1`.
 
-Tagged releases build native x86_64 and ARM64 Linux server bundles and signed Tauri desktop artifacts. Windows MSI publication is required; macOS and Linux desktop jobs are non-blocking and appear only when their signed updater artifacts are available.
+Tagged releases build native x86_64 and ARM64 Linux server bundles and signed Tauri desktop artifacts. All three desktop platforms (macOS, Windows, Linux) are required: a tag publishes only when every signed updater artifact is present.
 
 Desktop updater behavior in this release:
 - Integrated but disabled by default.
@@ -510,7 +510,6 @@ Security and hardening references for this release:
 - Architecture and release wiring map: `docs/MAP.md`
 
 Known release limitations:
-- macOS and Linux desktop artifacts can be absent when their optional release jobs fail.
 - Desktop updater activation remains an explicit runtime decision even when a signed artifact exists.
 
 Release packaging helper:
