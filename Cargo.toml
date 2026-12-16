@@ -48,7 +48,7 @@ version = "0.6.0"
 edition = "2021"
 authors = ["QuicFuscate Team"]
 license = "MIT"
-license-file = "docs/LICENSE"
+license-file = "LICENSE"
 
 [package]
 name = "quicfuscate"

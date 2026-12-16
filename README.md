@@ -1,4 +1,4 @@
-**Quick Links:** [Documentation](./docs/DOCUMENTATION.md) | [Contributing](./docs/CONTRIBUTING.md) | [Security](./SECURITY.md) | [Scripts Reference](./docs/DOCUMENTATION.md#scripts-reference) | [Configuration](./config/quicfuscate.toml) | [License](./docs/LICENSE)
+**Quick Links:** [Documentation](./docs/DOCUMENTATION.md) | [Contributing](./docs/CONTRIBUTING.md) | [Security](./SECURITY.md) | [Scripts Reference](./docs/DOCUMENTATION.md#scripts-reference) | [Configuration](./config/quicfuscate.toml) | [License](./LICENSE)
 
 <br><br>
 
@@ -528,7 +528,7 @@ We welcome contributions from the community. Please read our guidelines before o
 
 This project is licensed under the MIT License. You are free to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the terms of the MIT License. 
 
-See [LICENSE](./docs/LICENSE) for details.
+See [LICENSE](./LICENSE) for details.
 
 ## Important Notice
 
