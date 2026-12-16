@@ -322,8 +322,10 @@ jobs:
       - name: Verify signed Linux updater artifacts
         shell: bash
         run: |
-          bundle_count=$(find target/release/bundle -type f -name '*.AppImage' | wc -l | tr -d ' ')
-          signature_count=$(find target/release/bundle -type f -name '*.AppImage.sig' | wc -l | tr -d ' ')
+          # tauri-bundler 2.11 keeps its linuxdeploy AppImages in
+          # bundle/appimage/tools, so only the top level holds the product.
+          bundle_count=$(find target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | wc -l | tr -d ' ')
+          signature_count=$(find target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage.sig' | wc -l | tr -d ' ')
           test "$bundle_count" -eq 1 || { echo "expected one Linux updater bundle, found $bundle_count" >&2; exit 1; }
           test "$signature_count" -eq 1 || { echo "expected one Linux updater signature, found $signature_count" >&2; exit 1; }
       - name: Upload Linux bundle
@@ -338,8 +340,8 @@ jobs:
           path: |
             target/release/bundle/**/*.deb
             target/release/bundle/**/*.deb.sig
-            target/release/bundle/**/*.AppImage
-            target/release/bundle/**/*.AppImage.sig
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/appimage/*.AppImage.sig
           if-no-files-found: error
 
   desktop-windows:
