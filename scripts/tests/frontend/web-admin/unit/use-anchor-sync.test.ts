@@ -49,6 +49,54 @@ function makeElement(rect: Partial<DOMRect> = {}): HTMLDivElement {
   return el;
 }
 
+function rectOf(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    left, top, right: left + width, bottom: top + height,
+    width, height, x: left, y: top,
+    toJSON: () => ({}),
+  };
+}
+
+/** Element whose reported rect can change between syncs, like a real layout. */
+function makeMovableElement<T extends HTMLElement>(el: T, initial: DOMRect): { el: T; moveTo: (rect: DOMRect) => void } {
+  let current = initial;
+  el.getBoundingClientRect = () => current;
+  return { el, moveTo: (rect) => { current = rect; } };
+}
+
+type ObserverRecord = {
+  callback: ResizeObserverCallback;
+  observed: Element[];
+  disconnects: number;
+};
+
+/** Replaces the browser ResizeObserver and exposes every instance the helper creates. */
+function installResizeObserver(): { records: ObserverRecord[]; restore: () => void } {
+  const records: ObserverRecord[] = [];
+  const original = globalThis.ResizeObserver;
+  class RecordingResizeObserver {
+    private readonly record: ObserverRecord;
+    constructor(callback: ResizeObserverCallback) {
+      this.record = { callback, observed: [], disconnects: 0 };
+      records.push(this.record);
+    }
+    observe(target: Element): void { this.record.observed.push(target); }
+    unobserve(): void {}
+    disconnect(): void { this.record.disconnects += 1; }
+  }
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    configurable: true, writable: true, value: RecordingResizeObserver,
+  });
+  return {
+    records,
+    restore: () => {
+      Object.defineProperty(globalThis, "ResizeObserver", {
+        configurable: true, writable: true, value: original,
+      });
+    },
+  };
+}
+
 describe("useAnchorSync", () => {
   beforeEach(() => {
     setAnchorMock.mockReset();
@@ -161,5 +209,89 @@ describe("useAnchorSync", () => {
       value: OriginalResizeObserver,
     });
     document.body.removeChild(el);
+  });
+
+  test("re-syncs from the new rect when a nested scroller scrolls", () => {
+    const scroller = document.createElement("div");
+    const { el, moveTo } = makeMovableElement(document.createElement("div"), rectOf(20, 100, 60, 40));
+    scroller.appendChild(el);
+    document.body.appendChild(scroller);
+
+    const cleanup = useAnchorSync(el);
+    setAnchorMock.mockClear();
+
+    // Scroll events do not bubble, so only the capturing window listener sees
+    // a scroll that happens inside a nested container.
+    moveTo(rectOf(20, 30, 60, 40));
+    scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+
+    expect(setAnchorMock).toHaveBeenCalledTimes(1);
+    expect(setAnchorMock).toHaveBeenCalledWith({ x: 50, y: 50 });
+
+    if (cleanup) cleanup();
+    document.body.removeChild(scroller);
+  });
+
+  test("observes the element and its main container and re-syncs on observer callbacks", () => {
+    const observer = installResizeObserver();
+    const mainHandle = makeMovableElement(document.createElement("main"), rectOf(0, 0, 400, 300));
+    const { el, moveTo } = makeMovableElement(document.createElement("div"), rectOf(10, 20, 60, 40));
+    mainHandle.el.appendChild(el);
+    document.body.appendChild(mainHandle.el);
+
+    const cleanup = useAnchorSync(el);
+
+    expect(observer.records).toHaveLength(1);
+    expect(observer.records[0].observed).toEqual([el, mainHandle.el]);
+
+    setAnchorMock.mockClear();
+    mainHandle.moveTo(rectOf(100, 0, 600, 300));
+    moveTo(rectOf(110, 60, 60, 20));
+    observer.records[0].callback([], observer.records[0] as unknown as ResizeObserver);
+
+    // x follows the resized main (100 + 600 / 2), y follows the moved element (60 + 20 / 2).
+    expect(setAnchorMock).toHaveBeenCalledTimes(1);
+    expect(setAnchorMock).toHaveBeenCalledWith({ x: 400, y: 70 });
+
+    if (cleanup) cleanup();
+    observer.restore();
+    document.body.removeChild(mainHandle.el);
+  });
+
+  test("observes only the element when it has no main container", () => {
+    const observer = installResizeObserver();
+    const { el } = makeMovableElement(document.createElement("div"), rectOf(0, 0, 50, 50));
+    document.body.appendChild(el);
+
+    const cleanup = useAnchorSync(el);
+
+    expect(observer.records[0].observed).toEqual([el]);
+
+    if (cleanup) cleanup();
+    observer.restore();
+    document.body.removeChild(el);
+  });
+
+  test("cleanup stops the scroll path and disconnects its observer exactly once", () => {
+    const observer = installResizeObserver();
+    const scroller = document.createElement("div");
+    const { el, moveTo } = makeMovableElement(document.createElement("div"), rectOf(0, 0, 100, 100));
+    scroller.appendChild(el);
+    document.body.appendChild(scroller);
+
+    const cleanup = useAnchorSync(el);
+    if (cleanup) cleanup();
+    setAnchorMock.mockClear();
+
+    moveTo(rectOf(0, 500, 100, 100));
+    scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+    window.dispatchEvent(new Event("scroll"));
+
+    expect(setAnchorMock).not.toHaveBeenCalled();
+    expect(observer.records).toHaveLength(1);
+    expect(observer.records[0].disconnects).toBe(1);
+
+    observer.restore();
+    document.body.removeChild(scroller);
   });
 });
