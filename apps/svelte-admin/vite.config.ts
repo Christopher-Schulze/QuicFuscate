@@ -2,6 +2,8 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
+import kitConfig from "./sveltekit.config.js";
+
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +27,7 @@ export default defineConfig({
   define: {
     __RELEASE_VERSION__: JSON.stringify(releaseVersion()),
   },
-  plugins: [tailwindcss(), sveltekit()],
+  plugins: [tailwindcss(), sveltekit(kitConfig)],
   server: {
     proxy: {
       "/api": {

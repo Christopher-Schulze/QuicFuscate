@@ -5,6 +5,8 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import { configDefaults, defineConfig } from "vitest/config";
 
+import kitConfig from "./sveltekit.config.js";
+
 const workspaceRoot = resolve(__dirname, "../..");
 const desktopUnitTestRoot = resolve(workspaceRoot, "scripts/tests/frontend/desktop/unit");
 const jestDomVitestPath = fileURLToPath(import.meta.resolve("@testing-library/jest-dom/vitest"));
@@ -29,7 +31,7 @@ export default defineConfig({
   define: {
     __RELEASE_VERSION__: JSON.stringify(releaseVersion()),
   },
-  plugins: [sveltekit(), svelteTesting()],
+  plugins: [sveltekit(kitConfig), svelteTesting()],
   resolve: {
     conditions: ["browser"],
     alias: {
