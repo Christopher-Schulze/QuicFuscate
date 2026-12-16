@@ -103,27 +103,16 @@ if vulnerability_count != 0:
 
 expected = {
     # RUSTSEC-2024-0411..0420 (GTK3 bindings family) were withdrawn from the
-    # advisory database on 2026-08-14; cargo-audit no longer reports them.
-    ("unmaintained", "RUSTSEC-2025-0057", "fxhash", "0.2.1"): "Tauri URL selector parser chain; transitive and no patched release is listed.",
+    # advisory database on 2026-08-14. The Tauri 2.13 / wry 0.58 stack no
+    # longer pulls fxhash, proc-macro-error, the unic-* crates, glib 0.18, or
+    # rand 0.7, so their former entries are gone from the locked graph.
+    ("unmaintained", "RUSTSEC-2025-0141", "bincode", "1.3.3"): "maybenot 2.2.2 (latest) machine serialization; transitive and no patched release is listed.",
     ("unmaintained", "RUSTSEC-2024-0436", "paste", "1.0.15"): "specta proc-macro chain (Tauri-Specta bindings); transitive and no patched release is listed.",
-    ("unmaintained", "RUSTSEC-2024-0370", "proc-macro-error", "1.0.4"): "GTK3 macro build chain; transitive and no patched release is listed.",
-    ("unmaintained", "RUSTSEC-2025-0081", "unic-char-property", "0.9.0"): "Tauri URLPattern parser chain; transitive and no patched release is listed.",
-    ("unmaintained", "RUSTSEC-2025-0075", "unic-char-range", "0.9.0"): "Tauri URLPattern parser chain; transitive and no patched release is listed.",
-    ("unmaintained", "RUSTSEC-2025-0080", "unic-common", "0.9.0"): "Tauri URLPattern parser chain; transitive and no patched release is listed.",
-    ("unmaintained", "RUSTSEC-2025-0100", "unic-ucd-ident", "0.9.0"): "Tauri URLPattern parser chain; transitive and no patched release is listed.",
-    ("unmaintained", "RUSTSEC-2025-0098", "unic-ucd-version", "0.9.0"): "Tauri URLPattern parser chain; transitive and no patched release is listed.",
-    ("unsound", "RUSTSEC-2024-0429", "glib", "0.18.5"): "Patched >=0.20.0 exists, but the pinned GTK3 0.18 stack requires glib 0.18.5 and cannot consume that ABI line.",
-    ("unsound", "RUSTSEC-2026-0097", "rand", "0.7.3"): "Patched rand >=0.8.6 exists, but phf_generator 0.8 requires rand ^0.7 and no compatible rand 0.7 patch is listed.",
+    ("unmaintained", "RUSTSEC-2026-0441", "pin-utils", "0.1.0"): "hyper 1.x client chain (reqwest, updater); transitive and no patched release is listed.",
+    ("unmaintained", "RUSTSEC-2026-0173", "proc-macro-error2", "2.0.1"): "hax-lib-macros 0.3.7 via core-models 0.0.7 (libcrux, hpke-rs); build-time proc-macro, transitive and no patched release is listed.",
 }
 
-blocked_patches = {
-    ("unsound", "RUSTSEC-2024-0429", "glib", "0.18.5"): {">=0.20.0"},
-    ("unsound", "RUSTSEC-2026-0097", "rand", "0.7.3"): {
-        ">=0.10.1",
-        "<0.10.0, >=0.9.3",
-        "<0.9.0, >=0.8.6",
-    },
-}
+blocked_patches = {}
 
 warnings = audit.get("warnings", {})
 actual = set()

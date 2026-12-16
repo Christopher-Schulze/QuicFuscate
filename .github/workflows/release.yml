@@ -241,7 +241,7 @@ jobs:
         with:
           bun-version: "1.4.0"
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "2.11.4" --locked
+        run: cargo install tauri-cli --version "2.13.1" --locked
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Build desktop frontend for locked Tauri gate
@@ -297,7 +297,7 @@ jobs:
         with:
           bun-version: "1.4.0"
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "2.11.4" --locked
+        run: cargo install tauri-cli --version "2.13.1" --locked
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update
@@ -362,7 +362,7 @@ jobs:
         with:
           bun-version: "1.4.0"
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "2.11.4" --locked
+        run: cargo install tauri-cli --version "2.13.1" --locked
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
       - name: Build desktop frontend for locked Tauri gate
