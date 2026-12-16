@@ -4254,6 +4254,7 @@ For the broader script inventory and repository-wide file index, use `docs/MAP.m
 - `analysis-suite-matrix.sh` - Test/benchmark suite matrix report generation
 
 #### Library (`scripts/tests/lib/`)
+- `admin-socket-request.py` - Sends one JSON command to the server admin Unix socket and prints the reply. The netns proofs use it instead of netcat, because the AppArmor profile that Ubuntu 26.04 ships for `nc.openbsd` denies connects to a socket bound inside the mount namespace of `ip netns exec`.
 - `lib-common.sh` - Shared helpers (logging, typed JSON serialization and validation, create-new artifact ownership, environment detection, array-safe Cargo execution, and bounded harness-input validation)
 
 #### Tests (`scripts/tests/`)

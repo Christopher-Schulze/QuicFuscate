@@ -252,7 +252,7 @@ EOF
 }
 
 issue_qkey() {
-  printf '{"cmd":"qkey"}\n' | nc -U "$ADMIN_SOCKET" | python3 -c \
+  python3 "$SCRIPT_DIR/lib/admin-socket-request.py" "$ADMIN_SOCKET" '{"cmd":"qkey"}' | python3 -c \
     'import json,sys; response=json.load(sys.stdin); assert response["success"]; print(response["data"]["qkey"])'
 }
 

@@ -446,25 +446,10 @@ start_server() {
   SERVER_PID=$!
 }
 
-# Sends one admin command and prints the reply. Python is used instead of
-# netcat because the AppArmor profile that Ubuntu 26.04 ships for nc.openbsd
-# denies the connect: the server binds the socket inside the mount namespace
-# of `ip netns exec`, which the profile sees as a disconnected path.
+# Sends one admin command and prints the reply. The shared Python client is
+# used because Ubuntu 26.04 denies netcat on this socket through AppArmor.
 admin_request() {
-  local admin_socket="$1"
-  local command="$2"
-  python3 -c 'import socket, sys
-with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-    client.settimeout(2)
-    client.connect(sys.argv[1])
-    client.sendall(sys.argv[2].encode() + b"\n")
-    reply = bytearray()
-    while True:
-        chunk = client.recv(65536)
-        if not chunk:
-            break
-        reply += chunk
-sys.stdout.write(reply.decode())' "$admin_socket" "$command"
+  python3 "$SCRIPT_DIR/lib/admin-socket-request.py" "$1" "$2"
 }
 
 wait_for_qkey() {

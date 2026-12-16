@@ -323,7 +323,7 @@ wait_for_qkey() {
   local socket="$1" qkey=""
   for ((attempt = 0; attempt < STARTUP_TIMEOUT; attempt++)); do
     if [ -S "$socket" ]; then
-      qkey="$(printf '%s\n' '{"cmd":"qkey"}' | nc -w 1 -U "$socket" 2>/dev/null | \
+      qkey="$(python3 "$SCRIPT_DIR/lib/admin-socket-request.py" "$socket" '{"cmd":"qkey"}' 2>/dev/null | \
         python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["qkey"])' 2>/dev/null || true)"
       [ -n "$qkey" ] && { printf '%s' "$qkey"; return 0; }
     fi

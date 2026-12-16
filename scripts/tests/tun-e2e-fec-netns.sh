@@ -13,7 +13,7 @@
 #   - No panics or crashes.
 #
 # Requirements: root, Linux, iproute2, tc-netem, coreutils timeout, openssl,
-# python3, nc, iperf3.
+# python3, iperf3.
 # Run on the target server (e.g. omega).
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -267,7 +267,7 @@ fi
 [ -x "$B" ] || fatal "release artifact is not executable: $B"
 [ -r "$CA" ] || fatal "CA certificate is not readable: $CA"
 [ -r "$CA_KEY" ] || fatal "CA key is not readable: $CA_KEY"
-for required_command in flock ip iperf3 nc openssl ping python3 sha256sum tc timeout; do
+for required_command in flock ip iperf3 openssl ping python3 sha256sum tc timeout; do
     command -v "$required_command" >/dev/null 2>&1 \
         || fatal "required command is not available: $required_command"
 done
@@ -390,7 +390,7 @@ start_client() {
 }
 
 get_qkey() {
-    echo '{"cmd":"qkey"}' | nc -U "$ADMIN_SOCKET" 2>/dev/null | \
+    python3 "$SCRIPT_DIR/lib/admin-socket-request.py" "$ADMIN_SOCKET" '{"cmd":"qkey"}' 2>/dev/null | \
         python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["data"]["qkey"])' 2>/dev/null
 }
 
