@@ -441,8 +441,8 @@ impl UringRecvBatch {
             }
         }
         let submit_result = if posted > 0 { ring.submit() } else { Ok(0) };
-        for idx in 0..posted as usize {
-            self.armed[idx] = true;
+        for armed in self.armed.iter_mut().take(posted as usize) {
+            *armed = true;
         }
         submit_result?;
         if posted < self.depth {

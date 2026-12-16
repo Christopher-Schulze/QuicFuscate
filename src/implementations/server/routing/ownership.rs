@@ -478,7 +478,7 @@ impl RoutingManager {
                 )));
             }
         }
-        let contents = std::fs::read_to_string(&path).map_err(|error| {
+        let contents = std::fs::read_to_string(path).map_err(|error| {
             RoutingError::CommandFailed(format!(
                 "read durable firewall ownership {}: {error}",
                 path.display()
