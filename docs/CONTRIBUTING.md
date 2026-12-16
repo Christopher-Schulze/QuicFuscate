@@ -220,4 +220,4 @@ For inquiries, open a GitHub issue or write to the public email listed on the re
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](./LICENSE) for details.
+This project is licensed under the MIT License. See [LICENSE](../LICENSE) for details.

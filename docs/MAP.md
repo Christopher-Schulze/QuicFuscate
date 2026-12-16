@@ -346,6 +346,7 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |-- AGENTS.md
 |-- Cargo.lock
 |-- Cargo.toml
+|-- LICENSE
 |-- README.md
 |-- SECURITY.md
 |-- archive
@@ -522,7 +523,6 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |-- docs
 |   |-- CONTRIBUTING.md
 |   |-- DOCUMENTATION.md
-|   |-- LICENSE
 |   |-- MAP.md
 |   |-- todo.md
 |   `-- todo/
