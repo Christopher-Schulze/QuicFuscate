@@ -449,13 +449,19 @@ start_server() {
 wait_for_qkey() {
   local admin_socket="$1"
   local log_path="$2"
+  local admin_reply=""
+  local admin_client_error=""
+  local admin_client_status=0
   QKEY=""
   for ((attempt = 0; attempt < STARTUP_TIMEOUT; attempt++)); do
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then
       break
     fi
     if [ -S "$admin_socket" ]; then
-      QKEY=$(echo '{"cmd":"qkey"}' | nc -w 1 -U "$admin_socket" 2>/dev/null | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["data"]["qkey"])' 2>/dev/null)
+      admin_client_error="$CERT_DIR/admin-client.stderr"
+      admin_reply=$(echo '{"cmd":"qkey"}' | nc -w 1 -U "$admin_socket" 2>"$admin_client_error")
+      admin_client_status=$?
+      QKEY=$(printf '%s' "$admin_reply" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["data"]["qkey"])' 2>/dev/null)
       if [ -n "$QKEY" ]; then
         break
       fi
@@ -465,6 +471,20 @@ wait_for_qkey() {
   echo "qkey len: ${#QKEY}"
   if [ -z "$QKEY" ]; then
     cat "$log_path" >&2
+    # The issuance loop discards client errors while the server starts. Report
+    # the last attempt so a refused connection, a silent server and a rejected
+    # command are distinguishable. No QKey was parsed, so the reply holds none.
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      echo "admin diagnostics: server process $SERVER_PID is alive" >&2
+    else
+      echo "admin diagnostics: server process $SERVER_PID exited" >&2
+    fi
+    echo "admin diagnostics: socket $(ls -l "$admin_socket" 2>&1)" >&2
+    echo "admin diagnostics: last qkey client exit=$admin_client_status reply_bytes=${#admin_reply} reply=${admin_reply:0:200}" >&2
+    if [ -s "$admin_client_error" ]; then
+      echo "admin diagnostics: last qkey client stderr: $(head -c 400 "$admin_client_error")" >&2
+    fi
+    echo "admin diagnostics: status probe reply=$(echo '{"cmd":"status"}' | nc -w 5 -U "$admin_socket" 2>&1 | head -c 200)" >&2
     fail "could not issue QKey from admin socket $admin_socket"
   fi
 }
