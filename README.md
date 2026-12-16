@@ -38,6 +38,8 @@
 - [Project Status](#project-status)
   - [Surface Maturity](#surface-maturity)
   - [Feature Status Highlights](#feature-status-highlights)
+  - [Development and Review Transparency](#development-and-review-transparency)
+  - [Reviewer Truth Snapshot](#reviewer-truth-snapshot)
   - [Security Review Fast Path](#security-review-fast-path)
   - [Quality Evidence Snapshot](#quality-evidence-snapshot)
   - [Code Layout](#code-layout)
@@ -51,6 +53,8 @@
   - [Configuration](#configuration)
 - [Continuous Integration](#continuous-integration)
 - [Releases](#releases)
+  - [Downloads](#downloads)
+- [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
 - [Important Notice](#important-notice)
@@ -220,7 +224,7 @@ Development focuses on hardening and operational validation across all runtime s
 ### Surface Maturity
 - **Protocol core (`src/`)**: production runtime under active hardening and validation.
 - **Desktop app (`apps/svelte-desktop` + `apps/tauri/src-tauri`)**: Svelte 5 desktop UI with native Tauri runtime bridge. Under active development with test-driven validation.
-- **Web admin (`apps/svelte-admin`)**: Svelte 5 admin and control panel with full test coverage. Under active development with test-driven validation.
+- **Web admin (`apps/svelte-admin`)**: Svelte 5 admin and control panel with unit and end-to-end test coverage. Under active development with test-driven validation.
 - **Shared packages (`packages/ui`, `packages/theme`)**: reusable Svelte 5 components and CSS tokens shared between desktop and admin UIs.
 
 ### Feature Status Highlights
@@ -474,17 +478,19 @@ FEC mode mapping note:
 
 ## Continuous Integration
 
-GitHub Actions build and test the project on Linux and macOS. CI runs:
-- Rust core: `cargo clippy --workspace --all-targets`, `cargo build --release`, `cargo test --workspace --all-targets`
-- Rust feature matrix: dedicated tests for default and simd-selfcheck configurations; rust-tests coverage remains in the full workspace test job
-- Svelte apps: `bun run check`, `bun run test:unit`, `bun run test:e2e` for `apps/svelte-admin` and `apps/svelte-desktop`
-- Desktop native backend: build the existing `apps/svelte-desktop` bundle for Tauri context, then run `cargo check` and `cargo test` in `apps/tauri/src-tauri`
-- Clippy feature matrix: multiple feature combinations (unsafe_rust, simd-selfcheck, internal_wiedemann, io_uring) via `.github/workflows/clippy-matrix.yml`
+GitHub Actions run on every push and pull request to `main`, on macOS and Linux runners. The required set in `.github/workflows/ci.yml`:
+- Rust core (macOS): `cargo clippy --workspace --all-targets --locked --features rust-tests -- -D warnings`, `cargo test --workspace --lib --features rust-tests --locked`, plus the privilege, memory-lock, and TLS negative-proof suite
+- Linux transport: `io_uring` transport suites with `--features "rust-tests io_uring"`
+- Linux end-to-end: release binaries exercised through a privileged network-namespace TUN tunnel (`scripts/tests/tun-e2e-netns.sh`), including a fail-closed proof against a standard peer
+- Frontend dependency security: `scripts/audits/verify-frontend-dependencies.sh`
+- Svelte apps: `bun run check` and `bun run test:unit` for `apps/svelte-admin` and `apps/svelte-desktop`, shared UI unit tests, production bundles with a size budget
+- Browser end-to-end: Playwright `bun run test:e2e` for both apps
+- Desktop native backend: `cargo clippy` and `cargo test` in `apps/tauri/src-tauri`
 
-See `.github/workflows/ci.yml`, `.github/workflows/clippy-matrix.yml`, and `.github/workflows/release.yml` for the full workflows. To reproduce CI-specific static checks locally run:
+The Clippy feature matrix (`.github/workflows/clippy-matrix.yml`), extended fuzzing (`.github/workflows/fuzz-scheduled.yml`), and the Windows Wintun end-to-end run (`.github/workflows/windows-omega-e2e.yml`) are manual-dispatch workflows and are not part of the required push set. To reproduce the CI lint step locally run:
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked --features rust-tests -- -D warnings
 ```
 
 Release artifacts are built only for `v*` tags or an explicit manual workflow dispatch, not for ordinary `main` pushes.
@@ -494,6 +500,18 @@ Release artifacts are built only for `v*` tags or an explicit manual workflow di
 This project is published as open source plus CI-built GitHub Release artifacts. The current public release is [`v0.6.1`](https://github.com/Christopher-Schulze/QuicFuscate/releases/tag/v0.6.1). The root package version is `0.6.1`.
 
 Tagged releases build native x86_64 and ARM64 Linux server bundles and signed Tauri desktop artifacts. All three desktop platforms (macOS, Windows, Linux) are required: a tag publishes only when every signed updater artifact is present.
+
+### Downloads
+
+Each release on the [Releases page](https://github.com/Christopher-Schulze/QuicFuscate/releases/latest) carries:
+
+| Target | Asset |
+|--------|-------|
+| Linux server, x86_64 and ARM64 | `quicfuscate-server-bundle-*.tar.gz` |
+| macOS desktop (Apple Silicon) | `QuicFuscate_<version>_aarch64.dmg` |
+| Windows desktop (x64) | `QuicFuscate_<version>_x64_en-US.msi` |
+| Linux desktop (x86_64) | `QuicFuscate_<version>_amd64.AppImage`, `QuicFuscate_<version>_amd64.deb` |
+| Integrity | `checksums-sha256.txt` with detached signature `checksums-sha256.txt.sig` |
 
 Desktop updater behavior in this release:
 - Integrated but disabled by default.
@@ -518,6 +536,10 @@ Release packaging helper:
 ```
 This creates a clean source archive under `scripts/out/releases/source/` and excludes transient artifacts.
 
+## Roadmap
+
+Planned work after `v0.6.1`, including the mobile clients for iOS and Android, is tracked in the pinned [roadmap issue](https://github.com/Christopher-Schulze/QuicFuscate/issues/308).
+
 ## Contributing
 
 We welcome contributions from the community. Please read our guidelines before opening an issue or pull request:
@@ -529,7 +551,7 @@ We welcome contributions from the community. Please read our guidelines before o
 
 ## License
 
-This project is licensed under the MIT License. You are free to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the terms of the MIT License. 
+This project is licensed under the MIT License. You are free to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the terms of the MIT License.
 
 See [LICENSE](./LICENSE) for details.
 
