@@ -22,6 +22,8 @@ allow = [
   "BSD-2-Clause",
   "BSD-3-Clause",
   "ISC",
+  # hpke-rs (qf-hpke ECH provider) is MPL-2.0; file-level copyleft, unmodified upstream.
+  "MPL-2.0",
   "Unicode-3.0",
   "CDLA-Permissive-2.0",
   "Zlib",
@@ -58,6 +60,22 @@ skip = [
     { crate = "windows_x86_64_gnu" },
     { crate = "windows_x86_64_gnullvm" },
     { crate = "windows_x86_64_msvc" },
+    # hpke-rs 0.8 (qf-hpke) moved to the RustCrypto digest 0.11 generation and
+    # rand 0.10, while the protocol core and maybenot stay on digest 0.10 and
+    # rand 0.9. core-models 0.0.7 still pins hax-lib 0.3 next to libcrux's
+    # hax-lib 0.4. No compatible unification exists upstream; TODO-755.
+    { crate = "block-buffer" },
+    { crate = "cpufeatures" },
+    { crate = "digest" },
+    { crate = "hax-lib" },
+    { crate = "hax-lib-macros" },
+    { crate = "hax-lib-macros-types" },
+    { crate = "hkdf" },
+    { crate = "hmac" },
+    { crate = "rand" },
+    { crate = "rand_chacha" },
+    { crate = "sha2" },
+    { crate = "syn" },
 ]
 wildcards = "allow"
 highlight = "all"

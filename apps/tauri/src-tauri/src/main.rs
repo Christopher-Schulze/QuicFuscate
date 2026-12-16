@@ -1943,11 +1943,11 @@ fn apply_tray_icon_for_theme(app: &tauri::AppHandle, theme: Theme) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
+    // We control black/white explicitly for all platforms: `set_icon` draws the
+    // image as-is and never as a macOS template.
     if let Some(icon) = tray_icon_for_theme(theme) {
         let _ = tray.set_icon(Some(icon));
     }
-    // We control black/white explicitly for all platforms.
-    let _ = tray.set_icon_as_template(false);
 }
 
 fn settings_general_bool(settings: &serde_json::Value, key: &str, default: bool) -> bool {
@@ -2483,8 +2483,7 @@ fn main() {
             let tray = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .show_menu_on_left_click(true)
-                .tooltip("QuicFuscate")
-                .icon_as_template(false);
+                .tooltip("QuicFuscate");
             let tray = if let Some(icon) = tray_icon_for_theme(system_theme_for_tray(&app_handle))
                 .or_else(|| app.default_window_icon().cloned())
             {

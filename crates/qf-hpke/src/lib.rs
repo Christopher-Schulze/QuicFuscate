@@ -12,7 +12,7 @@
 
 use hpke_rs::hpke_types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs::{Hpke as RsHpke, Mode};
-use hpke_rs_crypto::HpkeCrypto;
+use hpke_rs_crypto::{HpkeCrypto, HpkeDefaultPrng};
 use hpke_rs_rust_crypto::HpkeRustCrypto;
 use rustls::crypto::hpke::{
     EncapsulatedSecret, Hpke, HpkeOpener, HpkePrivateKey, HpkePublicKey, HpkeSealer, HpkeSuite,
@@ -130,7 +130,7 @@ impl Hpke for RustCryptoHpke {
     }
 
     fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error> {
-        let mut prng = Backend::prng();
+        let mut prng = Backend::try_prng().map_err(|error| map_err(error.into()))?;
         let (public_key, private_key) =
             Backend::kem_key_gen(self.kem, &mut prng).map_err(|error| map_err(error.into()))?;
         Ok((HpkePublicKey(public_key), HpkePrivateKey::from(private_key)))

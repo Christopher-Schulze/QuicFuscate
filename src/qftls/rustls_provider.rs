@@ -1442,10 +1442,16 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
         }
         Ok(())
     }
-    fn provide_quic_data(&mut self, _level: Level, data: &[u8]) -> Result<(), ConnectionError> {
+    fn provide_quic_data(&mut self, level: Level, data: &[u8]) -> Result<(), ConnectionError> {
         self.bytes_received += data.len();
+        // rustls rejects a handshake message that spans packet number spaces.
+        let space = match level {
+            Level::Initial => rustls::quic::Space::Initial,
+            Level::Handshake => rustls::quic::Space::Handshake,
+            Level::EarlyData | Level::Application => rustls::quic::Space::ApplicationData,
+        };
         self.connection
-            .read_hs(data)
+            .read_hs_in_space(data, space)
             .map_err(|e| ConnectionError::TlsError(format!("Read handshake error: {}", e)))?;
         self.flush_handshake_io()?;
         Ok(())

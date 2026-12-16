@@ -95,6 +95,28 @@ skip = [
   { crate = "wasi" },
   { crate = "winnow" },
   { crate = "winreg" },
+  # hpke-rs 0.8 (qf-hpke) moved to the RustCrypto digest 0.11 generation while
+  # the protocol core stays on digest 0.10; core-models 0.0.7 still pins
+  # hax-lib 0.3 next to libcrux's hax-lib 0.4.
+  { crate = "block-buffer" },
+  { crate = "cpufeatures" },
+  { crate = "digest" },
+  { crate = "hax-lib" },
+  { crate = "hax-lib-macros" },
+  { crate = "hax-lib-macros-types" },
+  { crate = "hkdf" },
+  { crate = "hmac" },
+  { crate = "sha2" },
+  # Tauri 2.13 / wry 0.58 ship windows 0.62 next to the windows 0.61 line of
+  # other Windows-only crates, plus split libloading and system-deps lines.
+  { crate = "libloading" },
+  { crate = "system-deps" },
+  { crate = "windows" },
+  { crate = "windows-collections" },
+  { crate = "windows-core" },
+  { crate = "windows-future" },
+  { crate = "windows-numerics" },
+  { crate = "windows-threading" },
 ]
 
 [sources]

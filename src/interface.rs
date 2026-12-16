@@ -903,7 +903,13 @@ impl std::os::fd::AsRawFd for TunReadEnd {
 #[cfg(unix)]
 impl TunReadSource {
     fn new(tun: Arc<TunInterface>, fd: std::os::fd::RawFd) -> Option<Self> {
-        tokio::io::unix::AsyncFd::new(TunReadEnd { tun, fd }).map(|fd| Self { fd }).ok()
+        // SAFETY: `fd` is the open descriptor owned by `tun`. `TunReadEnd` keeps
+        // that `Arc<TunInterface>` alive for the whole registration and returns
+        // the same fixed `fd` from every `as_raw_fd` call, so the descriptor
+        // stays open and unchanged until the `AsyncFd` is dropped.
+        unsafe { tokio::io::unix::AsyncFd::register(TunReadEnd { tun, fd }) }
+            .map(|fd| Self { fd })
+            .ok()
     }
 
     /// Resolves once the fd reports readable readiness. The returned readiness
