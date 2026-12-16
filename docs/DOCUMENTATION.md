@@ -230,8 +230,9 @@ Use this section as the shortest non-marketing answer to "what evidence exists r
 ### Current Release Checkpoint
 
 - **First GitHub Release published: `v0.4.0`** - https://github.com/Christopher-Schulze/QuicFuscate/releases/tag/v0.4.0
-- **Current public GitHub release: `v0.5.0`** - https://github.com/Christopher-Schulze/QuicFuscate/releases/tag/v0.5.0
-- Root `Cargo.toml` and `apps/tauri/src-tauri/tauri.conf.json` carry `0.5.0`.
+- **Current public GitHub release: `v0.6.1`** - https://github.com/Christopher-Schulze/QuicFuscate/releases/tag/v0.6.1
+- Root `Cargo.toml` and `apps/tauri/src-tauri/tauri.conf.json` carry `0.6.1`.
+- Release Build run `49710622571` published `v0.6.1` with both native server bundles, the macOS, Linux and Windows desktop artifacts, and the signed `latest.json`. The `v0.6.0` tag was never published because its release-version contract failed on dependency advisories.
 - The `v0.4.4` checkpoint remains commit `bf929bfddd1ca129c21d480f2ece31fb03a37c42`. Release Build run `30612996058` published that tag's native server bundles, desktop artifacts, and signed `latest.json`.
 - GitHub `CI` run `30611849921`, `Clippy Matrix` run `30611849920`, and Release Build run `30612996058` are green on `bf929bfddd1ca129c21d480f2ece31fb03a37c42`.
 - `cargo audit` clean: 0 vulnerabilities, 0 warnings (crossbeam-epoch RUSTSEC-2026-0204 patched: 0.9.18 -> 0.9.20).
