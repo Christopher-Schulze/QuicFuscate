@@ -160,7 +160,7 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install netns test dependencies
-        run: sudo apt-get update && sudo apt-get install -y tcpdump netcat-openbsd
+        run: sudo apt-get update && sudo apt-get install -y tcpdump
 
       - name: Build release binaries
         run: cargo build --locked --release --bin quicfuscate --bin qf-aead-wire-proof

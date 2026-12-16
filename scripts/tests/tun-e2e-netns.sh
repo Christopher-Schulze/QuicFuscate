@@ -7,7 +7,7 @@
 #   - Both sides log "TLS handshake complete"; no panics
 #   - MASQUE_BYTES_RECEIVED counters increment on both ends
 #
-# Requirements: root, Linux, iproute2, procps, openssl, python3, nc (openbsd-netcat).
+# Requirements: root, Linux, iproute2, procps, openssl, python3.
 # Run on the target server (e.g. omega). Single-host loopback short-circuits
 # TUN routing, so netns + veth is mandatory.
 #
@@ -446,6 +446,27 @@ start_server() {
   SERVER_PID=$!
 }
 
+# Sends one admin command and prints the reply. Python is used instead of
+# netcat because the AppArmor profile that Ubuntu 26.04 ships for nc.openbsd
+# denies the connect: the server binds the socket inside the mount namespace
+# of `ip netns exec`, which the profile sees as a disconnected path.
+admin_request() {
+  local admin_socket="$1"
+  local command="$2"
+  python3 -c 'import socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+    client.settimeout(2)
+    client.connect(sys.argv[1])
+    client.sendall(sys.argv[2].encode() + b"\n")
+    reply = bytearray()
+    while True:
+        chunk = client.recv(65536)
+        if not chunk:
+            break
+        reply += chunk
+sys.stdout.write(reply.decode())' "$admin_socket" "$command"
+}
+
 wait_for_qkey() {
   local admin_socket="$1"
   local log_path="$2"
@@ -459,7 +480,7 @@ wait_for_qkey() {
     fi
     if [ -S "$admin_socket" ]; then
       admin_client_error="$CERT_DIR/admin-client.stderr"
-      admin_reply=$(echo '{"cmd":"qkey"}' | nc -w 1 -U "$admin_socket" 2>"$admin_client_error")
+      admin_reply=$(admin_request "$admin_socket" '{"cmd":"qkey"}' 2>"$admin_client_error")
       admin_client_status=$?
       QKEY=$(printf '%s' "$admin_reply" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["data"]["qkey"])' 2>/dev/null)
       if [ -n "$QKEY" ]; then
@@ -482,21 +503,12 @@ wait_for_qkey() {
     echo "admin diagnostics: socket $(ls -l "$admin_socket" 2>&1)" >&2
     echo "admin diagnostics: last qkey client exit=$admin_client_status reply_bytes=${#admin_reply} reply=${admin_reply:0:200}" >&2
     if [ -s "$admin_client_error" ]; then
-      echo "admin diagnostics: last qkey client stderr: $(head -c 400 "$admin_client_error")" >&2
+      echo "admin diagnostics: last qkey client stderr: $(tail -n 1 "$admin_client_error" | head -c 400)" >&2
     fi
-    echo "admin diagnostics: status probe reply=$(echo '{"cmd":"status"}' | nc -w 5 -U "$admin_socket" 2>&1 | head -c 200)" >&2
+    echo "admin diagnostics: status probe reply=$(admin_request "$admin_socket" '{"cmd":"status"}' 2>&1 | tail -n 1 | head -c 200)" >&2
     # A denied connect as root points at mandatory access control rather than
-    # file modes, so show who is asking, how the client binary is confined, and
-    # whether a client outside that confinement reaches the same socket.
+    # file modes, so show who is asking and what the kernel refused.
     echo "admin diagnostics: caller $(id 2>&1) label=$(cat /proc/self/attr/current 2>&1)" >&2
-    echo "admin diagnostics: nc binary $(readlink -f "$(command -v nc)" 2>&1)" >&2
-    echo "admin diagnostics: socket directory $(ls -ld "$(dirname "$admin_socket")" 2>&1)" >&2
-    echo "admin diagnostics: python status probe reply=$(python3 -c 'import socket, sys
-client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-client.settimeout(5)
-client.connect(sys.argv[1])
-client.sendall(b"{\"cmd\":\"status\"}\n")
-print(client.recv(200).decode(errors="replace"))' "$admin_socket" 2>&1 | tail -n 1 | head -c 200)" >&2
     echo "admin diagnostics: recent access-control denials:" >&2
     dmesg 2>/dev/null | grep -i -E 'apparmor="DENIED"|avc: +denied' | tail -n 5 >&2
     fail "could not issue QKey from admin socket $admin_socket"
