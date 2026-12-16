@@ -780,7 +780,10 @@ impl IoDriver {
         #[cfg(target_os = "linux")]
         let tun_readable: Option<TunReadable> = {
             let fd = { tun.lock().tun_raw_fd() };
-            fd.and_then(|fd| tokio::io::unix::AsyncFd::new(TunFdRef(fd)).ok())
+            // SAFETY: `fd` is the open descriptor owned by `tun`, which outlives
+            // this registration because `tun_readable` is dropped first.
+            // `TunFdRef` returns that same fixed descriptor on every call.
+            fd.and_then(|fd| unsafe { tokio::io::unix::AsyncFd::register(TunFdRef(fd)) }.ok())
         };
         #[cfg(target_os = "linux")]
         while !self.shutdown.load(Ordering::Relaxed) {
@@ -1432,7 +1435,10 @@ impl IoDriver {
         // created, so we are taking its sole ownership here. `OwnedFd` will close it on
         // drop; the original eventfd in `receiver` is separately managed.
         let owned_efd = unsafe { OwnedFd::from_raw_fd(efd_dup) };
-        let event = tokio::io::unix::AsyncFd::new(owned_efd).ok()?;
+        // SAFETY: `owned_efd` owns the duplicated eventfd and moves into the
+        // `AsyncFd`, so the descriptor stays open and unchanged until the
+        // registration is dropped.
+        let event = unsafe { tokio::io::unix::AsyncFd::register(owned_efd) }.ok()?;
 
         log::info!("io_uring recv batch initialised (eventfd bridge active)");
         crate::telemetry::IO_URING_RECV_ACTIVE.store(1, std::sync::atomic::Ordering::Relaxed);

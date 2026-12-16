@@ -288,7 +288,7 @@ mod tests {
         {
             assert!(outcome.df_applied, "Linux IP_PMTUDISC_DO must be accepted");
             let mode = get_sockopt_int(fd, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER);
-            assert_eq!(mode, libc::IP_PMTUDISC_DO as i32, "kernel must report PMTUD/DF");
+            assert_eq!(mode, libc::IP_PMTUDISC_DO, "kernel must report PMTUD/DF");
         }
         assert!(outcome.fully_applied());
     }
