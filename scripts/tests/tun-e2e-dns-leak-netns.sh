@@ -13,7 +13,7 @@
 #   - Only exact child PIDs and resources created by this run are cleaned.
 #   - Binary identity, logs, DNS output, and capture evidence use one new artifact path.
 #
-# Requirements: root, Linux, iproute2, tcpdump, openssl, python3, nc, dig,
+# Requirements: root, Linux, iproute2, tcpdump, openssl, python3, dig,
 # nsenter, unshare, mount.
 set -euo pipefail
 
@@ -148,7 +148,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for cmd in ip tcpdump openssl python3 nc dig nsenter unshare mount sha256sum sysctl; do
+for cmd in ip tcpdump openssl python3 dig nsenter unshare mount sha256sum sysctl; do
   require_cmd "$cmd"
 done
 require_cmd flock
@@ -291,7 +291,7 @@ ip netns exec "$SERVER_NS" "$B" server --cert "$CERT" --key "$KEY" \
 SERVER_PID=$!
 sleep 3
 
-QKEY=$(echo '{"cmd":"qkey"}' | nc -U "$ADMIN_SOCKET" 2>/dev/null | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["data"]["qkey"])')
+QKEY=$(python3 "$SCRIPT_DIR/lib/admin-socket-request.py" "$ADMIN_SOCKET" '{"cmd":"qkey"}' 2>/dev/null | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["data"]["qkey"])')
 echo "qkey len: ${#QKEY}"
 
 ip netns exec "$CLIENT_NS" unshare --mount --propagation private \

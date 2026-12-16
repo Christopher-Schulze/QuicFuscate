@@ -770,6 +770,7 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |   |   |       |-- packet_parsing
 |   |   |       `-- varint_parsing
 |   |   |-- lib
+|   |   |   |-- admin-socket-request.py
 |   |   |   `-- lib-common.sh
 |   |   |-- rust
 |   |   |   |-- integration
