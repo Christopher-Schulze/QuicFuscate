@@ -485,6 +485,20 @@ wait_for_qkey() {
       echo "admin diagnostics: last qkey client stderr: $(head -c 400 "$admin_client_error")" >&2
     fi
     echo "admin diagnostics: status probe reply=$(echo '{"cmd":"status"}' | nc -w 5 -U "$admin_socket" 2>&1 | head -c 200)" >&2
+    # A denied connect as root points at mandatory access control rather than
+    # file modes, so show who is asking, how the client binary is confined, and
+    # whether a client outside that confinement reaches the same socket.
+    echo "admin diagnostics: caller $(id 2>&1) label=$(cat /proc/self/attr/current 2>&1)" >&2
+    echo "admin diagnostics: nc binary $(readlink -f "$(command -v nc)" 2>&1)" >&2
+    echo "admin diagnostics: socket directory $(ls -ld "$(dirname "$admin_socket")" 2>&1)" >&2
+    echo "admin diagnostics: python status probe reply=$(python3 -c 'import socket, sys
+client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+client.settimeout(5)
+client.connect(sys.argv[1])
+client.sendall(b"{\"cmd\":\"status\"}\n")
+print(client.recv(200).decode(errors="replace"))' "$admin_socket" 2>&1 | tail -n 1 | head -c 200)" >&2
+    echo "admin diagnostics: recent access-control denials:" >&2
+    dmesg 2>/dev/null | grep -i -E 'apparmor="DENIED"|avc: +denied' | tail -n 5 >&2
     fail "could not issue QKey from admin socket $admin_socket"
   fi
 }
