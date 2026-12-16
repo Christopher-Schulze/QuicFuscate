@@ -432,10 +432,7 @@ fn peer_transport_limit_clamps_datagram_packetization() {
     let overhead = 1usize + 2 + 1 + connection.dcid.as_ref().len() + 4 + 16;
     let fitting = connection.dgram_send_max_size - overhead;
     assert_eq!(connection.dgram_send(&vec![0u8; fitting]), Ok(()));
-    assert_eq!(
-        connection.dgram_send(&vec![0u8; fitting + 1]),
-        Err(ConnectionError::InvalidState)
-    );
+    assert_eq!(connection.dgram_send(&vec![0u8; fitting + 1]), Err(ConnectionError::InvalidState));
 }
 
 #[test]

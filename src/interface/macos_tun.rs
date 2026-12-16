@@ -93,9 +93,7 @@ impl MacTun {
             return Ok(false);
         }
         let expected = format!("interface: {name}");
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .any(|line| line.trim() == expected))
+        Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| line.trim() == expected))
     }
 
     fn read_mtu(name: &str) -> io::Result<u16> {

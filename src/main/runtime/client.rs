@@ -891,19 +891,18 @@ pub(super) async fn run_client(
     // name once the device exists; on platforms honoring the requested name this
     // is a no-op rewrite.
     if let (Some(assignment), Some(tun)) = (assignment.as_ref(), tun_writer.as_ref()) {
-        connected_firewall_policy =
-            quicfuscate::implementations::client::VpnFirewallPolicy::new(
-                tun.name().to_string(),
-                server_addr,
-                alternate_server_ip,
-                assignment.dns_servers.iter().copied(),
+        connected_firewall_policy = quicfuscate::implementations::client::VpnFirewallPolicy::new(
+            tun.name().to_string(),
+            server_addr,
+            alternate_server_ip,
+            assignment.dns_servers.iter().copied(),
+        )
+        .map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("server-assigned firewall DNS policy invalid: {error}"),
             )
-            .map_err(|error| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("server-assigned firewall DNS policy invalid: {error}"),
-                )
-            })?;
+        })?;
     }
     let tun_activation_ready = client_tun_activation_ready(
         tun_enable,
