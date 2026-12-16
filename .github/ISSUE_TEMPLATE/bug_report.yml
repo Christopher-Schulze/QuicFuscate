@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in the client, server, desktop app or admin panel does not behave as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security vulnerabilities do not belong here. Report them privately as described in [SECURITY.md](https://github.com/Christopher-Schulze/QuicFuscate/blob/main/SECURITY.md).
+        Remove QKeys, tokens, private keys and public IP addresses from everything you paste.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Server
+        - CLI client
+        - Desktop app
+        - Admin panel
+        - Build, scripts or packaging
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag or commit hash. `quicfuscate --version` prints it.
+      placeholder: v0.5.0 or 06214e80
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system, version and CPU architecture of the affected side. Add the peer's platform if it matters.
+      placeholder: Ubuntu 24.04 x86_64 server, macOS 15 arm64 client
+    validations:
+      required: true
+  - type: input
+    id: mode
+    attributes:
+      label: Mode and features
+      description: Stealth mode, FEC mode and anything non-default such as MASQUE, TUN or io_uring.
+      placeholder: stealth=dynamic, fec=auto, TUN enabled
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened
+      description: The observed behavior, including the exact error message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, flags and the relevant part of `quicfuscate.toml`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output with `-v` from the affected side, with secrets removed.
+      render: text

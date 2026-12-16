@@ -338,12 +338,18 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |   `-- config.toml
 |-- .gitattributes
 |-- .github
+|   |-- ISSUE_TEMPLATE
+|   |   |-- bug_report.yml
+|   |   |-- config.yml
+|   |   `-- feature_request.yml
+|   |-- PULL_REQUEST_TEMPLATE.md
 |   `-- workflows
 |       |-- ci.yml
 |       |-- clippy-matrix.yml
 |       `-- release.yml
 |-- .gitignore
 |-- AGENTS.md
+|-- CODE_OF_CONDUCT.md
 |-- Cargo.lock
 |-- Cargo.toml
 |-- LICENSE

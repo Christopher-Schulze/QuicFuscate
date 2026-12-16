@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a capability, platform or workflow that QuicFuscate does not have yet.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How you would expect it to work from the outside.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+      description: What you use instead today, if anything.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Transport and performance
+        - Stealth and censorship resistance
+        - Server and operations
+        - Desktop app
+        - Admin panel
+        - New platform
+        - Documentation
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I can help implement or test this.

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Christopher-Schulze/QuicFuscate/blob/main/SECURITY.md
+    about: Report vulnerabilities privately by email. Do not open a public issue.
+  - name: Documentation
+    url: https://github.com/Christopher-Schulze/QuicFuscate/blob/main/docs/DOCUMENTATION.md
+    about: Setup, configuration, modes and operations are documented here.
