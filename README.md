@@ -5,7 +5,10 @@
 <div align="center">
   <img src="assets/logo/QuicFuscate.png" alt="QuicFuscate Logo" width="300">
 
-  [![Build](https://img.shields.io/badge/Build-Passing-brightgreen?style=for-the-badge&logo=github)](https://github.com/Christopher-Schulze/QuicFuscate/actions)
+  [![CI](https://img.shields.io/github/actions/workflow/status/Christopher-Schulze/QuicFuscate/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI)](https://github.com/Christopher-Schulze/QuicFuscate/actions/workflows/ci.yml)
+  [![Release](https://img.shields.io/github/v/release/Christopher-Schulze/QuicFuscate?style=for-the-badge&label=Release)](https://github.com/Christopher-Schulze/QuicFuscate/releases/latest)
+  [![Downloads](https://img.shields.io/github/downloads/Christopher-Schulze/QuicFuscate/total?style=for-the-badge&label=Downloads)](https://github.com/Christopher-Schulze/QuicFuscate/releases)
+  [![License](https://img.shields.io/github/license/Christopher-Schulze/QuicFuscate?style=for-the-badge&label=License)](./LICENSE)
   [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
   [![QUIC](https://img.shields.io/badge/QUIC-Protocol-009DFF?style=for-the-badge&logo=internet-explorer)](https://datatracker.ietf.org/doc/html/rfc9000)
   [![HTTP/3](https://img.shields.io/badge/HTTP-3-FF6B6B?style=for-the-badge&logo=internet-explorer)](https://en.wikipedia.org/wiki/HTTP/3)
@@ -231,6 +234,7 @@ Development focuses on hardening and operational validation across all runtime s
   - `compat-only`: available for compatibility but not the primary runtime
   - `experimental/internal`: present behind explicit internal feature gates or test-only boundaries
   - `deprecated`: kept only for migration away from an older contract
+- 248 of the 281 merged pull requests were developed on OpenAI Codex task branches (`codex/*`) and merged by the maintainer.
 
 ### Reviewer Truth Snapshot
 - Runtime correctness is defined by checked-in code, targeted tests, and audit scripts.
