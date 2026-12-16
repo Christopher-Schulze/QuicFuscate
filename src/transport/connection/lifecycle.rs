@@ -1513,12 +1513,15 @@ impl Connection {
                     && self.version_negotiation.peer_information_validated
                     && self.peer_cids_validated
             })
-            .unwrap_or_else(|| {
+            .unwrap_or({
                 #[cfg(any(test, feature = "benches"))]
-                if self.test_only_transport_fixture {
-                    return true;
+                {
+                    self.test_only_transport_fixture
                 }
-                false
+                #[cfg(not(any(test, feature = "benches")))]
+                {
+                    false
+                }
             })
     }
 
