@@ -2406,11 +2406,14 @@ fn maybenot_send_and_emit_events_reach_runtime() {
     connection.conn.stream_send(0, b"wire-event-payload", false).expect("stream data");
     let mut wire = vec![0u8; 1600];
     let (mut written, _) = connection.send_with_info(&mut wire).expect("send poll");
-    if written == 0 {
-        // Stealth timing may hold the first datagram back for a random, short time.
-        let release = connection.next_outbound_release_deadline().expect("held datagram");
-        std::thread::sleep(release.saturating_duration_since(connection.clock.now()));
-        written = connection.send_with_info(&mut wire).expect("released send poll").0;
+    // Traffic shaping may hold the first datagram back for a random, short time.
+    for _ in 0..16 {
+        if written > 0 {
+            break;
+        }
+        let due = connection.next_send_deadline().expect("a held datagram reports its deadline");
+        std::thread::sleep(due.saturating_duration_since(connection.clock.now()));
+        written = connection.send_with_info(&mut wire).expect("due send poll").0;
     }
     assert!(written > 0, "stream data must produce a datagram");
 

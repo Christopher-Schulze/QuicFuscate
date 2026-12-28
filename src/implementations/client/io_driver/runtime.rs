@@ -1748,6 +1748,10 @@ mod assignment_close_tests {
         )
         .expect("Core client");
         let mut packet = [0u8; 65_535];
+        // The TLS profile holds the ClientHello back for a short, random time.
+        if let Some(ready_at) = client.conn.handshake_send_ready_at() {
+            tokio::time::sleep_until(ready_at.into()).await;
+        }
         let initial_length = client.send(&mut packet).expect("client Initial");
         let (initial, _) = crate::transport::packet::parse_header(&packet[..initial_length], 0)
             .expect("parse client Initial");
