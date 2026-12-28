@@ -2,7 +2,7 @@
 // for information about these interfaces
 declare global {
 	/// Release version injected by Vite from the workspace package version in the root Cargo.toml.
-	/// See `releaseVersion()` in vite.config.ts and scripts/audits/verify-release-version.sh.
+	/// See `releaseVersion()` in vite.config.ts and `bun scripts/qf.js release version`.
 	/// It must be declared inside `declare global`: this file is a module because of the
 	/// `export {}` below, so a top-level `declare const` is module-scoped and invisible to
 	/// the components that read it.

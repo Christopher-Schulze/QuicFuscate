@@ -74,8 +74,7 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
 - Zero-copy I/O with tunable memory pool and optional io_uring UDP fast path (Linux)
 - Optional NAT traversal path discovery is default-off and reason-gated for connectivity fallback, roaming, or explicit mesh experiments; it is not a baseline stealth layer
 - Active-probe mitigation with detector-driven escalation and Reality fallback proxying to avoid protocol disclosure under active scans
-- Adaptive StealthBrain control loop for ACK policy, timing/padding shaping, MASQUE preference hints, and FEC interval/redundancy hints
-- HTTP/3 Server Push cover traffic with profile-coherent bursts and runtime intensity control during stealth escalation
+- Adaptive StealthBrain control loop for the ACK policy, FEC hints and the MASQUE and Reality preference
 - Adaptive payload compression (zstd policy engine) with optional dictionary paths and telemetry-backed decisioning
 - Server-authoritative control plane: Admin Web/API issues and revokes QKeys; server-side enforcement applies embedded stealth/FEC policy at runtime
 - Modular script suite: build/utils, test runners (incl. fuzz), benchmarks (Criterion, FEC CSV),
@@ -127,21 +126,20 @@ Rule of thumb:
 ### Stealth Techniques
 - **Curated Browser Fingerprints**: Curated browser/OS persona metadata (Chrome, Firefox, Safari, Edge) drives the real rustls ClientHello; deterministic in-memory metadata remains available for compatibility and audit inspection without an on-disk profile requirement<br>
 - **Native TLS handshake profile selection + TLS Cover**: Applies native fingerprint-aligned TLS profiles and can emit a lightweight synthetic TLS Cover exchange for stealth traffic shaping<br>
-- **Reality Cover Targets**: Probe traffic without a valid tunnel secret is relayed byte-transparent to configured cover hosts whose certificate the hop legitimately presents or relays
-  - The client SNI always equals the certificate name of the hop - the removed domain-fronting path decoupled them and is gone (TODO-1048)<br>
+- **Reality Cover Targets**: Probe traffic without a valid tunnel secret is answered from a cached cover-site handshake or relayed to a configured cover host
+  - Domain fronting is removed. The client SNI comes from the QKey or the configuration<br>
   - Risk/Tradeoff: a target the hop cannot serve or relay produces relay failures, not a certificate mismatch<br>
 - **HTTP/3 Masquerading**: Disguises traffic as standard HTTP/3 web traffic
   - Aligns ALPN, header sets, and framing to common web patterns<br>
-- **MASQUE Tunneling**: Core HTTP/3 CONNECT-UDP/capsule carrier for authenticated TUN traffic
+- **MASQUE Tunneling**: Core HTTP/3 CONNECT-IP and capsule carrier for authenticated TUN traffic
   - Selected by an active TUN bridge or `dynamic` escalation; the retired standalone manager is not part of the runtime<br>
 - **Outer-Hop Fallback**: When the direct UDP dial is unreachable, stealth-family modes retry the connection exactly once through a configured MASQUE relay hop - never a per-packet transport flap<br>
 - **TLS Profile Metadata**: Deterministic compatibility ClientHello metadata remains available in memory for audit and compatibility inspection; rustls owns the wire handshake<br>
 - **DNS-over-HTTPS (DoH)**: Resolves DNS via HTTPS to hide queries from on-path resolvers<br>
 - **Encrypted Client Hello (ECH)**: On the shared outer hop, the client reads the ECHConfigList from the hop's DNS HTTPS record over the same DoH path and lets rustls encrypt the inner ClientHello; absent a record, nothing is emitted (HPKE via `qf-hpke`, pure-Rust `hpke-rs` backend - no C toolchain)<br>
-- **QPACK Header Shaping**: Encodes realistic HTTP/3 headers with QPACK for indistinguishable request patterns<br>
+- **QPACK Header Shaping**: Encodes persona-shaped HTTP/3 headers with QPACK<br>
 - **Active Probe Detection + Reality Fallback**: Detects probe-like traffic patterns and relays suspicious flows through a legitimate upstream path to preserve realistic network behavior under active scanning<br>
-- **Server Push Cover Traffic**: Emits realistic HTTP/3 PUSH_PROMISE/DATA cover bursts with configurable intensity, base path, and burst interval for traffic-shaping realism<br>
-- **Profile Cycling**: Optional rotation across browser/OS profiles on an interval to diversify observable fingerprints<br>
+- **Profile Cycling**: Optional rotation across browser/OS profiles. A new profile applies to the next connection, never to a running one<br>
 - **Cross-Layer Profile Coherence**: One active browser/OS profile coordinates TLS handshake selection, HTTP/3/QPACK shaping, MASQUE behavior, and cover-target selection for a homogeneous observable fingerprint<br>
 - **Spin Bit Controls**: Configuration-level controls exist; runtime wiring is currently partial and intentionally gated
 
@@ -167,9 +165,9 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 
 ### Adaptive Runtime Intelligence (StealthBrain)
 - **Telemetry-Driven Policy Engine**: Consumes ACK delay windows, ECN, delivery/loss dynamics, IAT/size divergence, and reorder signals to adapt transport and stealth behavior in real time<br>
-- **ACK Policy Optimization**: Uses epsilon-greedy threshold selection with cooldowns and step limits to stabilize responsiveness without oscillation<br>
-- **Cross-Layer Hints**: Emits timing, padding granularity, MASQUE preference, and FEC interval/redundancy hints for coordinated runtime adaptation<br>
-- **Escalation Coordination**: Integrates probe-pressure signals with stealth escalation gates and cover-traffic behavior to keep observables coherent under stress
+- **ACK Policy Optimization**: Adjusts the ACK threshold with cooldowns and step limits to avoid oscillation<br>
+- **Cross-Layer Hints**: Emits FEC hints and the MASQUE and Reality preference. Packet shape is fixed per connection<br>
+- **Escalation Coordination**: Feeds probe pressure into the stealth escalation gates. The cover schedule is fixed when the connection starts
 
 ### Server-Authoritative Control Plane (QKey + Admin Web)
 - **QKey Issuance & Revocation**: Admin Web/API manages server-issued QKeys with stable identifiers, token verification, and persistence controls<br>
@@ -267,12 +265,9 @@ Development focuses on hardening and operational validation across all runtime s
   - `scripts/tests/rust/rt-property-suite.rs`
   - `scripts/tests/fuzz/src/targets/crypto_operations.rs`
 - Retained backend evidence:
-  - `scripts/benchmarks/suites/bench-retained-crypto-backends.sh`
-- Runtime/FEC evidence:
-  - `scripts/tests/suites/test-runtime-soak-chaos.sh`
-  - `scripts/tests/suites/test-fec-auto-controller-proof.sh`
-- Runtime/docs contract drift gate:
-  - `scripts/tests/audits/audit-runtime-guardrails.sh`
+  - `bun scripts/qf.js bench aead`
+- FEC controller and codec tests: `crates/qf-fec/src/` and `src/fec/tests.rs`
+- Product source rules: `bun scripts/qf.js check source`
 - Transport overlap/divergence note: `docs/DOCUMENTATION.md` -> `Transport Overlap and Divergence vs quinn-udp`
 
 ### Quality Evidence Snapshot
@@ -282,16 +277,13 @@ Development focuses on hardening and operational validation across all runtime s
 - Fuzzed:
   - crypto/runtime fuzz targets in `scripts/tests/fuzz/src/targets/`
 - Audited:
-  - `scripts/tests/audits/audit-runtime-guardrails.sh`
-- Soak- and chaos-checked:
-  - `scripts/tests/suites/test-runtime-soak-chaos.sh`
-  - `scripts/tests/suites/test-fec-auto-controller-proof.sh`
+  - `bun scripts/qf.js check source`, `check deps` and `check docs`
 - Native end-to-end proven:
   - `scripts/tests/tun-multihop-e2e-netns.sh` (privileged Linux namespaces, one/two/three hops)
   - `scripts/tests/macos-utun-e2e.sh` (macOS utun client -> Linux exit, authenticated CONNECT-IP)
   - `scripts/tests/wintun-tunnel-e2e.ps1` (Windows Wintun client -> Linux exit via GitHub runner)
 - Bench-evidenced:
-  - `scripts/benchmarks/suites/bench-retained-crypto-backends.sh`
+  - `bun scripts/qf.js bench aead`
 - Limits:
   - this evidence demonstrates regression resistance and contract consistency
   - it does not substitute formal verification or external security review
@@ -300,7 +292,7 @@ Development focuses on hardening and operational validation across all runtime s
 QuicFuscate uses a modular, consolidated layout:
 - `src/core.rs` (QUIC session and I/O), `src/crypto/` (AEAD and handshake glue),
 - `src/fec/` (encoder/decoder/adaptive/GF tables),
-- `src/stealth/` (DoH, HTTP/3 masquerading, TLS Cover, fingerprinting, Reality cover-target rotation, QPACK helpers, active-probe detection, server-push cover runtime controls).
+- `src/stealth/` (DoH, HTTP/3 masquerading, TLS Cover, fingerprinting, Reality cover-target rotation, QPACK helpers, active-probe detection).
 - `src/reality.rs` (probe-time fallback proxying that preserves realistic upstream responses under active scanning).
 - `src/qftls.rs` (unified RealTLS rustls provider + optional TLS Cover orchestration).
 - `src/engine/` (embedded control plane API: lifecycle, commands/events, stats, runtime orchestration).
@@ -317,8 +309,8 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 | Encryption          | rustls AES-128-GCM. `off` and `performance` use libaegis AEGIS-128L for the post-auth payload. `manual` can select either |
 | Key Exchange        | X25519 (ephemeral); Perfect Forward Secrecy by default                      |
 | Error Correction    | Hybrid Adaptive FEC (RLNC + Streaming)                                     |
-| Stealth/Obfuscation | rustls-backed RealTLS, optional TLS Cover, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback, server-push cover traffic; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
-| Adaptive Intelligence | StealthBrain policy engine (ACK/timing/padding/FEC coordination plus Core H3/MASQUE preference hinting) |
+| Stealth/Obfuscation | rustls-backed RealTLS, optional TLS Cover, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
+| Adaptive Intelligence | StealthBrain policy engine (ACK threshold, FEC hints, MASQUE and Reality preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
 | Compression         | Adaptive zstd policy (signal-aware compression decisions, optional dictionary path) |
 | NAT Traversal       | Optional STUN/TURN/ICE path discovery, default-off and policy-gated                 |
@@ -369,19 +361,14 @@ QuicFuscate works out of the box with curated browser/OS TLS profiles. The activ
 
 ### Running the tests
 
-Execute the test suite with Cargo:
-
 ```bash
-# Library suite
-cargo test
-
-# Extended suite with additional integration test paths
-cargo test --features rust-tests
+bun scripts/qf.js test        # tests of the packages you changed
+bun scripts/qf.js test all    # every Rust test once
+bun scripts/qf.js lint        # formatting and strict Clippy
+bun scripts/qf.js help        # all tooling commands
 ```
 
-Troubleshooting:
-- If a build fails, detailed logs (from build script hooks) can be found under `scripts/out/<category>/`.
-- All scripts in `scripts/*` provide a unified minimal help handler via `-h`, `--help`, or `help`. It prints `Usage: <script>` and the first `# Description:` line, then exits with code `0` without side effects.
+The tooling needs only [Bun](https://bun.sh), no install step. Plain `cargo test --features rust-tests` works as well.
 
 ## Command-Line Usage
 
@@ -479,19 +466,17 @@ FEC mode mapping note:
 ## Continuous Integration
 
 GitHub Actions run on every push and pull request to `main`, on macOS and Linux runners. The required set in `.github/workflows/ci.yml`:
+- Tooling: `bun scripts/qf.js check` for types, versions, dependencies, paths, source rules and docs
+- Full tests (Linux): every workspace test once, plus Clippy and library tests with all features
 - Rust core (macOS): `cargo clippy --workspace --all-targets --locked --features rust-tests -- -D warnings`, `cargo test --workspace --lib --features rust-tests --locked`, plus the privilege, memory-lock, and TLS negative-proof suite
 - Linux transport: `io_uring` transport suites with `--features "rust-tests io_uring"`
-- Linux end-to-end: release binaries exercised through a privileged network-namespace TUN tunnel (`scripts/tests/tun-e2e-netns.sh`), including a fail-closed proof against a standard peer
-- Frontend dependency security: `scripts/audits/verify-frontend-dependencies.sh`
+- Linux end-to-end: release binaries exercised through a privileged network-namespace TUN tunnel (`scripts/tests/tun-e2e-netns.sh`), including a fail-closed proof against a standard peer, plus an install, start, restart and stop of the packaged systemd service
+- Frontend dependency security: `bun audit`
 - Svelte apps: `bun run check` and `bun run test:unit` for `apps/svelte-admin` and `apps/svelte-desktop`, shared UI unit tests, production bundles with a size budget
 - Browser end-to-end: Playwright `bun run test:e2e` for both apps
 - Desktop native backend: `cargo clippy` and `cargo test` in `apps/tauri/src-tauri`
 
-The Clippy feature matrix (`.github/workflows/clippy-matrix.yml`), extended fuzzing (`.github/workflows/fuzz-scheduled.yml`), and the Windows Wintun end-to-end run (`.github/workflows/windows-tunnel-e2e.yml`) are manual-dispatch workflows and are not part of the required push set. To reproduce the CI lint step locally run:
-
-```bash
-cargo clippy --workspace --all-targets --locked --features rust-tests -- -D warnings
-```
+The Clippy feature matrix (`.github/workflows/clippy-matrix.yml`), extended fuzzing (`.github/workflows/fuzz-scheduled.yml`), and the Windows Wintun end-to-end run (`.github/workflows/windows-tunnel-e2e.yml`) are manual-dispatch workflows and are not part of the required push set. `bun scripts/qf.js lint` reproduces the CI lint step locally.
 
 Release artifacts are built only for `v*` tags or an explicit manual workflow dispatch, not for ordinary `main` pushes.
 
@@ -513,6 +498,12 @@ Each release on the [Releases page](https://github.com/Christopher-Schulze/QuicF
 | Linux desktop (x86_64) | `QuicFuscate_<version>_amd64.AppImage`, `QuicFuscate_<version>_amd64.deb` |
 | Integrity | `checksums-sha256.txt` with detached signature `checksums-sha256.txt.sig` |
 
+Install the Linux server from an unpacked bundle. It needs root, systemd and `/dev/net/tun`:
+```bash
+sudo ./ops/install-server-linux.sh --binary ./bin/quicfuscate \
+  --cert /path/fullchain.pem --key /path/privkey.pem --assets ./share/admin-web
+```
+
 Desktop updater behavior in this release:
 - Integrated but disabled by default.
 - Runtime activation gate: `QUICFUSCATE_DESKTOP_UPDATER_ACTIVE=true`.
@@ -532,7 +523,7 @@ Known release limitations:
 
 Release packaging helper:
 ```bash
-./scripts/utils/util-release-source-package.sh
+bun scripts/qf.js package source
 ```
 This creates a clean source archive under `scripts/out/releases/source/` and excludes transient artifacts.
 

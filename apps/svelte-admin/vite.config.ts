@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // The release version has exactly one owner: the workspace package version in the root
 // Cargo.toml. Reading it here means the About surface cannot drift from what is built and
 // shipped, which is how it ended up displaying v0.2.0 while the product was 0.4.4.
-// scripts/audits/verify-release-version.sh enforces that every other manifest agrees.
+// `bun scripts/qf.js release version` enforces that every other manifest agrees.
 function releaseVersion(): string {
   const manifest = fileURLToPath(new URL("../../Cargo.toml", import.meta.url));
   const source = readFileSync(manifest, "utf8");

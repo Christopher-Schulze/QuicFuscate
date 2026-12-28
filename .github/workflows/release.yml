@@ -21,42 +21,28 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.0"
+          bun-version: "1.5.0"
 
       - name: Verify release version contract
         shell: bash
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            bash scripts/audits/verify-release-version.sh --tag "$GITHUB_REF_NAME"
+            bun scripts/qf.js release version --tag "$GITHUB_REF_NAME"
           else
-            bash scripts/audits/verify-release-version.sh
+            bun scripts/qf.js release version
           fi
 
       - name: Dependency reproducibility audit
-        shell: bash
-        run: bash scripts/audits/verify-reproducible-dependencies.sh
+        run: bun scripts/qf.js check versions
 
-      - name: Verify generated web-admin publish contract
-        shell: bash
-        run: bash scripts/audits/verify-web-admin-publish-contract.sh
-
-      - name: Verify TLS ClientHello ownership contract
-        shell: bash
-        run: bash scripts/audits/verify-tls-clienthello-contract.sh
+      - name: Check product source rules
+        run: bun scripts/qf.js check source
 
       - name: Verify locked frontend dependency security
-        shell: bash
-        run: bash scripts/audits/verify-frontend-dependencies.sh
+        run: bun audit
 
-      - name: Install dependency audit tools
-        shell: bash
-        run: |
-          cargo install cargo-audit --version "0.22.2" --locked
-          cargo install cargo-deny --version "0.19.0" --locked
-
-      - name: Verify locked Tauri dependency security
-        shell: bash
-        run: bash scripts/audits/verify-tauri-dependencies.sh
+      - name: Check dependency advisories, licenses and sources
+        run: bun scripts/qf.js check deps
 
   linux-server-bundle:
     needs: release-version-contract
@@ -74,7 +60,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.0"
+          bun-version: "1.5.0"
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -86,16 +72,14 @@ jobs:
           key: release-linux-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --release --locked --bin quicfuscate
 
       - name: Build admin web assets
-        run: |
-          bun install --frozen-lockfile
-          bash scripts/build/build-web-admin.sh
+        run: bun scripts/qf.js package admin
 
       - name: Create server bundle
         run: |
-          bash scripts/build/build-server-bundle.sh \
+          bun scripts/qf.js package server \
             --binary ./target/release/quicfuscate \
             --assets ./assets/web-admin
 
@@ -119,14 +103,9 @@ jobs:
         # file before glob expansion, so `*` would include it and produce a
         # self-referential entry that fails `sha256sum -c` verification.
         # We therefore write to a temp file and move it into place after.
-        # Also, build-server-bundle.sh leaves a staging directory alongside
-        # the tarball; sha256sum cannot hash directories, so we only hash
-        # files (*.tar.gz, not the unpacked staging dir).
         run: |
           cd scripts/out/build/
-          # SHA-256 checksums for all bundle artifacts (files only, excluding
-          # the checksum file itself, which doesn't exist yet during globbing,
-          # and excluding staging directories left by build-server-bundle.sh).
+          # SHA-256 checksums for all bundle artifacts.
           tmp=$(mktemp)
           find . -maxdepth 1 -type f ! -name 'checksums-sha256.txt' -exec sha256sum {} + > "$tmp"
           mv "$tmp" checksums-sha256.txt
@@ -165,7 +144,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.0"
+          bun-version: "1.5.0"
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -177,16 +156,14 @@ jobs:
           key: release-linux-arm64-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build native ARM64 release binary
-        run: cargo build --release --locked
+        run: cargo build --release --locked --bin quicfuscate
 
       - name: Build admin web assets
-        run: |
-          bun install --frozen-lockfile
-          bash scripts/build/build-web-admin.sh
+        run: bun scripts/qf.js package admin
 
       - name: Create native ARM64 server bundle
         run: |
-          bash scripts/build/build-server-bundle.sh \
+          bun scripts/qf.js package server \
             --binary ./target/release/quicfuscate \
             --assets ./assets/web-admin \
             --name quicfuscate-server-bundle-linux-arm64
@@ -213,9 +190,8 @@ jobs:
   # Desktop builds (Tauri) - macOS, Linux, and Windows
   # ---------------------------------------------------------------------------
   # These jobs build the Tauri desktop app bundles with updater signing.
-  # The frontend (svelte-desktop) is built as part of the Tauri build process
-  # via beforeBuildCommand. No UI changes are made; these jobs only package
-  # the existing frontend into native bundles.
+  # The frontend is built once, before Clippy needs it. tauri.prebuilt-frontend.json
+  # turns off the build hook that would build the same files again.
   #
   # Every desktop updater platform is required for a tagged publication. The
   # shared manifest contract owns the platform list and rejects any missing,
@@ -239,23 +215,20 @@ jobs:
           components: clippy
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.0"
+          bun-version: "1.5.0"
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "2.13.1" --locked
+        run: bun scripts/qf.js tool install tauri-cli
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Build desktop frontend for locked Tauri gate
+      - name: Build desktop frontend
         working-directory: apps/svelte-desktop
         run: bun run build
       - name: Verify locked Tauri host
         working-directory: apps/tauri/src-tauri
-        run: |
-          cargo metadata --locked --no-deps --format-version 1
-          cargo check --locked
-          cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build Tauri desktop app (macOS)
         working-directory: apps/tauri/src-tauri
-        run: cargo tauri build --target aarch64-apple-darwin -- --locked
+        run: cargo tauri build --config tauri.prebuilt-frontend.json --target aarch64-apple-darwin -- --locked
       - name: Verify signed macOS updater artifacts
         shell: bash
         run: |
@@ -295,9 +268,9 @@ jobs:
           components: clippy
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.0"
+          bun-version: "1.5.0"
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "2.13.1" --locked
+        run: bun scripts/qf.js tool install tauri-cli
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update
@@ -307,18 +280,15 @@ jobs:
             libglib2.0-dev
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Build desktop frontend for locked Tauri gate
+      - name: Build desktop frontend
         working-directory: apps/svelte-desktop
         run: bun run build
       - name: Verify locked Tauri host
         working-directory: apps/tauri/src-tauri
-        run: |
-          cargo metadata --locked --no-deps --format-version 1
-          cargo check --locked
-          cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build Tauri desktop app (Linux)
         working-directory: apps/tauri/src-tauri
-        run: cargo tauri build -- --locked
+        run: cargo tauri build --config tauri.prebuilt-frontend.json -- --locked
       - name: Verify signed Linux updater artifacts
         shell: bash
         run: |
@@ -362,29 +332,22 @@ jobs:
           components: clippy
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.0"
+          bun-version: "1.5.0"
       - name: Install tauri-cli
-        run: cargo install tauri-cli --version "2.13.1" --locked
+        run: bun scripts/qf.js tool install tauri-cli
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
-      - name: Build desktop frontend for locked Tauri gate
+      - name: Build desktop frontend
         working-directory: apps/svelte-desktop
         run: bun run build
       - name: Provision verified upstream Wintun for MSI
-        shell: pwsh
-        run: |
-          ./scripts/utils/provision-wintun.ps1 `
-            -DestinationDirectory "apps/tauri/src-tauri/resources/windows" `
-            -EvidencePath "scripts/out/build/windows/wintun-provenance.json"
+        run: bun scripts/qf.js package wintun apps/tauri/src-tauri/resources/windows scripts/out/build/windows/wintun-provenance.json
       - name: Verify locked Tauri host
         working-directory: apps/tauri/src-tauri
-        run: |
-          cargo metadata --locked --no-deps --format-version 1
-          cargo check --locked
-          cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build signed Tauri MSI (Windows)
         working-directory: apps/tauri/src-tauri
-        run: cargo tauri build --bundles msi --ci -- --locked
+        run: cargo tauri build --config tauri.prebuilt-frontend.json --bundles msi --ci -- --locked
       - name: Verify signed MSI updater artifacts
         shell: pwsh
         run: |
@@ -452,6 +415,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
@@ -463,12 +429,11 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           REPO="Christopher-Schulze/QuicFuscate"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-          bash scripts/audits/verify-release-updater.sh \
+          bun scripts/qf.js release updater \
             --artifact-root release-artifacts \
             --tag "$TAG" \
             --base-url "$BASE_URL" \
-            --output latest.json \
-            --runtime-source apps/tauri/src-tauri/src/main.rs
+            --output latest.json
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

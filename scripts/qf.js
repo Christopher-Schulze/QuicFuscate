@@ -10,6 +10,14 @@ import { CheckFailure, UsageError } from "./tooling/errors.js";
 
 /** @type {Record<string, Command>} */
 const COMMANDS = {
+  test: {
+    summary: "Run the Rust tests affected by local changes, of one package, or `all`",
+    run: async (args) => (await import("./tooling/rust.js")).runRustTests(args),
+  },
+  lint: {
+    summary: "Check formatting and strict Clippy for the workspace, optionally with `all-features`",
+    run: async (args) => (await import("./tooling/rust.js")).runRustLint(args),
+  },
   "check register": {
     summary: "Validate the private TODO register (skipped in a public clone without it)",
     run: async (args) => (await import("./tooling/register.js")).runRegisterCheck(args),
@@ -21,6 +29,78 @@ const COMMANDS = {
   "check paths": {
     summary: "Require a known owner class for every tracked, ignored and untracked path",
     run: async (args) => (await import("./tooling/path-scope.js")).runPathCheck(args),
+  },
+  "test product": {
+    summary: "Test the real product process: build it once or use QF_BINARY",
+    run: async (args) => (await import("./tooling/rust.js")).runProductTests(args),
+  },
+  e2e: {
+    summary: "Run the browser tests of `admin` or `desktop`, options go to Playwright",
+    run: async (args) => (await import("./tooling/dev.js")).runBrowserTests(args),
+  },
+  dev: {
+    summary: "Run the local UI and server in the foreground until Ctrl-C, for `admin` or `desktop`",
+    run: async (args) => (await import("./tooling/dev.js")).runDev(args),
+  },
+  clean: {
+    summary: "Free disk space in stages, only when below the 10 GB limit and no build is running",
+    run: async (args) => (await import("./tooling/dev.js")).runClean(args),
+  },
+  "package admin": {
+    summary: "Build and publish the admin web assets",
+    run: async (args) => (await import("./tooling/package.js")).runPackageAdmin(args),
+  },
+  "package server": {
+    summary: "Create the server bundle from a release binary",
+    run: async (args) => (await import("./tooling/package.js")).runPackageServer(args),
+  },
+  "package source": {
+    summary: "Create a source archive of the committed files",
+    run: async (args) => (await import("./tooling/package.js")).runPackageSource(args),
+  },
+  "package wintun": {
+    summary: "Provision the pinned Windows tunnel driver",
+    run: async (args) => (await import("./tooling/package.js")).runProvisionWintun(args),
+  },
+  "check source": {
+    summary: "Check product rules no compiler enforces: secrets, start order, feature coverage, fixtures",
+    run: async (args) => (await import("./tooling/source-rules.js")).runSourceCheck(args),
+  },
+  "check bundles": {
+    summary: "Check the size budget of the built frontends",
+    run: async (args) => (await import("./tooling/release.js")).runBundleCheck(args),
+  },
+  bench: {
+    summary: "Measure named benchmarks, or `all`, and compare them with the baseline of this host",
+    run: async (args) => (await import("./tooling/bench.js")).runBenchmarks(args),
+  },
+  fuzz: {
+    summary: "Run every fuzz target over its seeds and generated inputs",
+    run: async (args) => (await import("./tooling/fuzz.js")).runFuzz(args),
+  },
+  "release pgo": {
+    summary: "Build a release trained on real tunnel traffic (Linux, root)",
+    run: async (args) => (await import("./tooling/pgo.js")).runPgoBuild(args),
+  },
+  "release version": {
+    summary: "Require one version in all manifests, optionally matching `--tag vX.Y.Z`",
+    run: async (args) => (await import("./tooling/release.js")).runReleaseVersion(args),
+  },
+  "release updater": {
+    summary: "Verify every signed desktop bundle and write the updater manifest",
+    run: async (args) => (await import("./tooling/release.js")).runReleaseUpdater(args),
+  },
+  "check deps": {
+    summary: "Check advisories, licenses and sources of every Cargo lockfile against deny.toml",
+    run: async (args) => (await import("./tooling/deps.js")).runDependencyCheck(args),
+  },
+  "check versions": {
+    summary: "Require one pinned version per tool and locked, frozen commands in every workflow",
+    run: async (args) => (await import("./tooling/versions.js")).runVersionCheck(args),
+  },
+  "tool install": {
+    summary: "Install pinned release tools as verified prebuilt binaries",
+    run: async (args) => (await import("./tooling/tools.js")).runToolInstall(args),
   },
   "check types": {
     summary: "Type-check the tooling with strict JSDoc types, without node_modules",

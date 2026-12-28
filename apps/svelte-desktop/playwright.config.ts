@@ -30,7 +30,7 @@ export default defineConfig({
   ],
   webServer: {
     command:
-      "env -u NO_COLOR -u FORCE_COLOR bun run build && env -u NO_COLOR -u FORCE_COLOR bun run preview -- --port 4173 --strictPort --host 127.0.0.1",
+      "bun run build && bun run preview -- --port 4173 --strictPort --host 127.0.0.1",
     env: { E2E: "1" },
     url: "http://localhost:4173",
     reuseExistingServer,

@@ -26,10 +26,9 @@ QuicFuscate is a Cargo workspace. The product runtime stays in the root `quicfus
   - `crates/qf-crypto/` - packet protection. rustls AES-128-GCM is the handshake and stealth payload. `off` and `performance` use libaegis AEGIS-128L after authentication
   - `crates/qf-fec/` - FEC backend. The root `src/fec/` module is the compatibility projection
   - `src/stealth/` - DoH, HTTP/3 masquerading, TLS Cover, fingerprinting, Reality cover targets, QPACK helpers
-  - TLS fingerprints: deterministic in-memory ClientHello synthesis in `src/stealth/` (no on-disk profiles required). Optional external base64 dumps under top-level `browser_profiles/` are used by the TLS utility scripts for auditing only.
+  - TLS fingerprints: rustls builds the ClientHello, shaped by the persona catalog (no on-disk profiles required). Optional external base64 dumps under top-level `browser_profiles/` are used by the TLS utility scripts for auditing only.
 - Script workflow
   - Consolidated build/test/audit/bench scripts under `scripts/{build,benchmarks,tests,utils}/`
-  - Audit entrypoints are under `scripts/tests/audits/`
   - New portable tooling goes into `scripts/tooling/` as plain JavaScript and is run with `bun scripts/qf.js <command>`
 - Documentation (English only)
   - `docs/DOCUMENTATION.md` - single file of truth
@@ -42,72 +41,32 @@ The design favors consolidation into well-organized module directories (`src/fec
 ## Getting Started
 Prerequisites:
 - Rust stable, selected by `rust-toolchain.toml` (`channel = "stable"`). No MSRV is promised. The version contract in `config/tool-versions.env` is `RUST_TOOLCHAIN="stable"`
-- Git, Bash
-- bun (for frontend apps under `apps/` and shared packages under `packages/`)
-- python3 (required by some scripts, for example `scripts/tests/suites/test-e2e-admin-web.sh`)
+- Git
+- Bun, version `BUN_VERSION` in `config/tool-versions.env`. It runs the developer tooling and builds the frontends. It is not needed to run the product
+- Some Linux network-namespace, installer and platform tests are still shell scripts and need Bash and root
 
-Bootstrap build & verify via scripts:
+## Build, Test and Check
+One command line covers all platforms, including Windows without a Unix shell:
 ```bash
-./scripts/tests/build/build-check.sh
-./scripts/tests/utils/util-run-full-suite.sh
-./scripts/tests/audits/audit-all-comprehensive.sh --strict
+bun scripts/qf.js help          # list all commands
+bun scripts/qf.js test          # Rust tests of the packages you changed
+bun scripts/qf.js test qf-fec   # one package, optionally with a test name filter
+bun scripts/qf.js test all      # every test exactly once
+bun scripts/qf.js lint          # formatting and strict Clippy
 ```
-Build the crate:
-```bash
-cargo build
-```
+Build with `cargo build`. Use `--release` only for benchmarks and releases.
 
+On a developer machine the tooling runs one heavy job at a time, at low priority and with two compiler jobs, so other work stays responsive. The lock file `~/.cache/heavy-build.lock` is shared by all projects that use it. CI runs without these limits.
 
-## Local Build & Tests
-- Build: `cargo build` (use `--release` only for final deployment builds)
-- Tests: `cargo test --features rust-tests`
-- Lints: `cargo clippy --workspace --all-targets -- -D warnings`
-- Crypto suite: `./scripts/tests/suites/test-crypto.sh`
-- Static hardening audit: run via `./scripts/tests/audits/audit-all-comprehensive.sh --strict`; use `--advisory` only for a non-blocking report.
-
-If a workflow fails, check `scripts/out/` for logs/reports and re-run the appropriate script.
-
-## Modular Script Architecture
-A modular script architecture is provided to streamline common developer tasks (build/test helpers and E2E TLS checks). Dedicated scripts are organized in purpose-specific directories:
-
-- **Build Scripts**: `scripts/tests/build/` directory contains build-related scripts
-- **Test Scripts**: `scripts/tests/` directory contains testing workflows
-- **Audit Scripts**: `scripts/tests/audits/` directory contains security and quality audits
-- **Benchmark Scripts**: `scripts/benchmarks/` directory contains performance testing
-- **Utility Scripts**: `scripts/tests/utils/` directory contains helper utilities
-
-```bash
-# Build workflows:
-./scripts/build/build-pgo-release.sh
-./scripts/tests/build/build-check.sh
-
-# Test workflows:
-./scripts/tests/utils/util-run-full-suite.sh
-./scripts/tests/suites/test-crypto.sh
-
-# Audit workflows:
-./scripts/tests/audits/audit-all-comprehensive.sh
-```
-
-For E2E TLS operations you can use:
-- `./scripts/tests/utils/util-e2e-decode-all-profiles.sh` - decode ALL profiles
-- `./scripts/tests/utils/util-e2e-verify-current.sh` - verify current profile (requires .sha256)
-- `./scripts/tests/utils/util-e2e-verify-all.sh` - verify ALL profiles (requires .sha256)
-- `./scripts/tests/utils/util-tls-generate-sha256-sidecars.sh` - generate .sha256 sidecars
-
-Note: The modular script architecture provides direct CLI access to all operations. CI and docs are aligned to this script-based approach.
-
+New tooling is plain JavaScript in `scripts/tooling/` with JSDoc types, checked by `bun scripts/qf.js check types`. It needs no install step and no `node_modules`.
 
 ## Quality Gates (must pass)
 Before opening a PR, all of the following must be true:
 - No panics or stubs in runtime code: no `unwrap/expect/panic!/todo!/unimplemented!`
 - No debug prints in runtime code: no `dbg!/println!/eprintln!`
 - Proper error handling and logging (`log` macros) with actionable messages
-- `cargo test --features rust-tests` clean
-- `cargo clippy --workspace --all-targets -- -D warnings` clean
-- Crypto suite: `./scripts/tests/suites/test-crypto.sh`
-- Static hardening audit: run via `./scripts/tests/audits/audit-all-comprehensive.sh --strict`; use `--advisory` only for a non-blocking report.
-- CI builds on Linux/macOS/Windows (GitHub Actions)
+- `bun scripts/qf.js test all` and `bun scripts/qf.js lint` are clean
+- The CI jobs pass
 
 
 ## Coding Standards
@@ -150,7 +109,7 @@ Component conventions:
 
 
 ## Stealth Profiles & Fingerprints
-- Runtime fingerprinting uses deterministic in-memory ClientHello synthesis (no on-disk profiles required).
+- rustls builds the real ClientHello. The persona catalog only shapes it, no on-disk profiles are required.
 - Server raw-IP fingerprint normalization is connection-frozen with the TLS/H3 persona and runs only after decoded TUN/MASQUE uplink. Preserve disabled byte identity, SYN-only TCP policy, fragments, PMTUD messages, and checksums.
 - Changes to network-stack profiles require exact packet vectors, `rt-core-connection-basics`, `rt-stealth-config-toml`, and the `fingerprint_normalizer` allocation/throughput benchmark.
 - If you maintain external base64 dumps (`.chlo`/`.chlo.b64`) for auditing, place them under top-level `browser_profiles/` and use the TLS utility scripts to decode/verify and generate sidecars.
@@ -169,8 +128,7 @@ Refresh procedure, per release cadence (or whenever the gate fires):
    Safari/iOS, Opera, Brave and update the UA constants + snapshot date.
 2. Verify the wire shape, not just strings: `cargo test --offline --lib every_supported_persona_controls_the_real_rustls_client_hello_order`. Compare that rustls hello with current browser captures. Do not mint a synthetic hello for the comparison.
 3. Keep the mandatory-for-QUIC fields honest: `quic_transport_params`
-   (0x0039) must always ride h3-first hellos, ECH-GREASE stays
-   unconditional, and TLS 1.2 cipher suites must never appear in an
+   (0x0039) must always ride h3-first hellos, and TLS 1.2 cipher suites must never appear in an
    h3-first hello - both are regression-tested in `tls_cover.rs`.
 
 
@@ -194,7 +152,7 @@ Please verify before opening a PR:
 - [ ] Code compiles on all targets supported by CI
 - [ ] `cargo test --features rust-tests` passes locally
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes locally
-- [ ] Static hardening audit passes via `./scripts/tests/audits/audit-all-comprehensive.sh --strict`; `--advisory` output is not a gate and must not be treated as one; no `unwrap/expect/dbg!/println!/panic!/todo!/unimplemented!`
+- [ ] `bun scripts/qf.js check source`, `check docs`, `check deps` and `check versions` pass
   - [ ] `docs/DOCUMENTATION.md` updated (flags, env, config, behavior)
   - [ ] `docs/todo.md`, relevant TODO detail files, and `docs/MAP.md` updated when task status, release gates, architecture, or wiring truth changed
   - [ ] `config/quicfuscate.toml` updated if config changed

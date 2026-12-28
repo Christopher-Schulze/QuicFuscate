@@ -19,6 +19,10 @@ jobs:
         with:
           toolchain: "stable"
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
       - name: Cache cargo registry
         uses: actions/cache@v6
         with:
@@ -35,14 +39,10 @@ jobs:
           cargo test --locked --lib --features tun-windows,rust-tests --no-run
 
       - name: Provision verified upstream Wintun
-        shell: pwsh
-        run: |
-          ./scripts/utils/provision-wintun.ps1 `
-            -DestinationDirectory "target/debug" `
-            -EvidencePath "scripts/out/tests/wintun-tunnel-e2e/wintun-client-provenance.json"
-          ./scripts/utils/provision-wintun.ps1 `
-            -DestinationDirectory "target/debug/deps" `
-            -EvidencePath "scripts/out/tests/wintun-tunnel-e2e/wintun-test-provenance.json"
+        run: >-
+          bun scripts/qf.js package wintun
+          target/debug scripts/out/tests/wintun-tunnel-e2e/wintun-client-provenance.json
+          target/debug/deps scripts/out/tests/wintun-tunnel-e2e/wintun-test-provenance.json
 
       - name: Prove authenticated Wintun tunnel against the test host
         shell: pwsh
