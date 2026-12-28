@@ -31,11 +31,14 @@ export function remoteScript(args, root) {
     "set -eu",
     `base="$HOME/${REMOTE_DIRECTORY}"`,
     'mkdir -p "$base/source" "$base/tmp"',
+    // Two runs share this directory, so the second one waits, but never without an end.
+    'exec 9>>"$base/lock"',
+    'flock -w 600 9 || { echo "another remote run is still active after 600 s" >&2; exit 75; }',
     'cd "$base/source"',
     // Keep the build output between runs, replace everything else.
     "find . -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +",
     "tar -xf -",
-    `${root ? "sudo -n " : ""}env ${environment} nice -n 15 "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null`,
+    `${root ? "sudo -n " : ""}env ${environment} nice -n 15 "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&-`,
   ].join("\n");
 }
 
@@ -70,6 +73,7 @@ export async function runRemote(args) {
     const script = [
       "set -eu",
       `base="$HOME/${REMOTE_DIRECTORY}"`,
+      'if [ -e "$base/lock" ]; then exec 9<"$base/lock"; flock -n 9 || { echo "a remote run is active" >&2; exit 75; }; fi',
       // Tests started as root leave root-owned files.
       '[ -e "$base" ] && { rm -rf "$base" 2>/dev/null || sudo -n rm -rf "$base"; }',
       '[ ! -e "$base" ]',

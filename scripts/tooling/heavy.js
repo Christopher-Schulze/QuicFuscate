@@ -10,13 +10,17 @@ import { REPO_ROOT } from "./repo.js";
 /** The same file `lockf -k` uses, so plain shell commands and other projects take part. */
 export const LOCK_PATH = join(homedir(), ".cache", "heavy-build.lock");
 const HELD = "QF_HEAVY_LOCK_HELD";
+/** Nobody waits longer than this. The caller then does other work or uses another machine. */
+const MAXIMUM_WAIT_MS = 10 * 60_000;
 const MINIMUM_FREE_BYTES = 10_000_000_000;
 
 /**
- * Wait for the machine-wide lock without spinning. The kernel releases it when this process ends, even after a crash.
+ * Wait a limited time for the machine-wide lock. The kernel releases it when this process ends, even after a crash.
  * @param {string} path
+ * @param {number} maximumWait milliseconds
  */
-export function acquireHeavyLock(path = LOCK_PATH) {
+export function acquireHeavyLock(path = LOCK_PATH, maximumWait = MAXIMUM_WAIT_MS) {
+  const busy = () => new CheckFailure([`another heavy run still holds the machine lock after ${Math.round(maximumWait / 1000)} s: use the remote runner, continue with other work, or stop the holder if it is yours (lsof ${path})`]);
   if (process.platform === "win32") {
     const { symbols } = dlopen("kernel32.dll", {
       CreateMutexW: { args: [FFIType.ptr, FFIType.i32, FFIType.ptr], returns: FFIType.ptr },
@@ -24,7 +28,9 @@ export function acquireHeavyLock(path = LOCK_PATH) {
     });
     const name = Buffer.from("Local\\heavy-build-lock\0", "utf16le");
     const mutex = symbols.CreateMutexW(null, 0, ptr(name));
-    if (!mutex || symbols.WaitForSingleObject(mutex, 0xffffffff) === 0xffffffff) throw new Error("cannot take the heavy-run lock");
+    const waited = mutex ? symbols.WaitForSingleObject(mutex, maximumWait) : 0xffffffff;
+    if (waited === 0x102) throw busy();
+    if (waited === 0xffffffff) throw new Error("cannot take the heavy-run lock");
     return;
   }
   mkdirSync(dirname(path), { recursive: true });
@@ -33,9 +39,15 @@ export function acquireHeavyLock(path = LOCK_PATH) {
   });
   const descriptor = openSync(path, "a");
   const [exclusive, nonBlocking] = [2, 4];
-  if (symbols.flock(descriptor, exclusive | nonBlocking) === 0) return;
-  console.error("Waiting for another heavy run on this machine to finish...");
-  if (symbols.flock(descriptor, exclusive) !== 0) throw new Error(`cannot lock ${path}`);
+  const take = () => symbols.flock(descriptor, exclusive | nonBlocking) === 0;
+  if (take()) return;
+  console.error(`Waiting up to ${Math.round(maximumWait / 1000)} s for another heavy run on this machine...`);
+  const deadline = performance.now() + maximumWait;
+  while (performance.now() < deadline) {
+    Bun.sleepSync(Math.min(1000, maximumWait));
+    if (take()) return;
+  }
+  throw busy();
 }
 
 /** Stop before work that writes artifacts would fill the disk. Limit from AGENTS.md section 21. */

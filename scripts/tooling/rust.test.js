@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { affectedPackages } from "./rust.js";
+import { acquireHeavyLock } from "./heavy.js"; import { affectedPackages } from "./rust.js";
 
 test("maps changes to the packages that own them", () => {
   expect(affectedPackages(["crates/qf-fec/src/lib.rs", "src/core.rs", "docs/MAP.md", "scripts/qf.js"])).toEqual({
@@ -24,6 +24,7 @@ test.skipIf(process.platform === "win32")("the lock excludes a second process an
   const holder = start();
   try {
     expect(await firstOutput(holder, "stdout")).toContain("held");
+    expect(() => acquireHeavyLock(lock, 100)).toThrow("still holds the machine lock");
     const waiter = start();
     try {
       expect(await firstOutput(waiter, "stderr")).toContain("Waiting");
