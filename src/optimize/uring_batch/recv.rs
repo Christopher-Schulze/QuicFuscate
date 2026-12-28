@@ -57,14 +57,6 @@ impl RecvCompletion {
             None => &self.data,
         }
     }
-
-    #[inline]
-    pub fn into_pooled_block(self) -> Option<(AlignedBox<[u8]>, usize)> {
-        self.block.map(|block| {
-            let len = self.len.min(block.len());
-            (block, len)
-        })
-    }
 }
 
 /// Batch UDP receiver backed by a dedicated io_uring ring and an eventfd bridge

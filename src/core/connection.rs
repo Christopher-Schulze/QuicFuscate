@@ -17,8 +17,6 @@ mod send;
 mod tests;
 mod types;
 
-#[cfg(feature = "orchestrator")]
-use crate::brain::DeepIntegrationOrchestrator;
 use crate::brain::{CombinedObserver, StealthBrain};
 use crate::crypto::CryptoManager;
 use crate::fec::wire::{self, WireFecReceiver, WirePacketMeta, WireProfile};
@@ -31,16 +29,12 @@ use crate::stealth::{
 #[cfg(test)]
 use qf_cpu::transport::{self as transport_accel, CongestionSample};
 use std::sync::Arc;
-#[cfg(feature = "orchestrator")]
-use std::sync::OnceLock;
 // unused on current code path; keep import minimal
 use crate::telemetry;
 use log::{debug, info, warn};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "orchestrator")]
-static ORCHESTRATOR: OnceLock<Arc<DeepIntegrationOrchestrator>> = OnceLock::new();
 use std::net::SocketAddr;
 #[cfg(test)]
 use types::MAX_H3_TUNNEL_PENDING_LEN;
@@ -166,12 +160,6 @@ pub struct QuicFuscateConnection {
     /// Purpose-bound local and peer MASQUE flows keyed by quarter stream id.
     masque_local_flows: HashMap<u64, MasqueFlowBinding>,
     masque_peer_flows: HashMap<u64, MasqueFlowBinding>,
-    #[cfg(feature = "orchestrator")]
-    runtime_cpu_percent: u32,
-    #[cfg(feature = "orchestrator")]
-    runtime_memory_pressure: u32,
-    #[cfg(feature = "orchestrator")]
-    runtime_system: sysinfo::System,
     tls_ch_override_template: Option<String>,
 
     // Async Stealth Scheduler State
@@ -741,12 +729,6 @@ impl QuicFuscateConnection {
             masque_stream_id: None,
             masque_local_flows: HashMap::new(),
             masque_peer_flows: HashMap::new(),
-            #[cfg(feature = "orchestrator")]
-            runtime_cpu_percent: 0,
-            #[cfg(feature = "orchestrator")]
-            runtime_memory_pressure: 0,
-            #[cfg(feature = "orchestrator")]
-            runtime_system: sysinfo::System::new(),
             tls_ch_override_template: environment.first(["QUICFUSCATE_TLS_CH_OVERRIDE_TEMPLATE"]),
 
             last_bulk_queued: std::cell::Cell::new(None),
@@ -788,56 +770,7 @@ impl QuicFuscateConnection {
         let sni_str = tls_prof.sni.as_deref().unwrap_or(s.host_header.as_str());
         s.conn.configure_tls(&tls_prof, sni_str)?;
 
-        // Initialize DeepIntegrationOrchestrator if feature enabled
-        #[cfg(feature = "orchestrator")]
-        {
-            let orchestrator_enabled = environment.flag("QUICFUSCATE_ORCHESTRATOR", true);
-            if orchestrator_enabled {
-                let orchestrator = DeepIntegrationOrchestrator::new(
-                    crate::brain::StealthBrainConfig::from_env_with_snapshot(&environment),
-                    1024,  // pool capacity
-                    65536, // block size
-                );
-                // Store globally for later use in HTTP/3 loop.
-                if ORCHESTRATOR.set(orchestrator).is_ok() {
-                    info!("DeepIntegrationOrchestrator activated for advanced coordination");
-                } else {
-                    debug!(
-                        "DeepIntegrationOrchestrator already initialized, reusing existing instance"
-                    );
-                }
-            }
-        }
-
         Ok(s)
-    }
-
-    #[cfg(feature = "orchestrator")]
-    fn update_orchestrator_resource_signals(&mut self) {
-        use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate};
-
-        if ORCHESTRATOR.get().is_none() {
-            return;
-        }
-        let Ok(pid) = sysinfo::get_current_pid() else {
-            return;
-        };
-        self.runtime_system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory().without_tasks(),
-        );
-        self.runtime_system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-        if let Some(process) = self.runtime_system.process(pid) {
-            self.runtime_cpu_percent = process.cpu_usage().round().clamp(0.0, 100.0) as u32;
-            let total = self.runtime_system.total_memory();
-            let used = process.memory();
-            self.runtime_memory_pressure = if total > 0 {
-                ((used as f64 * 100.0) / total as f64).round().clamp(0.0, 100.0) as u32
-            } else {
-                0
-            };
-        }
     }
 
     fn ensure_masque_tunnel(&mut self) -> Result<Option<u64>, crate::transport::h3::Error> {
@@ -924,34 +857,6 @@ impl QuicFuscateConnection {
 
     fn sync_poll_intelligent_runtime_controls(&self, intelligent_level: u32) {
         self.sync_intelligent_runtime_controls(intelligent_level);
-
-        if self.stealth_manager.is_intelligent_runtime() {
-            #[cfg(feature = "orchestrator")]
-            {
-                if intelligent_level >= 1 {
-                    if let Some(orchestrator) = ORCHESTRATOR.get() {
-                        let stats = self.conn.stats();
-                        let sent = stats.sent as u64;
-                        let lost = stats.lost as u64;
-                        let loss_rate_permille = lost
-                            .saturating_mul(1000)
-                            .checked_div(sent)
-                            .map_or(0, |rate| rate.min(1000))
-                            as u32;
-                        let delivery_rate_bps =
-                            self.conn.delivery_rate().max(self.stats.congestion_delivery_rate);
-                        let stealth_active = self.stealth_manager.runtime_stealth_active();
-                        orchestrator.update_runtime_signals(
-                            loss_rate_permille,
-                            self.runtime_cpu_percent,
-                            self.runtime_memory_pressure,
-                            delivery_rate_bps,
-                            stealth_active,
-                        );
-                    }
-                }
-            }
-        }
     }
 
     fn ensure_masque_tunnel_for_send(
@@ -1603,8 +1508,6 @@ impl QuicFuscateConnection {
         Self::run_update_state_phase(&clock, diagnostics_enabled, "resource-telemetry", || {
             if clock.elapsed_since(self.last_telemetry) >= std::time::Duration::from_secs(1) {
                 telemetry!(telemetry::refresh_resource_metrics_if_due());
-                #[cfg(feature = "orchestrator")]
-                self.update_orchestrator_resource_signals();
                 self.last_telemetry = clock.now();
             }
         });

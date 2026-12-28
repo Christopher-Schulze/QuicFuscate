@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 #[doc(hidden)]
 pub mod brain;
 #[doc(hidden)]
-pub mod fastpath;
 #[doc(hidden)]
 pub mod h3;
 #[doc(hidden)]
@@ -35,7 +34,6 @@ pub mod traffic;
 #[doc(hidden)]
 pub mod tun;
 pub use brain::StealthBrainConfig;
-pub use fastpath::FastpathMode;
 pub use h3::{MasqueFlowPurpose, MasqueUdpTarget};
 pub use handlers::{CapsuleHandler, DatagramHandler};
 pub use masque::{

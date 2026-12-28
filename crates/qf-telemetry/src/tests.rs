@@ -242,7 +242,6 @@ fn fec_decoder_telemetry_is_exported() {
         "quicfuscate_wiedemann_krylov_allocations_total ",
         "quicfuscate_wiedemann_iteration_allocations_total ",
         "quicfuscate_wiedemann_candidate_allocations_total ",
-        "quicfuscate_wiedemann_amx_scratch_allocations_total ",
     ] {
         assert!(text.contains(metric), "missing FEC decoder telemetry metric: {metric}");
     }

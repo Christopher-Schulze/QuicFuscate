@@ -17,5 +17,4 @@ internal_avx10_preview = []
 qf-common = { path = "../qf-common" }
 qf-telemetry = { path = "../qf-telemetry" }
 qf-transport-types = { path = "../qf-transport-types" }
-libc = "0.2"
 log = "0.4"

@@ -26,26 +26,34 @@ fn new_returns_none_on_unsupported_platform() {
 }
 
 #[test]
-fn with_defaults_uses_256_depth() {
-    let result = UringBatchSender::with_defaults();
-    if cfg!(not(target_os = "linux")) {
-        assert!(result.is_none());
-    }
-}
-
-#[test]
 fn send_batch_empty_returns_zero() {
     if let Some(mut sender) = UringBatchSender::new(4) {
-        let sent = sender.send_batch(0, &[]).expect("empty batch");
-        assert_eq!(sent, 0);
+        let result = sender
+            .send_batch_flat_with_wait(
+                0,
+                Vec::new(),
+                Vec::new(),
+                None,
+                IovecFailureInjection::none(),
+            )
+            .expect("empty batch");
+        assert!(result.is_empty());
     }
 }
 
 #[test]
 fn send_batch_to_empty_returns_zero() {
     if let Some(mut sender) = UringBatchSender::new(4) {
-        let sent = sender.send_batch_to(0, &[]).expect("empty batch_to");
-        assert_eq!(sent, 0);
+        let result = sender
+            .send_batch_to_flat_with_wait(
+                0,
+                Vec::new(),
+                Vec::new(),
+                None,
+                IovecFailureInjection::none(),
+            )
+            .expect("empty unconnected batch");
+        assert!(result.is_empty());
     }
 }
 

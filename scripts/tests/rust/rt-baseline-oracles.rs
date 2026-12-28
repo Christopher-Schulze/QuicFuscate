@@ -1,11 +1,6 @@
 #![cfg(feature = "rust-tests")]
 use quicfuscate::crypto::aead::{AeadOpen, AeadSeal};
 use quicfuscate::crypto::{select_private_packet_data_aead, PrivateAeadFamily, RingAesGcm128};
-use quicfuscate::fec::matrix_multiply_scalar;
-
-fn make_vec(data: &[&[u8]]) -> Vec<Vec<u8>> {
-    data.iter().map(|row| row.to_vec()).collect()
-}
 
 #[test]
 fn aegis128l_roundtrip() {
@@ -109,19 +104,4 @@ fn aes_gcm_rejects_tampered_tag() {
     buf[idx] ^= 0xAA; // corrupt tag
     let res = open.open_with_u64_counter(42, ad, &mut buf);
     assert!(res.is_err(), "tampered tag must fail");
-}
-
-#[test]
-fn matrix_identity_roundtrip() {
-    let a = make_vec(&[&[0x12, 0x34, 0x56], &[0xaa, 0xbb, 0xcc], &[0x01, 0x02, 0x03]]);
-
-    let identity = make_vec(&[&[0x01, 0x00, 0x00], &[0x00, 0x01, 0x00], &[0x00, 0x00, 0x01]]);
-
-    let mut result = vec![vec![0u8; 3]; 3];
-    matrix_multiply_scalar(&a, &identity, &mut result).expect("valid identity matrix");
-    assert_eq!(result, a);
-
-    let mut zero = vec![vec![0u8; 3]; 3];
-    matrix_multiply_scalar(&a, &vec![vec![0u8; 3]; 3], &mut zero).expect("valid zero matrix");
-    assert!(zero.iter().all(|row| row.iter().all(|&v| v == 0)));
 }

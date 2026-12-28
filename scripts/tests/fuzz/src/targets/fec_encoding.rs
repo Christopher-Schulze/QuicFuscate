@@ -1,23 +1,14 @@
 //! Drives the FEC input boundaries that accept caller-controlled data.
 //!
-//! Proof boundary: this target drives the public GF(2^8) block path, the public wire parser, and
-//! the public matrix helper with arbitrary bytes. Every one of them must either succeed or return
-//! a typed error. A panic, an abort, or an out-of-bounds access is a finding. The target does not
+//! Proof boundary: this target drives the public GF(2^8) block path and the public wire parser
+//! with arbitrary bytes. Both must either succeed or return a typed error. A panic, an abort, or an out-of-bounds access is a finding. The target does not
 //! prove recovery correctness, does not reach the private Fountain codec, and does not exercise
 //! pool exhaustion or mode transitions, which stay with their own owners.
 
 use std::sync::Arc;
 
-use quicfuscate::fec::{matrix_multiply_scalar, wire, Encoder8, FecDecoder8, FecPacket};
+use quicfuscate::fec::{wire, Encoder8, FecDecoder8, FecPacket};
 use quicfuscate::optimize::MemoryPool;
-
-/// Split `data` into three roughly equal slices so each surface sees independent bytes.
-fn split_thirds(data: &[u8]) -> (&[u8], &[u8], &[u8]) {
-    let third = data.len() / 3;
-    let (first, rest) = data.split_at(third);
-    let (second, third_slice) = rest.split_at(third);
-    (first, second, third_slice)
-}
 
 /// Drive the systematic GF(2^8) block path. Malformed metadata must be rejected by `try_new`
 /// rather than panicking, so no result is unwrapped here.
@@ -77,52 +68,13 @@ fn fuzz_wire_parser(data: &[u8]) {
     }
 }
 
-/// The public matrix helper accepts caller-built shapes. Ragged rows, mismatched inner
-/// dimensions, and empty inputs must produce `MatrixError` instead of indexing out of bounds.
-fn fuzz_matrix_helper(data: &[u8]) {
-    if data.len() < 4 {
-        return;
-    }
-
-    // Derive small, deliberately inconsistent shapes from the input.
-    let rows = (data[0] % 5) as usize;
-    let inner = (data[1] % 5) as usize;
-    let cols = (data[2] % 5) as usize;
-    let ragged = data[3].is_multiple_of(2);
-
-    let mut a: Vec<Vec<u8>> = (0..rows)
-        .map(|row| {
-            let width = if ragged && row % 2 == 1 { inner.saturating_add(1) } else { inner };
-            (0..width).map(|col| data[(row + col) % data.len()]).collect()
-        })
-        .collect();
-    let b: Vec<Vec<u8>> = (0..inner)
-        .map(|row| (0..cols).map(|col| data[(row * 3 + col) % data.len()]).collect())
-        .collect();
-    let mut result: Vec<Vec<u8>> = (0..rows).map(|_| vec![0u8; cols]).collect();
-
-    let _ = matrix_multiply_scalar(&a, &b, &mut result);
-
-    // Mismatched result geometry must be rejected too.
-    let mut short_result: Vec<Vec<u8>> =
-        (0..rows.saturating_sub(1)).map(|_| vec![0u8; cols]).collect();
-    let _ = matrix_multiply_scalar(&a, &b, &mut short_result);
-
-    // An empty first row is the documented `EmptyInput` boundary.
-    if let Some(first) = a.first_mut() {
-        first.clear();
-        let _ = matrix_multiply_scalar(&a, &b, &mut result);
-    }
-}
-
 pub fn exercise(data: &[u8]) {
     if data.is_empty() {
         return;
     }
     let pool = Arc::new(MemoryPool::new(16, 512));
-    let (block_bytes, wire_bytes, matrix_bytes) = split_thirds(data);
+    let (block_bytes, wire_bytes) = data.split_at(data.len() / 2);
 
     fuzz_block_path(block_bytes, &pool);
     fuzz_wire_parser(wire_bytes);
-    fuzz_matrix_helper(matrix_bytes);
 }

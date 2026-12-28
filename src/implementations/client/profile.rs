@@ -435,39 +435,6 @@ enum AtomicWriteStage {
     Replace,
 }
 
-#[cfg(test)]
-mod test_failpoint {
-    use super::AtomicWriteStage;
-    use std::cell::Cell;
-    use std::io;
-
-    thread_local! {
-        static FAIL_STAGE: Cell<Option<AtomicWriteStage>> = const { Cell::new(None) };
-    }
-
-    pub(super) struct Guard {
-        previous: Option<AtomicWriteStage>,
-    }
-
-    pub(super) fn install(stage: AtomicWriteStage) -> Guard {
-        let previous = FAIL_STAGE.with(|state| state.replace(Some(stage)));
-        Guard { previous }
-    }
-
-    pub(super) fn before(stage: AtomicWriteStage) -> io::Result<()> {
-        if FAIL_STAGE.with(|state| state.get() == Some(stage)) {
-            return Err(io::Error::other("injected profile persistence failure"));
-        }
-        Ok(())
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            FAIL_STAGE.with(|state| state.set(self.previous));
-        }
-    }
-}
-
 fn validate_profile_id(id: &str) -> Result<(), ProfileError> {
     if id.trim().is_empty() {
         return Err(ProfileError::InvalidId("profile ID must not be empty".to_string()));
@@ -849,5 +816,38 @@ mod tests {
         assert!(interrupted_path.exists());
 
         cleanup_storage(&path);
+    }
+}
+
+#[cfg(test)]
+mod test_failpoint {
+    use super::AtomicWriteStage;
+    use std::cell::Cell;
+    use std::io;
+
+    thread_local! {
+        static FAIL_STAGE: Cell<Option<AtomicWriteStage>> = const { Cell::new(None) };
+    }
+
+    pub(super) struct Guard {
+        previous: Option<AtomicWriteStage>,
+    }
+
+    pub(super) fn install(stage: AtomicWriteStage) -> Guard {
+        let previous = FAIL_STAGE.with(|state| state.replace(Some(stage)));
+        Guard { previous }
+    }
+
+    pub(super) fn before(stage: AtomicWriteStage) -> io::Result<()> {
+        if FAIL_STAGE.with(|state| state.get() == Some(stage)) {
+            return Err(io::Error::other("injected profile persistence failure"));
+        }
+        Ok(())
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FAIL_STAGE.with(|state| state.set(self.previous));
+        }
     }
 }

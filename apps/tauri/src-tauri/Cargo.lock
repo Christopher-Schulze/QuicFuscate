@@ -1320,29 +1320,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "env_filter"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a1c3cc8e57274ec99de65301228b537f1e4eedc1b8e0f9411c6caac8ae7308f"
-dependencies = [
- "log",
- "regex",
-]
-
-[[package]]
-name = "env_logger"
-version = "0.11.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2daee4ea451f429a58296525ddf28b45a3b64f1acf6587e2067437bb11e218d"
-dependencies = [
- "anstream",
- "anstyle",
- "env_filter",
- "jiff",
- "log",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2523,30 +2500,6 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
-]
-
-[[package]]
-name = "jiff"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3e3d65f018c6ae946ab16e80944b97096ed73c35b221d1c478a6c81d8f57940"
-dependencies = [
- "jiff-static",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
-]
-
-[[package]]
-name = "jiff-static"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a17c2b211d863c7fde02cbea8a3c1a439b98e109286554f2860bdded7ff83818"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
 ]
 
 [[package]]
@@ -3762,21 +3715,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "portable-atomic"
-version = "1.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
-
-[[package]]
-name = "portable-atomic-util"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9db96d7fa8782dd8c15ce32ffe8680bbd1e978a43bf51a34d39483540495f5"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
 name = "potential_utf"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3942,7 +3880,6 @@ version = "0.6.1"
 name = "qf-cpu"
 version = "0.6.1"
 dependencies = [
- "libc",
  "log",
  "qf-common",
  "qf-telemetry",
@@ -4038,13 +3975,6 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "qf-harness"
-version = "0.6.1"
-dependencies = [
- "clap",
 ]
 
 [[package]]
@@ -4148,11 +4078,8 @@ dependencies = [
 name = "qf-simd"
 version = "0.6.1"
 dependencies = [
- "qf-common",
  "qf-cpu",
- "qf-crypto",
  "qf-telemetry",
- "sha2-asm",
 ]
 
 [[package]]
@@ -4189,18 +4116,6 @@ dependencies = [
  "qf-common",
  "serde",
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "qf-transport-batch"
-version = "0.6.1"
-dependencies = [
- "libc",
- "log",
- "qf-cpu",
- "qf-telemetry",
- "qf-transport-udp",
- "socket2 0.5.10",
 ]
 
 [[package]]
@@ -4292,10 +4207,7 @@ name = "qf-transport-udp"
 version = "0.6.1"
 dependencies = [
  "libc",
- "log",
- "qf-cpu",
  "smallvec",
- "sysinfo",
 ]
 
 [[package]]
@@ -4319,7 +4231,6 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "crossbeam-utils",
- "env_logger",
  "fastrand",
  "hex",
  "http-body-util",
@@ -4343,7 +4254,6 @@ dependencies = [
  "qf-error",
  "qf-fec",
  "qf-firewall",
- "qf-harness",
  "qf-hpke",
  "qf-instrumentation",
  "qf-logging",
@@ -4357,7 +4267,6 @@ dependencies = [
  "qf-stealth",
  "qf-telemetry",
  "qf-transport-anti-replay",
- "qf-transport-batch",
  "qf-transport-cc",
  "qf-transport-crypto-stream",
  "qf-transport-frames",
@@ -4378,7 +4287,6 @@ dependencies = [
  "sha2 0.10.9",
  "smallvec",
  "socket2 0.5.10",
- "sysinfo",
  "tokio",
  "toml 0.8.2",
  "url",
@@ -5198,15 +5106,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]

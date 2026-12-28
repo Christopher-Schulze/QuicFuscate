@@ -387,9 +387,45 @@ fn test_normalize_tcp_window_android() {
 
 // --- MSS modification tests ---
 
+/// The value of one TCP option in a normalized SYN.
+fn option_value(pkt: &[u8], wanted: u8) -> Option<&[u8]> {
+    let mut options = &pkt[40..20 + ((pkt[32] >> 4) as usize) * 4];
+    while let [kind, rest @ ..] = options {
+        if *kind == 1 {
+            options = rest;
+            continue;
+        }
+        let len = *rest.first()? as usize;
+        if *kind == wanted {
+            return options.get(2..len);
+        }
+        options = options.get(len..)?;
+    }
+    None
+}
+
+/// The client keeps scaling its windows with its own factor and needs its own segment limit inside
+/// the tunnel, so a public server must see exactly these two values.
+#[test]
+fn public_syn_keeps_the_clients_flow_control_values() {
+    for profile in [
+        OsFingerprintProfile::Linux,
+        OsFingerprintProfile::Windows,
+        OsFingerprintProfile::MacOS,
+        OsFingerprintProfile::Android,
+    ] {
+        let mut pkt = build_tcp_syn([10, 0, 0, 1], [203, 0, 113, 2], 64, 64_240, 1240, 0x1234);
+        pkt.reserve_exact(4);
+        PacketNormalizer::new(profile).normalize_vec(&mut pkt);
+        assert_eq!(option_value(&pkt, 3), Some(&[7][..]), "{profile:?} window scale");
+        assert_eq!(option_value(&pkt, 2), Some(&1240u16.to_be_bytes()[..]), "{profile:?} MSS");
+        assert!(verify_tcp_checksum(&pkt, 20));
+    }
+}
+
 #[test]
 fn test_normalize_tcp_mss() {
-    let mut pkt = build_tcp_syn([10, 0, 0, 1], [203, 0, 113, 2], 64, 8192, 1200, 0x1234);
+    let mut pkt = build_tcp_syn([10, 0, 0, 1], [203, 0, 113, 2], 64, 8192, 8960, 0x1234);
     let normalizer = PacketNormalizer::new(OsFingerprintProfile::Linux);
     normalizer.normalize_tcp(&mut pkt, 20);
 
@@ -414,7 +450,7 @@ fn test_normalize_tcp_mss() {
         }
         i += len;
     }
-    assert_eq!(found_mss, Some(1460), "MSS should be normalized to 1460");
+    assert_eq!(found_mss, Some(1460), "a larger MSS is lowered to 1460");
     assert!(verify_tcp_checksum(&pkt, 20), "TCP checksum must be valid after MSS change");
 }
 
@@ -469,8 +505,8 @@ fn canonical_p0f_option_vectors_and_lengths_are_exact() {
             vec![
                 2,
                 4,
-                0x05,
-                0xb4,
+                0x04,
+                0xb0,
                 4,
                 2,
                 8,
@@ -486,7 +522,7 @@ fn canonical_p0f_option_vectors_and_lengths_are_exact() {
                 1,
                 3,
                 3,
-                10,
+                7,
             ],
         ),
         (
@@ -495,12 +531,12 @@ fn canonical_p0f_option_vectors_and_lengths_are_exact() {
             vec![
                 2,
                 4,
-                0x05,
-                0xb4,
+                0x04,
+                0xb0,
                 1,
                 3,
                 3,
-                2,
+                7,
                 4,
                 2,
                 8,
@@ -521,8 +557,8 @@ fn canonical_p0f_option_vectors_and_lengths_are_exact() {
             vec![
                 2,
                 4,
-                0x05,
-                0xb4,
+                0x04,
+                0xb0,
                 4,
                 2,
                 8,
@@ -538,7 +574,7 @@ fn canonical_p0f_option_vectors_and_lengths_are_exact() {
                 1,
                 3,
                 3,
-                1,
+                7,
             ],
         ),
     ];
@@ -562,7 +598,7 @@ fn canonical_p0f_option_vectors_and_lengths_are_exact() {
     assert_eq!(
         &packet[40..],
         &[
-            2, 4, 0x05, 0xb4, 1, 3, 3, 4, 1, 1, 8, 10, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            2, 4, 0x04, 0xb0, 1, 3, 3, 7, 1, 1, 8, 10, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
             0x11, 4, 2, 0, 0,
         ]
     );

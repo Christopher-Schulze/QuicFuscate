@@ -418,34 +418,6 @@ fn hex_from_bytes(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
-mod qkey_secret_tests {
-    use std::sync::{Arc, Mutex};
-
-    #[test]
-    fn generated_qkey_token_bytes_and_hex_owner_erase_before_deallocation() {
-        let events = Arc::new(Mutex::new(Vec::<(&'static str, Vec<u8>)>::new()));
-        let observed = Arc::clone(&events);
-        let _observer = crate::secret::test_observation::install(Arc::new(move |label, bytes| {
-            observed.lock().expect("erasure event lock").push((label, bytes.to_vec()));
-        }));
-
-        let token = super::random_qkey_token("server::qkey_secret_test");
-        assert_eq!(token.len(), 64);
-        drop(token);
-
-        let events = events.lock().expect("erasure events");
-        for (label, expected_len) in [("qkey_generated_token_bytes", 32), ("qkey_token", 64)] {
-            let bytes = events
-                .iter()
-                .find_map(|(event_label, bytes)| (*event_label == label).then_some(bytes))
-                .unwrap_or_else(|| panic!("missing erasure event: {label}"));
-            assert_eq!(bytes.len(), expected_len);
-            assert!(bytes.iter().all(|byte| *byte == 0));
-        }
-    }
-}
-
 #[derive(Default)]
 struct TransportOverrides {
     quic_versions: Option<Vec<u32>>,
@@ -963,4 +935,32 @@ pub(crate) fn apply_runtime_config_reload_with_generation(
     *stealth_config.lock().unwrap_or_else(|e| e.into_inner()) = stealth;
     RuntimePolicyGeneration::advance(&mut generation_guard);
     Ok(())
+}
+
+#[cfg(test)]
+mod qkey_secret_tests {
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn generated_qkey_token_bytes_and_hex_owner_erase_before_deallocation() {
+        let events = Arc::new(Mutex::new(Vec::<(&'static str, Vec<u8>)>::new()));
+        let observed = Arc::clone(&events);
+        let _observer = crate::secret::test_observation::install(Arc::new(move |label, bytes| {
+            observed.lock().expect("erasure event lock").push((label, bytes.to_vec()));
+        }));
+
+        let token = super::random_qkey_token("server::qkey_secret_test");
+        assert_eq!(token.len(), 64);
+        drop(token);
+
+        let events = events.lock().expect("erasure events");
+        for (label, expected_len) in [("qkey_generated_token_bytes", 32), ("qkey_token", 64)] {
+            let bytes = events
+                .iter()
+                .find_map(|(event_label, bytes)| (*event_label == label).then_some(bytes))
+                .unwrap_or_else(|| panic!("missing erasure event: {label}"));
+            assert_eq!(bytes.len(), expected_len);
+            assert!(bytes.iter().all(|byte| *byte == 0));
+        }
+    }
 }

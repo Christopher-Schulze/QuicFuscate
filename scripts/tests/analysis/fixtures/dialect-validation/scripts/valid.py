@@ -1,2 +1,0 @@
-def valid():
-    return True

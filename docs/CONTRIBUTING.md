@@ -26,7 +26,7 @@ QuicFuscate is a Cargo workspace. The product runtime stays in the root `quicfus
   - `crates/qf-crypto/` - packet protection. rustls AES-128-GCM is the handshake and stealth payload. `off` and `performance` use libaegis AEGIS-128L after authentication
   - `crates/qf-fec/` - FEC backend. The root `src/fec/` module is the compatibility projection
   - `src/stealth/` - DoH, HTTP/3 masquerading, TLS Cover, fingerprinting, Reality cover targets, QPACK helpers
-  - TLS fingerprints: rustls builds the ClientHello, shaped by the persona catalog (no on-disk profiles required). Optional external base64 dumps under top-level `browser_profiles/` are used by the TLS utility scripts for auditing only.
+  - TLS fingerprints: rustls builds the ClientHello, shaped by the persona catalog (no on-disk profiles required).
 - Script workflow
   - Consolidated build/test/audit/bench scripts under `scripts/{build,benchmarks,tests,utils}/`
   - New portable tooling goes into `scripts/tooling/` as plain JavaScript and is run with `bun scripts/qf.js <command>`
@@ -40,7 +40,7 @@ The design favors consolidation into well-organized module directories (`src/fec
 
 ## Getting Started
 Prerequisites:
-- Rust stable, selected by `rust-toolchain.toml` (`channel = "stable"`). No MSRV is promised. The version contract in `config/tool-versions.env` is `RUST_TOOLCHAIN="stable"`
+- Rust. `rust-toolchain.toml` pins the version and rustup installs it on first use. No MSRV is promised
 - Git
 - Bun, version `BUN_VERSION` in `config/tool-versions.env`. It runs the developer tooling and builds the frontends. It is not needed to run the product
 - Some Linux network-namespace, installer and platform tests are still shell scripts and need Bash and root
@@ -112,7 +112,6 @@ Component conventions:
 - rustls builds the real ClientHello. The persona catalog only shapes it, no on-disk profiles are required.
 - Server raw-IP fingerprint normalization is connection-frozen with the TLS/H3 persona and runs only after decoded TUN/MASQUE uplink. Preserve disabled byte identity, SYN-only TCP policy, fragments, PMTUD messages, and checksums.
 - Changes to network-stack profiles require exact packet vectors, `rt-core-connection-basics`, `rt-stealth-config-toml`, and the `fingerprint_normalizer` allocation/throughput benchmark.
-- If you maintain external base64 dumps (`.chlo`/`.chlo.b64`) for auditing, place them under top-level `browser_profiles/` and use the TLS utility scripts to decode/verify and generate sidecars.
 - Use the CLI to list available fingerprints and verify selection
 - Ensure TLS Cover and real TLS fingerprint modes remain consistent with the profile set
 

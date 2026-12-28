@@ -60,15 +60,15 @@ fn env_flag_disables(raw: Option<&str>) -> bool {
 
 /// Batch UDP sender backed by a reusable io_uring instance.
 ///
-/// A synchronous compatibility primitive for one owner and one send batch.
-/// Runtime paths use `UringBatchWorker` below so the blocking completion
-/// boundary is isolated from Tokio. If the kernel does not support io_uring
-/// (old kernel, unprivileged container, etc.) construction returns `None` and
-/// the caller falls through to `sendmmsg`.
+/// One owner sends one batch at a time. Runtime paths reach it only through
+/// `UringBatchWorker` below, so the blocking completion boundary is isolated
+/// from Tokio. If the kernel does not support io_uring (old kernel,
+/// unprivileged container, etc.) construction returns `None` and the caller
+/// falls through to `sendmmsg`.
 ///
 /// `iovecs`, `msgs`, `sockaddrs`, and payload slots are retained at
-/// `queue_depth` capacity after warm-up. Payloads are copied into those owned
-/// slots before submission so kernel pointers never borrow the caller.
+/// `queue_depth` capacity after warm-up. Callers hand over owned flat buffers,
+/// so kernel pointers never borrow the caller.
 ///
 /// **SQPOLL**: opt-in via `QUICFUSCATE_IO_URING_SQPOLL=1` (requires
 /// `CAP_SYS_ADMIN` on kernels < 5.12, unrestricted since 5.12), with a silent
@@ -82,9 +82,8 @@ fn env_flag_disables(raw: Option<&str>) -> bool {
 /// `SendMsg`, because its CQE semantics are more portable across hosted CI,
 /// containers, and mixed Linux kernels. Check `zc_supported()`.
 ///
-/// Each input payload is copied into sender-owned storage before an SQE is
-/// built. This preserves the kernel pointer contract if submission fails and
-/// the caller immediately releases its input batch.
+/// The sender adopts the flat payload buffer before an SQE is built. This
+/// preserves the kernel pointer contract if submission fails.
 pub struct UringBatchSender {
     ring: IoUring,
     /// Sender-owned payload storage: one flat buffer plus `(start, len)`
@@ -93,14 +92,14 @@ pub struct UringBatchSender {
     /// hot path performs at most one copy end-to-end.
     payload_flat: Vec<u8>,
     payload_spans: Vec<(usize, usize)>,
-    /// Destination addresses for unconnected sends (`send_batch_to` family);
+    /// Destination addresses for unconnected sends (unconnected flat path);
     /// empty on connected sends.
     packet_addrs: Vec<SocketAddr>,
     /// Pre-allocated iovec scratch buffer (reused across batches).
     iovecs: Vec<libc::iovec>,
     /// Pre-allocated msghdr scratch buffer (reused across batches).
     msgs: Vec<libc::msghdr>,
-    /// Pre-allocated sockaddr_storage for send_batch_to (unconnected sends).
+    /// Pre-allocated sockaddr_storage for unconnected sends.
     sockaddrs: Vec<libc::sockaddr_storage>,
     /// Pre-allocated completion bitmap for contiguous-prefix accounting.
     send_success: Vec<bool>,
@@ -232,12 +231,6 @@ impl BatchSendError {
     /// I/O kind of the underlying failure for compatibility fallback policy.
     pub fn kind(&self) -> std::io::ErrorKind {
         self.error.kind()
-    }
-
-    /// Convert to the legacy I/O error surface while retaining the fail-closed
-    /// no-retry policy in the detailed API.
-    pub fn into_io_error(self) -> std::io::Error {
-        self.error
     }
 }
 
@@ -414,11 +407,6 @@ impl UringBatchSender {
         })
     }
 
-    /// Create with the default queue depth (256).
-    pub fn with_defaults() -> Option<Self> {
-        Self::new(DEFAULT_QUEUE_DEPTH)
-    }
-
     /// True when the ring was constructed with kernel SQPOLL mode.
     #[inline]
     pub fn sqpoll_active(&self) -> bool {
@@ -439,26 +427,6 @@ impl UringBatchSender {
             ));
         }
         Ok(())
-    }
-
-    /// Reset sender-owned payload storage for a new batch.
-    fn prepare_payload_slots(&mut self, count: usize) {
-        debug_assert!(count <= MAX_BATCH_PACKETS);
-        self.payload_flat.clear();
-        self.payload_spans.clear();
-        self.packet_addrs.clear();
-    }
-
-    /// Copy one input payload set into flat storage and record its spans.
-    fn stage_payloads<'a, I>(&mut self, payloads: I)
-    where
-        I: Iterator<Item = &'a [u8]>,
-    {
-        for payload in payloads {
-            let start = self.payload_flat.len();
-            self.payload_flat.extend_from_slice(payload);
-            self.payload_spans.push((start, payload.len()));
-        }
     }
 
     /// Adopt the blocking worker's already-flattened submission in place -
@@ -533,20 +501,6 @@ impl UringBatchSender {
         Ok(())
     }
 
-    fn checked_payload_bytes<'a, I>(mut payloads: I) -> std::io::Result<usize>
-    where
-        I: Iterator<Item = &'a [u8]>,
-    {
-        payloads.try_fold(0usize, |total, payload| {
-            total.checked_add(payload.len()).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "io_uring batch payload byte count overflow",
-                )
-            })
-        })
-    }
-
     fn quarantine(&mut self, error: std::io::Error) -> std::io::Error {
         self.submission_poisoned = true;
 
@@ -577,88 +531,27 @@ impl UringBatchSender {
         }
     }
 
-    /// Submit a batch of datagrams on a **connected** UDP socket.
+    /// Submit a connected flat batch without worker control, optionally making the `msghdr`
+    /// iovec pointers of `failed_slots` invalid before kernel submission.
     ///
-    /// Queues one `SendMsg` SQE per payload, then issues a single
-    /// `submit_and_wait(queued)` to push them all into the kernel in one
-    /// syscall transition. Returns the number of successfully sent packets.
-    ///
-    /// Payloads that exceed the submission queue capacity are sent in
-    /// chunks (flush-and-refill).
-    pub fn send_batch(&mut self, fd: RawFd, payloads: &[&[u8]]) -> std::io::Result<usize> {
-        self.send_batch_with_disposition(fd, payloads)
-            .map(|result| result.sent_count())
-            .map_err(BatchSendError::into_io_error)
-    }
-
-    /// Submit a connected-socket batch with exact per-input dispositions.
-    pub fn send_batch_with_disposition(
-        &mut self,
-        fd: RawFd,
-        payloads: &[&[u8]],
-    ) -> Result<BatchSendResult, BatchSendError> {
-        self.send_batch_with_wait(fd, payloads, None, IovecFailureInjection::none())
-    }
-
-    /// Submit a connected-socket batch while making selected `msghdr` iovec
-    /// pointers invalid before kernel submission.
-    ///
-    /// This rust-tests-only boundary drives real Linux `SendMsg` or
-    /// `SendMsgZc` CQEs with deterministic per-slot `EFAULT` results. It is
-    /// used to prove that a later successful datagram is never retried after
-    /// an injected middle-slot failure.
+    /// This rust-tests-only boundary drives the same `SendMsg`/`SendMsgZc` code as the worker.
+    /// Injected slots yield deterministic per-slot `EFAULT` results, which proves that a later
+    /// successful datagram is never retried after a middle-slot failure.
     #[cfg(feature = "rust-tests")]
-    pub fn send_batch_with_injected_iovec_failures(
+    pub fn send_batch_flat_for_rust_tests(
         &mut self,
         fd: RawFd,
-        payloads: &[&[u8]],
+        flat: Vec<u8>,
+        spans: Vec<(usize, usize)>,
         failed_slots: &[usize],
     ) -> Result<BatchSendResult, BatchSendError> {
-        self.send_batch_with_wait(
+        self.send_batch_flat_with_wait(
             fd,
-            payloads,
+            flat,
+            spans,
             None,
             IovecFailureInjection::invalid_slots(failed_slots),
         )
-    }
-
-    fn send_batch_with_wait(
-        &mut self,
-        fd: RawFd,
-        payloads: &[&[u8]],
-        control: Option<&SendControl<'_>>,
-        failure_injection: IovecFailureInjection<'_>,
-    ) -> Result<BatchSendResult, BatchSendError> {
-        let input_len = payloads.len();
-        if let Err(error) = self.ensure_usable() {
-            return Err(BatchSendError::quarantined(error, input_len));
-        }
-        if payloads.is_empty() {
-            return Ok(BatchSendResult::not_submitted(0));
-        }
-        if control.is_some() && self.zc_supported {
-            return Err(BatchSendError::not_submitted(
-                std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "controlled io_uring sends do not permit SendMsgZc notification ownership",
-                ),
-                input_len,
-            ));
-        }
-        let payload_bytes = Self::checked_payload_bytes(payloads.iter().copied())
-            .map_err(|error| BatchSendError::not_submitted(error, input_len))?;
-        Self::validate_batch_admission(payloads.len(), payload_bytes)
-            .map_err(|error| BatchSendError::not_submitted(error, input_len))?;
-        failure_injection
-            .validate(input_len)
-            .map_err(|error| BatchSendError::not_submitted(error, input_len))?;
-
-        // Keep every kernel-visible payload alive inside the sender. This is
-        // required for the submit-error quarantine and for SendMsgZc's later
-        // notification CQE; caller-owned slices may be released on return.
-        self.prepare_payload_slots(payloads.len());
-        self.stage_payloads(payloads.iter().copied());
-        self.finish_connected_with_wait(fd, input_len, control, failure_injection)
     }
 
     /// Worker-owned connected submission: adopt the flat payload buffer in
@@ -781,91 +674,22 @@ impl UringBatchSender {
         Ok(result)
     }
 
-    /// Submit a batch of datagrams on an **unconnected** UDP socket, each to a
-    /// specific destination address.
-    ///
-    /// Used for the server send path where packets from one connection are all
-    /// addressed to the same peer, but the socket is shared across sessions.
-    /// Queues one `SendMsg` SQE per packet and submits them in one
-    /// `submit_and_wait` call. Returns the number of successfully sent packets.
-    pub fn send_batch_to(
-        &mut self,
-        fd: RawFd,
-        packets: &[(SocketAddr, &[u8])],
-    ) -> std::io::Result<usize> {
-        self.send_batch_to_with_disposition(fd, packets)
-            .map(|result| result.sent_count())
-            .map_err(BatchSendError::into_io_error)
-    }
-
-    /// Submit an unconnected-socket batch with exact per-input dispositions.
-    pub fn send_batch_to_with_disposition(
-        &mut self,
-        fd: RawFd,
-        packets: &[(SocketAddr, &[u8])],
-    ) -> Result<BatchSendResult, BatchSendError> {
-        self.send_batch_to_with_wait(fd, packets, None, IovecFailureInjection::none())
-    }
-
-    /// Submit an unconnected-socket batch with deterministic kernel `EFAULT`
-    /// results for selected iovec slots.
-    ///
-    /// The method exists only with `rust-tests` and exercises the same
-    /// `SendMsg` implementation as the server runtime path.
+    /// Unconnected-socket twin of `send_batch_flat_for_rust_tests`.
     #[cfg(feature = "rust-tests")]
-    pub fn send_batch_to_with_injected_iovec_failures(
+    pub fn send_batch_to_flat_for_rust_tests(
         &mut self,
         fd: RawFd,
-        packets: &[(SocketAddr, &[u8])],
+        flat: Vec<u8>,
+        spans: Vec<(SocketAddr, usize, usize)>,
         failed_slots: &[usize],
     ) -> Result<BatchSendResult, BatchSendError> {
-        self.send_batch_to_with_wait(
+        self.send_batch_to_flat_with_wait(
             fd,
-            packets,
+            flat,
+            spans,
             None,
             IovecFailureInjection::invalid_slots(failed_slots),
         )
-    }
-
-    fn send_batch_to_with_wait(
-        &mut self,
-        fd: RawFd,
-        packets: &[(SocketAddr, &[u8])],
-        control: Option<&SendControl<'_>>,
-        failure_injection: IovecFailureInjection<'_>,
-    ) -> Result<BatchSendResult, BatchSendError> {
-        let input_len = packets.len();
-        if let Err(error) = self.ensure_usable() {
-            return Err(BatchSendError::quarantined(error, input_len));
-        }
-        if packets.is_empty() {
-            return Ok(BatchSendResult::not_submitted(0));
-        }
-        if control.is_some() && self.zc_supported {
-            return Err(BatchSendError::not_submitted(
-                std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "controlled io_uring sends do not permit SendMsgZc notification ownership",
-                ),
-                input_len,
-            ));
-        }
-        let payload_bytes =
-            Self::checked_payload_bytes(packets.iter().map(|(_, payload)| *payload))
-                .map_err(|error| BatchSendError::not_submitted(error, input_len))?;
-        Self::validate_batch_admission(packets.len(), payload_bytes)
-            .map_err(|error| BatchSendError::not_submitted(error, input_len))?;
-        failure_injection
-            .validate(input_len)
-            .map_err(|error| BatchSendError::not_submitted(error, input_len))?;
-
-        // Copy payloads into sender-owned flat storage before any raw pointer
-        // is published to io_uring. The input staging vector can be dropped as
-        // soon as this method returns, including on a submit failure.
-        self.prepare_payload_slots(packets.len());
-        self.stage_payloads(packets.iter().map(|(_, payload)| *payload));
-        self.packet_addrs.extend(packets.iter().map(|(addr, _)| *addr));
-        self.finish_to_with_wait(fd, input_len, control, failure_injection)
     }
 
     /// Worker-owned unconnected submission: adopt the flat payload buffer and
@@ -1518,49 +1342,6 @@ fn fill_sockaddr(addr: SocketAddr, storage: &mut libc::sockaddr_storage) {
     }
 }
 
-// Synchronous compatibility owner for callers outside the runtime-owned async
-// server path. The canonical server flush path receives `UringBatchWorker`
-// explicitly. The `RefCell` borrow is never held across await points because
-// this compatibility helper is fully synchronous.
-thread_local! {
-    static SERVER_URING_SENDER: std::cell::RefCell<Option<UringBatchSender>> =
-        std::cell::RefCell::new(UringBatchSender::with_defaults());
-}
-
-/// Send a batch of `(addr, payload)` pairs on an **unconnected** server UDP
-/// socket via the thread-local synchronous compatibility sender.
-///
-/// Returns `Some(sent_count)` when at least one packet was sent, `None` when
-/// io_uring is unavailable or no progress was made.
-pub fn server_send_batch_to(fd: RawFd, packets: &[(SocketAddr, &[u8])]) -> Option<usize> {
-    server_send_batch_to_with_disposition(fd, packets).map(|result| result.sent_count())
-}
-
-/// Send a server batch through the synchronous compatibility sender while
-/// preserving exact per-input ownership for callers that need a fallback.
-pub fn server_send_batch_to_with_disposition(
-    fd: RawFd,
-    packets: &[(SocketAddr, &[u8])],
-) -> Option<BatchSendResult> {
-    SERVER_URING_SENDER.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        if let Some(ref mut sender) = *guard {
-            match sender.send_batch_to_with_disposition(fd, packets) {
-                Ok(result) if result.sent_count() > 0 => {
-                    crate::telemetry::IO_URING_SERVER_SUBMIT_CALLS.inc();
-                    Some(result)
-                }
-                Ok(_) => None,
-                Err(e) => {
-                    log::debug!("io_uring server send_batch_to failed: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        }
-    })
-}
 /// Parse a `libc::sockaddr_storage` into a `std::net::SocketAddr`.
 /// Returns `None` if the address family is unrecognized.
 fn parse_sockaddr(storage: &libc::sockaddr_storage) -> Option<SocketAddr> {

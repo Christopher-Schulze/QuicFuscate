@@ -6,10 +6,6 @@ authors.workspace = true
 license.workspace = true
 publish = false
 
-[features]
-default = []
-rust-tests = []
-
 [dependencies]
 qf-common = { path = "../qf-common" }
 qf-error = { path = "../qf-error" }

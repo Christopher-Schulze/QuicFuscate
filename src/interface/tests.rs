@@ -600,10 +600,3 @@ fn bmi2_dispatch_requires_profile_and_runtime_feature_intersection() {
         assert!(!bmi2_parser_is_allowed(profile, &with_bmi2));
     }
 }
-
-#[test]
-fn fastpath_mode_space_is_off_auto_only() {
-    assert_eq!(FastpathMode::parse("auto"), FastpathMode::Auto);
-    assert_eq!(FastpathMode::parse("off"), FastpathMode::Off);
-    assert_eq!(FastpathMode::parse("legacy-token"), FastpathMode::Auto);
-}

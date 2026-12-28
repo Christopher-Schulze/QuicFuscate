@@ -1,7 +1,5 @@
 use crate::optimize::telemetry;
 use crate::optimize::FeatureDetector;
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::__m256;
 
 /// Apply exponential decay to histogram bins (u64) using SIMD fast paths.
 #[inline(always)]
@@ -658,59 +656,4 @@ unsafe fn vlogq_f64_neon(v: std::arch::aarch64::float64x2_t) -> std::arch::aarch
         *lane = lane.ln();
     }
     std::arch::aarch64::vld1q_f64(tmp.as_ptr())
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(super) unsafe fn horizontal_sum_ps(v: __m256) -> f32 {
-    use std::arch::x86_64::*;
-
-    let sum_128 = _mm_add_ps(_mm256_extractf128_ps(v, 0), _mm256_extractf128_ps(v, 1));
-    let sum_64 = _mm_add_ps(sum_128, _mm_movehl_ps(sum_128, sum_128));
-    let sum_32 = _mm_add_ss(sum_64, _mm_shuffle_ps(sum_64, sum_64, 0x01));
-    _mm_cvtss_f32(sum_32)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(super) unsafe fn fast_exp_ps_sse(x: std::arch::x86_64::__m128) -> std::arch::x86_64::__m128 {
-    use std::arch::x86_64::*;
-
-    let one = _mm_set1_ps(1.0);
-    let half = _mm_set1_ps(0.5);
-    let sixth = _mm_set1_ps(1.0 / 6.0);
-    let twenty_fourth = _mm_set1_ps(1.0 / 24.0);
-
-    let x2 = _mm_mul_ps(x, x);
-    let x3 = _mm_mul_ps(x2, x);
-    let x4 = _mm_mul_ps(x3, x);
-
-    let term2 = _mm_mul_ps(x2, half);
-    let term3 = _mm_mul_ps(x3, sixth);
-    let term4 = _mm_mul_ps(x4, twenty_fourth);
-
-    let sum = _mm_add_ps(one, x);
-    let sum = _mm_add_ps(sum, term2);
-    let sum = _mm_add_ps(sum, term3);
-    _mm_add_ps(sum, term4)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(super) unsafe fn horizontal_sum_ps_sse(v: std::arch::x86_64::__m128) -> f32 {
-    use std::arch::x86_64::*;
-
-    let mut buf = [0f32; 4];
-    _mm_storeu_ps(buf.as_mut_ptr(), v);
-    buf.iter().copied().sum()
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(super) unsafe fn horizontal_max_ps_sse(v: std::arch::x86_64::__m128) -> f32 {
-    use std::arch::x86_64::*;
-
-    let mut buf = [f32::NEG_INFINITY; 4];
-    _mm_storeu_ps(buf.as_mut_ptr(), v);
-    buf.into_iter().fold(f32::NEG_INFINITY, f32::max)
 }

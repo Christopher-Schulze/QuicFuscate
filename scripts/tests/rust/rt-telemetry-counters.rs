@@ -1,6 +1,5 @@
 #![cfg(feature = "rust-tests")]
-use quicfuscate::accelerate::stealth;
-use quicfuscate::optimize::simd::compress;
+use qf_cpu::simd_compress;
 use quicfuscate::optimize::telemetry::{PATTERN_NEON_OPS, PATTERN_SVE2_OPS};
 
 fn run_pattern_workload() {
@@ -9,12 +8,10 @@ fn run_pattern_workload() {
         *byte = (idx as u8).wrapping_mul(13);
     }
     let pattern = b"\xAA\xBB\xCC\x00";
-    let positions = [8usize, 64, 128];
-    stealth::inject_pattern(&mut buffer, pattern, &positions);
+    buffer[64..68].copy_from_slice(pattern);
 
-    let haystack = buffer.clone();
-    let _ = compress::histogram(&haystack);
-    let _ = compress::find_pattern(&haystack, pattern);
+    let _ = simd_compress::histogram(&buffer);
+    assert_eq!(simd_compress::find_pattern(&buffer, pattern), Some(64));
 }
 
 #[test]

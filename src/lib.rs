@@ -14,8 +14,6 @@
 // Required for deeply nested macro expansions in crypto/FEC SIMD code
 #![recursion_limit = "1024"]
 
-/// CPU feature detection and hardware-accelerated dispatch (SIMD, AES-NI, VAES, NEON).
-pub mod accelerate;
 /// Core QUIC connection state machine, packet processing, and stream management.
 pub mod core;
 /// AEAD cipher selection, key derivation, and header protection.
@@ -157,8 +155,6 @@ pub mod firewall {
         qf_firewall::cleanup_windows_firewall_rule(name)
     }
 }
-/// Test harness utilities for integration and property-based testing.
-pub mod harness;
 /// Tracing and span instrumentation for runtime observability.
 pub mod instrumentation {
     pub use qf_instrumentation::*;

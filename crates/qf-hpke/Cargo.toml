@@ -6,10 +6,6 @@ authors.workspace = true
 license.workspace = true
 publish = false
 
-[features]
-default = []
-rust-tests = []
-
 [dependencies]
 hpke-rs = { version = "0.8", default-features = false, features = ["rustcrypto", "std"] }
 hpke-rs-crypto = { version = "0.8", default-features = false, features = ["std"] }

@@ -1,7 +1,7 @@
 // Product invariants that no compiler, lint, test or other check proves. All rules share one read per file.
 import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { CheckFailure, expectNoArguments } from "./errors.js";
+import { CheckFailure, UsageError } from "./errors.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
 /** @typedef {Map<string, string>} Sources repository path to text */
@@ -35,10 +35,9 @@ const FEATURE_WORKFLOW = ".github/workflows/clippy-matrix.yml";
 /** @type {Record<string, string>} */
 const MATRIX_EXCLUDED = {
   "tun-windows": "compiles only on Windows",
-  "tun-ios": "compiles only on iOS",
 };
 /** Test access, key export and unproven code. None of it may reach a packaged build. */
-const NEVER_SHIPPED = /^(?:aead-bakeoff|benches|dev-certs|experimental|internal_.*|masque-tests|process-probes|rust-tests|simd-selfcheck|test-suite|tun-tests|wire-proof)$/;
+const NEVER_SHIPPED = /^(?:benches|dev-certs|experimental|internal_.*|masque-tests|process-probes|rust-tests|simd-selfcheck|test-suite|tun-tests|wire-proof)$/;
 /** A Cargo feature cannot prove a CPU capability. These must stay runtime detection. */
 const CPU_FEATURE = /^(?:aes|amx.*|avx.*|bmi\d|crc|fma|gfni|neon|sha\d*|simd-all|sse.*|sve\d?|vaes|vpclmulqdq)$/;
 
@@ -164,7 +163,7 @@ function ageInMonths(yearMonth, now) {
 /**
  * A browser persona is only cover while it matches a current browser and does not contradict itself.
  * @param {Sources} sources
- * @param {Date} now
+ * @param {Date | null} now null skips the age limits, which change without any commit
  */
 function personaProblems(sources, now) {
   /** @type {string[]} */
@@ -172,7 +171,7 @@ function personaProblems(sources, now) {
   const catalog = sources.get(PERSONAS) ?? "";
   const snapshot = /PROFILE_CATALOG_SNAPSHOT:\s*&str\s*=\s*"(\d{4}-\d{2})"/.exec(catalog)?.[1];
   if (!snapshot) problems.push(`${PERSONAS}: no PROFILE_CATALOG_SNAPSHOT date`);
-  else if (ageInMonths(snapshot, now) > PERSONA_MAX_AGE_MONTHS) problems.push(`${PERSONAS}: persona catalog ${snapshot} is older than ${PERSONA_MAX_AGE_MONTHS} months`);
+  else if (now && ageInMonths(snapshot, now) > PERSONA_MAX_AGE_MONTHS) problems.push(`${PERSONAS}: persona catalog ${snapshot} is older than ${PERSONA_MAX_AGE_MONTHS} months`);
 
   /** @param {RegExp} pattern */
   const majors = (pattern) => [...new Set([...catalog.matchAll(pattern)].map((match) => match[1]))].sort().join(", ");
@@ -191,7 +190,7 @@ function personaProblems(sources, now) {
     const at = `${PERSONA_FIXTURES}: [${engine}]`;
     if (!["wire-capture", "source-constants", "unverified-catalog"].includes(provenance) || !/^\d{4}-\d{2}-\d{2}$/.test(capturedAt)) {
       problems.push(`${at} needs a known provenance and a captured_at date`);
-    } else if (provenance !== "unverified-catalog" && ageInMonths(capturedAt, now) > PERSONA_MAX_AGE_MONTHS) {
+    } else if (now && provenance !== "unverified-catalog" && ageInMonths(capturedAt, now) > PERSONA_MAX_AGE_MONTHS) {
       problems.push(`${at} capture ${capturedAt} is older than ${PERSONA_MAX_AGE_MONTHS} months`);
     }
   }
@@ -219,8 +218,8 @@ function fuzzProblems(paths, sources) {
   return problems;
 }
 
-/** @param {string} root @param {Date} [now] */
-export function checkSource(root, now = new Date()) {
+/** @param {string} root @param {Date | null} [now] */
+export function checkSource(root, now = null) {
   const { paths, sources } = readSources(root);
   const problems = [
     ...paths.filter((path) => path.startsWith("assets/web-admin/")).map((path) => `${path}: generated admin bundle must not be committed`),
@@ -235,8 +234,8 @@ export function checkSource(root, now = new Date()) {
 
 /** @param {string[]} args */
 export async function runSourceCheck(args) {
-  expectNoArguments(args);
-  const { problems, files } = checkSource(REPO_ROOT);
+  if (args.length > 1 || (args[0] && args[0] !== "--ages")) throw new UsageError("Usage: bun scripts/qf.js check source [--ages]");
+  const { problems, files } = checkSource(REPO_ROOT, args[0] ? new Date() : null);
   if (problems.length > 0) throw new CheckFailure(problems);
   console.log(`PASS: source rules files=${files}`);
 }

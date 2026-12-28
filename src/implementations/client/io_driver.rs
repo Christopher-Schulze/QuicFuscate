@@ -434,7 +434,6 @@ mod runtime;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface::FastpathMode;
 
     #[test]
     fn test_io_driver_config_default() {
@@ -572,13 +571,6 @@ mod tests {
         .await
         .expect("standby loop must observe shutdown")
         .expect("shutdown is clean");
-    }
-
-    #[test]
-    fn test_fastpath_mode_parse() {
-        assert_eq!(FastpathMode::parse("auto"), FastpathMode::Auto);
-        assert_eq!(FastpathMode::parse("off"), FastpathMode::Off);
-        assert_eq!(FastpathMode::parse("unknown"), FastpathMode::Auto);
     }
 
     #[test]

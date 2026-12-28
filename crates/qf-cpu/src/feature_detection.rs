@@ -7,9 +7,7 @@ pub struct FeatureDetector {
     features_full: CpuFeatures,
     /// Cached automatic profile selected from the detected feature set.
     profile: CpuProfile,
-    amx_capability: AmxCapability,
     cache_line_size: usize,
-    has_avx512: bool,
     optimal_simd_width: usize,
 }
 
@@ -48,20 +46,6 @@ impl FeatureDetector {
                 if detector.features_full.avx512vbmi2 {
                     log::info!("  AVX-512 VBMI2: accelerated pattern matching available");
                 }
-
-                let amx = detector.amx_capability;
-                log::info!(
-                    "  AMX contract: cpu_tile={}, cpu_int8={}, cpu_bf16={}, os_tile_state_permitted={:?}, compiler_target_tile={}, compiler_target_int8={}, compiler_target_bf16={}, verified_backend={}, product_dispatch_eligible={}",
-                    amx.cpu_tile,
-                    amx.cpu_int8,
-                    amx.cpu_bf16,
-                    amx.os_tile_state_permitted,
-                    amx.compiler_target_tile,
-                    amx.compiler_target_int8,
-                    amx.compiler_target_bf16,
-                    amx.verified_backend,
-                    amx.product_dispatch_eligible,
-                );
             }
 
             #[cfg(target_arch = "aarch64")]
@@ -74,9 +58,7 @@ impl FeatureDetector {
 
                 #[cfg(target_os = "macos")]
                 if detector.features_full.apple_amx {
-                    log::info!(
-                        "  Apple matrix capability metadata present; no active AMX backend"
-                    );
+                    log::info!("  Apple matrix capability metadata present; no active AMX backend");
                 }
             }
 
@@ -91,7 +73,6 @@ impl FeatureDetector {
     fn detect() -> Self {
         let mut features = HashSet::new();
         let mut features_full = CpuFeatures::default();
-        let amx_capability = detect_amx_capability();
         #[cfg(target_arch = "aarch64")]
         let cache_line_size: usize = 128;
         #[cfg(not(target_arch = "aarch64"))]
@@ -251,21 +232,6 @@ impl FeatureDetector {
             if is_x86_feature_detected!("avxvnni") {
                 features.insert(CpuFeature::AVXVNNI);
                 features_full.avx_vnni = true;
-            }
-
-            // AMX instruction support is detected in-process. OS tile-state
-            // permission and a verified product backend remain separate gates.
-            if amx_capability.cpu_tile {
-                features.insert(CpuFeature::AMX_TILE);
-                features_full.amx_tile = true;
-            }
-            if amx_capability.cpu_int8 {
-                features.insert(CpuFeature::AMX_INT8);
-                features_full.amx_int8 = true;
-            }
-            if amx_capability.cpu_bf16 {
-                features.insert(CpuFeature::AMX_BF16);
-                features_full.amx_bf16 = true;
             }
 
             if is_x86_feature_detected!("fma") {
@@ -450,35 +416,14 @@ impl FeatureDetector {
             }
         }
 
-        // Determine capabilities
-        let has_avx512 =
-            features.contains(&CpuFeature::AVX512F) || features.contains(&CpuFeature::AVX10_1_512);
         let profile = Self::profile_from_features(features_full);
 
-        Self {
-            features,
-            features_full,
-            profile,
-            amx_capability,
-            cache_line_size,
-            has_avx512,
-            optimal_simd_width,
-        }
+        Self { features, features_full, profile, cache_line_size, optimal_simd_width }
     }
 
     /// Get full CPU features struct
     pub fn features_full(&self) -> &CpuFeatures {
         &self.features_full
-    }
-
-    /// Returns the separated CPU, OS, compiler, and product AMX evidence.
-    pub fn amx_capability(&self) -> AmxCapability {
-        self.amx_capability
-    }
-
-    /// Get optimal SIMD width in bytes
-    pub fn optimal_simd_width(&self) -> usize {
-        self.optimal_simd_width
     }
 
     /// Determine CPU profile from detected features
@@ -648,23 +593,6 @@ impl FeatureDetector {
         }
     }
 
-    /// Get cache line size
-    pub fn cache_line_size(&self) -> usize {
-        self.cache_line_size
-    }
-
-    /// Check if AVX-512 is available
-    pub fn has_avx512(&self) -> bool {
-        self.has_avx512
-    }
-
-    /// Check if AVX2 is available
-    pub fn has_avx2(&self) -> bool {
-        self.features_full.avx2
-            || self.features.contains(&CpuFeature::AVX10_1_256)
-            || self.features.contains(&CpuFeature::AVX10_1_512)
-    }
-
     /// Checks if a specific CPU feature is supported.
     pub fn has_feature(&self, feature: CpuFeature) -> bool {
         match feature {
@@ -679,11 +607,6 @@ impl FeatureDetector {
             }
             _ => self.features.contains(&feature),
         }
-    }
-
-    /// Checks if any of the provided features is supported.
-    pub fn has_any(&self, feats: &[CpuFeature]) -> bool {
-        feats.iter().any(|f| self.has_feature(*f))
     }
 }
 

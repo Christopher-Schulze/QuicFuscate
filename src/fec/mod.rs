@@ -1,8 +1,6 @@
 #![allow(clippy::module_inception)]
 #![cfg_attr(any(test, feature = "rust-tests"), allow(unused_variables))]
 
-#[cfg(test)]
-use crate::optimize as accelerate;
 #[cfg(any(test, feature = "rust-tests", feature = "benches"))]
 use crate::optimize::MemoryPool;
 #[cfg(test)]
@@ -76,8 +74,6 @@ unsafe fn gf16_mul_slice_vbmi2(coeff: u16, src: &[u16], dst: &mut [u16], len: us
     qf_fec::gf16_mul_slice_vbmi2(coeff, src, dst, len);
 }
 
-pub use qf_fec::{matrix_multiply_scalar, MatrixError};
-
 #[cfg(test)]
 pub(crate) use crate::optimize::CpuProfile;
 #[cfg(test)]
@@ -132,9 +128,6 @@ pub(crate) use decoders::{multiply_gf256_with_scratch, Decoder4, WiedemannScratc
 pub(crate) use decoders::{validate_decoder_dimensions, Decoder8};
 mod internal;
 
-#[cfg(test)]
-#[cfg(test)]
-mod adaptive_reed_solomon;
 pub mod wire;
 
 pub(crate) mod gf_tables {

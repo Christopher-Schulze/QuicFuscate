@@ -74,11 +74,6 @@ test("program reports with missing work are rejected", () => {
   expect(pool('log line\n{"items":5000000,"duration_ms":500}\n')).toEqual({ "pool/alloc_touch_free_1400B": { value: 100, unit: "ns" } });
   expect(() => pool('{"items":10,"duration_ms":1}')).toThrow("expected 5000000, got 10");
   expect(() => pool("")).toThrow("expected a JSON report");
-  const udp = /** @type {(output: string) => object} */ (BENCHMARKS["udp-send"].parse);
-  expect(udp("sent_packets=640000 recv_bytes=99 throughput_MiBps=2.0")).toEqual({ "udp_send/1400B_batch32": { value: 2097152, unit: "B/s" } });
-  expect(() => udp("sent_packets=639999 recv_bytes=99 throughput_MiBps=2.0")).toThrow("sent packets");
-  expect(() => udp("sent_packets=640000 recv_bytes=0 throughput_MiBps=2.0")).toThrow("got nothing");
-  expect(() => udp("")).toThrow("sent packets");
 });
 
 test("takes exactly one executable from the Cargo messages", () => {
@@ -102,5 +97,5 @@ test("the plans start no process", () => {
   const result = Bun.spawnSync([process.execPath, "-e", script], { env: { PATH: "" }, stdout: "pipe", stderr: "pipe" });
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString()).toContain("tun-e2e-netns.sh");
+  expect(result.stdout.toString()).toContain("tunnel/base.test.js");
 });

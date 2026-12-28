@@ -11,10 +11,6 @@ use crate::optimize::brain as brain_accel;
 use qf_fec::{BrainFecHints, KalmanFilter};
 use qf_transport_types::{TransportObserver, TransportPolicyTarget};
 
-#[cfg(feature = "orchestrator")]
-mod orchestrator;
-#[cfg(feature = "orchestrator")]
-pub use orchestrator::DeepIntegrationOrchestrator;
 mod state;
 use state::*;
 
@@ -618,6 +614,9 @@ impl TransportObserver for StealthBrain {
 }
 
 #[cfg(test)]
+mod reorder_window_tests;
+
+#[cfg(test)]
 mod intelligent_hysteresis_tests {
     use super::*;
 
@@ -1087,6 +1086,3 @@ mod time_source_tests {
         );
     }
 }
-
-#[cfg(test)]
-mod reorder_window_tests;

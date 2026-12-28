@@ -11,6 +11,7 @@ const WORKSPACE_TESTS = ["cargo", "test", "--locked", "--workspace", "--features
 const DESKTOP_TESTS = ["cargo", "test", "--locked", "--manifest-path", DESKTOP_MANIFEST];
 /** @type {Record<string, string[][] | undefined>} */
 const WHOLE_GROUPS = {
+  library: [["cargo", "test", "--locked", "--workspace", "--lib", "--features", "rust-tests"]],
   workspace: [WORKSPACE_TESTS],
   desktop: [DESKTOP_TESTS],
   all: [WORKSPACE_TESTS, DESKTOP_TESTS],
@@ -59,7 +60,7 @@ export async function runRustTests(args) {
     await runHeavy(["cargo", "test", "--locked", "-p", scope, ...(scope === PRODUCT ? ["--features", "rust-tests"] : []), ...(filters.length > 0 ? ["--lib", "--", ...filters] : [])]);
     return;
   }
-  if (scope) throw new UsageError(`Usage: bun scripts/qf.js test [all | workspace | desktop | all-features | <package> [filter...]]`);
+  if (scope) throw new UsageError(`Usage: bun scripts/qf.js test [all | library | workspace | desktop | all-features | <package> [filter...]]`);
 
   const { packages, desktop, everything } = affectedPackages(changedPaths());
   if (everything) return runRustTests(["all"]);

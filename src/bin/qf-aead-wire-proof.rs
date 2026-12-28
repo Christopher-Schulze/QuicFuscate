@@ -239,55 +239,6 @@ fn parse_frame(linktype: u16, frame: &[u8]) -> Option<Datagram> {
     Some(Datagram { src_port, payload: payload.to_vec() })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn packet_number_reconstruction_does_not_wrap_at_u64_boundary() {
-        assert_eq!(reconstruct_pn(u64::MAX, u32::MAX as u64, 32), u64::MAX);
-    }
-
-    #[test]
-    fn parses_ethernet_ipv4_udp_frame() {
-        let payload = vec![0u8; 32];
-        let udp_len = 8 + payload.len() as u16;
-        let mut frame = vec![0xaau8; 6];
-        frame.extend_from_slice(&[0xbb; 6]);
-        frame.extend_from_slice(&[0x08, 0x00]);
-        let ip_len = 20 + udp_len;
-        frame.extend_from_slice(&[
-            0x45,
-            0,
-            (ip_len >> 8) as u8,
-            ip_len as u8,
-            0,
-            1,
-            0,
-            0,
-            64,
-            17,
-            0,
-            0,
-            10,
-            10,
-            0,
-            2,
-            10,
-            10,
-            0,
-            1,
-        ]);
-        frame.extend_from_slice(&[0xd9, 0x03, 0x10, 0xe1]);
-        frame.extend_from_slice(&udp_len.to_be_bytes());
-        frame.extend_from_slice(&[0, 0]);
-        frame.extend_from_slice(&payload);
-        let dg = parse_frame(1, &frame).expect("frame parses");
-        assert_eq!(dg.src_port, 55555);
-        assert_eq!(dg.payload.len(), 32);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // keylog + private dump parsing
 // ---------------------------------------------------------------------------
@@ -371,7 +322,10 @@ fn parse_private_dump(text: &str) -> Result<PrivateInstall, String> {
             }
         }
         // A record that is cut off or repeated cannot prove which keys were installed.
-        if kv.get("format") != Some(&"2") || !text.ends_with('\n') || !kv.contains_key("context_hash") {
+        if kv.get("format") != Some(&"2")
+            || !text.ends_with('\n')
+            || !kv.contains_key("context_hash")
+        {
             return Err("private dump: truncated or unsupported record".into());
         }
         if !matches!(role, "client" | "server") {
@@ -445,43 +399,6 @@ fn parse_private_dump(text: &str) -> Result<PrivateInstall, String> {
         _ => true,
     };
     Ok(inst)
-}
-
-#[cfg(test)]
-mod private_dump_tests {
-    use super::parse_private_dump;
-
-    fn record(role: &str, epoch: u32, keys: [&str; 2], root: &str) -> String {
-        format!(
-            "format=2 role={role} epoch={epoch} family=aegis write_key={} write_iv=01 read_key={} \
-             read_iv=01 write_boundary=5 read_boundary=6 schedule_root={root} context_hash=cc\n",
-            keys[0], keys[1]
-        )
-    }
-
-    #[test]
-    fn accepts_matching_peers() {
-        let text = record("client", 1, ["aa", "bb"], "0f") + &record("server", 1, ["bb", "aa"], "0f");
-        let install = parse_private_dump(&text).expect("valid");
-        assert!(install.consistent);
-        assert_eq!(install.c2s_key.as_deref(), Some(&[0xaa][..]));
-    }
-
-    #[test]
-    fn keeps_a_root_mismatch_visible_when_packet_keys_match() {
-        let text = record("client", 1, ["aa", "bb"], "0f") + &record("server", 1, ["bb", "aa"], "0e");
-        assert!(!parse_private_dump(&text).expect("parsed").consistent);
-    }
-
-    #[test]
-    fn rejects_truncated_repeated_and_anonymous_records() {
-        let one = record("client", 1, ["aa", "bb"], "0f");
-        assert!(parse_private_dump(one.trim_end()).is_err());
-        assert!(parse_private_dump(&(one.clone() + &one)).is_err());
-        assert!(parse_private_dump(&record("other", 1, ["aa", "bb"], "0f")).is_err());
-        assert!(parse_private_dump(&one.replace("format=2 ", "")).is_err());
-        assert!(parse_private_dump("").expect("no dump").c2s_key.is_none());
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,5 +1102,93 @@ fn dir(c2s: bool) -> &'static str {
         "c2s"
     } else {
         "s2c"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packet_number_reconstruction_does_not_wrap_at_u64_boundary() {
+        assert_eq!(reconstruct_pn(u64::MAX, u32::MAX as u64, 32), u64::MAX);
+    }
+
+    #[test]
+    fn parses_ethernet_ipv4_udp_frame() {
+        let payload = vec![0u8; 32];
+        let udp_len = 8 + payload.len() as u16;
+        let mut frame = vec![0xaau8; 6];
+        frame.extend_from_slice(&[0xbb; 6]);
+        frame.extend_from_slice(&[0x08, 0x00]);
+        let ip_len = 20 + udp_len;
+        frame.extend_from_slice(&[
+            0x45,
+            0,
+            (ip_len >> 8) as u8,
+            ip_len as u8,
+            0,
+            1,
+            0,
+            0,
+            64,
+            17,
+            0,
+            0,
+            10,
+            10,
+            0,
+            2,
+            10,
+            10,
+            0,
+            1,
+        ]);
+        frame.extend_from_slice(&[0xd9, 0x03, 0x10, 0xe1]);
+        frame.extend_from_slice(&udp_len.to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(&payload);
+        let dg = parse_frame(1, &frame).expect("frame parses");
+        assert_eq!(dg.src_port, 55555);
+        assert_eq!(dg.payload.len(), 32);
+    }
+}
+
+#[cfg(test)]
+mod private_dump_tests {
+    use super::parse_private_dump;
+
+    fn record(role: &str, epoch: u32, keys: [&str; 2], root: &str) -> String {
+        format!(
+            "format=2 role={role} epoch={epoch} family=aegis write_key={} write_iv=01 read_key={} \
+             read_iv=01 write_boundary=5 read_boundary=6 schedule_root={root} context_hash=cc\n",
+            keys[0], keys[1]
+        )
+    }
+
+    #[test]
+    fn accepts_matching_peers() {
+        let text =
+            record("client", 1, ["aa", "bb"], "0f") + &record("server", 1, ["bb", "aa"], "0f");
+        let install = parse_private_dump(&text).expect("valid");
+        assert!(install.consistent);
+        assert_eq!(install.c2s_key.as_deref(), Some(&[0xaa][..]));
+    }
+
+    #[test]
+    fn keeps_a_root_mismatch_visible_when_packet_keys_match() {
+        let text =
+            record("client", 1, ["aa", "bb"], "0f") + &record("server", 1, ["bb", "aa"], "0e");
+        assert!(!parse_private_dump(&text).expect("parsed").consistent);
+    }
+
+    #[test]
+    fn rejects_truncated_repeated_and_anonymous_records() {
+        let one = record("client", 1, ["aa", "bb"], "0f");
+        assert!(parse_private_dump(one.trim_end()).is_err());
+        assert!(parse_private_dump(&(one.clone() + &one)).is_err());
+        assert!(parse_private_dump(&record("other", 1, ["aa", "bb"], "0f")).is_err());
+        assert!(parse_private_dump(&one.replace("format=2 ", "")).is_err());
+        assert!(parse_private_dump("").expect("no dump").c2s_key.is_none());
     }
 }

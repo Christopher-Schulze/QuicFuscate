@@ -1,5 +1,5 @@
 #![cfg(feature = "rust-tests")]
-use quicfuscate::accelerate::transport::decode_packet_number;
+use quicfuscate::optimize::transport::decode_packet_number;
 
 fn decode_packet_number_scalar(encoded: u32, expected: u64, pn_len: u8) -> u64 {
     if pn_len == 0 {

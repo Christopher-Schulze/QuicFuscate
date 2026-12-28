@@ -34,6 +34,10 @@ const COMMANDS = {
     summary: "Test the real product process: build it once or use QF_BINARY",
     run: async (args) => (await import("./tooling/rust.js")).runProductTests(args),
   },
+  "test tunnel": {
+    summary: "Test real VPN tunnels in network namespaces (Linux, root)",
+    run: async (args) => (await import("./tooling/netns.js")).runTunnelTests(args),
+  },
   e2e: {
     summary: "Run the browser tests of `admin` or `desktop`, options go to Playwright",
     run: async (args) => (await import("./tooling/dev.js")).runBrowserTests(args),
@@ -41,6 +45,10 @@ const COMMANDS = {
   dev: {
     summary: "Run the local UI and server in the foreground until Ctrl-C, for `admin` or `desktop`",
     run: async (args) => (await import("./tooling/dev.js")).runDev(args),
+  },
+  remote: {
+    summary: "Run a command on the test machine named by QF_REMOTE, `remote clean` removes everything there",
+    run: async (args) => (await import("./tooling/remote.js")).runRemote(args),
   },
   clean: {
     summary: "Free disk space in stages, only when below the 10 GB limit and no build is running",

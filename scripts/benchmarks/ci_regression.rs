@@ -3,8 +3,6 @@
 // Covers the performance-critical hotpath operations:
 // - libaegis aegis seal/open for the performance-mode payload owner
 // - Varint encode/decode (QUIC transport framing)
-// - QUIC header validation (SIMD-routed)
-// - Popcnt (ECN/bitmap ops)
 // - Secure RNG fill (entropy path)
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion, Throughput};
@@ -269,49 +267,6 @@ fn bench_varint(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------------------
-// QUIC header validation (SIMD-routed)
-// ---------------------------------------------------------------------------
-fn bench_header_validate(c: &mut Criterion) {
-    use quicfuscate::simd::fec::validate_header;
-
-    let short = [0x40u8, 0, 0, 0, 0];
-    let long = [0xC0u8, 0, 0, 0, 0];
-
-    let mut group = c.benchmark_group("header_validate");
-    group.throughput(Throughput::Elements(2));
-    group.bench_function("short_and_long", |b| {
-        b.iter(|| {
-            black_box(validate_header(black_box(&short)));
-            black_box(validate_header(black_box(&long)));
-        });
-    });
-    group.finish();
-}
-
-// ---------------------------------------------------------------------------
-// Popcnt (ECN / bitmap operations)
-// ---------------------------------------------------------------------------
-fn bench_popcnt(c: &mut Criterion) {
-    use quicfuscate::simd::core::popcnt;
-
-    for size in [64, 1024, 8192] {
-        let mut data = vec![0u8; size];
-        for (i, v) in data.iter_mut().enumerate() {
-            *v = (i as u8).wrapping_mul(7).wrapping_add(1);
-        }
-
-        let mut group = c.benchmark_group("popcnt");
-        group.throughput(Throughput::Bytes(size as u64));
-        group.bench_function(format!("{size}B"), |b| {
-            b.iter(|| {
-                black_box(popcnt(black_box(&data)));
-            });
-        });
-        group.finish();
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Secure RNG fill
 // ---------------------------------------------------------------------------
 fn bench_rng_fill(c: &mut Criterion) {
@@ -323,58 +278,6 @@ fn bench_rng_fill(c: &mut Criterion) {
         group.bench_function(format!("{size}B"), |b| {
             b.iter(|| {
                 quicfuscate::rng::fill_secure_or_abort(black_box(&mut buf), "bench::rng_fill");
-            });
-        });
-        group.finish();
-    }
-}
-
-// ---------------------------------------------------------------------------
-// FEC: GF(256) matrix multiply (core Reed-Solomon encoding operation)
-// ---------------------------------------------------------------------------
-fn bench_fec_matrix_mul(c: &mut Criterion) {
-    use quicfuscate::fec::matrix_multiply_scalar;
-
-    for dim in [4, 8, 16] {
-        let a: Vec<Vec<u8>> = (0..dim)
-            .map(|r| (0..dim).map(|col| ((r * dim + col) as u8).wrapping_mul(3)).collect())
-            .collect();
-        let b: Vec<Vec<u8>> = (0..dim)
-            .map(|r| (0..dim).map(|col| ((r * dim + col) as u8).wrapping_add(17)).collect())
-            .collect();
-        let mut result: Vec<Vec<u8>> = (0..dim).map(|_| vec![0u8; dim]).collect();
-
-        let mut group = c.benchmark_group("fec_matrix_mul");
-        group.throughput(Throughput::Elements((dim * dim) as u64));
-        group.bench_function(format!("{dim}x{dim}"), |bench| {
-            bench.iter(|| {
-                for row in result.iter_mut() {
-                    row.fill(0);
-                }
-                matrix_multiply_scalar(&a, &b, &mut result).expect("valid benchmark matrix");
-                black_box(&result);
-            });
-        });
-        group.finish();
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Stealth: TLS record padding
-// ---------------------------------------------------------------------------
-fn bench_padding_gen(c: &mut Criterion) {
-    use quicfuscate::optimize::stealth::add_tls_padding;
-
-    for size in [128, 512, 1400] {
-        let mut group = c.benchmark_group("padding_gen");
-        group.throughput(Throughput::Bytes(size as u64));
-        group.bench_function(format!("pad_to_{size}B"), |b| {
-            let mut record = Vec::with_capacity(size);
-            b.iter(|| {
-                record.clear();
-                record.extend_from_slice(&[0xAA; 64]); // 64-byte payload
-                add_tls_padding(black_box(&mut record), black_box(size), 0x00);
-                black_box(&record);
             });
         });
         group.finish();
@@ -498,50 +401,6 @@ fn bench_pkt_num_encode(c: &mut Criterion) {
         });
     });
     group.finish();
-}
-
-// ---------------------------------------------------------------------------
-// Optimization: SIMD sort (u32)
-// ---------------------------------------------------------------------------
-fn bench_sort(c: &mut Criterion) {
-    use quicfuscate::optimize::sort::sort_u32;
-
-    for size in [256, 1024, 8192] {
-        let template: Vec<u32> = (0..size)
-            .map(|i| (i as u32).wrapping_mul(2654435761)) // Knuth multiplicative hash
-            .collect();
-
-        let mut group = c.benchmark_group("sort_simd");
-        group.throughput(Throughput::Elements(size as u64));
-        group.bench_function(format!("{size}_elems"), |b| {
-            let mut data = template.clone();
-            b.iter(|| {
-                data.copy_from_slice(&template);
-                sort_u32(black_box(&mut data));
-            });
-        });
-        group.finish();
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Optimization: Fisher-Yates shuffle (SIMD-accelerated)
-// ---------------------------------------------------------------------------
-fn bench_shuffle_op(c: &mut Criterion) {
-    use quicfuscate::optimize::random::shuffle;
-
-    for size in [256, 1024, 8192] {
-        let mut data: Vec<u32> = (0..size).collect();
-
-        let mut group = c.benchmark_group("shuffle_simd");
-        group.throughput(Throughput::Elements(size as u64));
-        group.bench_function(format!("{size}_elems"), |b| {
-            b.iter(|| {
-                shuffle(black_box(&mut data));
-            });
-        });
-        group.finish();
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -928,8 +787,6 @@ criterion_group!(crypto_benches, bench_data_aead_backends, bench_rustls_standard
 criterion_group!(
     transport_benches,
     bench_varint,
-    bench_header_validate,
-    bench_popcnt,
     bench_rng_fill,
     bench_pkt_num_encode,
     bench_transport_stealth_padding_decision,
@@ -952,8 +809,7 @@ criterion_group!(
 // Measures the full Decoder16 recovery path under 10% loss: sources stream in
 // with two dropped ids per window, repairs trigger the augmented multi-RHS
 // Gaussian elimination via get_result(). This is the bench the TODO-899
-// speedup acceptance must be measured against - fec_matrix_mul never enters
-// the elimination loop.
+// speedup acceptance must be measured against.
 fn bench_fec_decode16_elimination(c: &mut Criterion) {
     use quicfuscate::fec::{Decoder16, Encoder16, FecPacket};
     use std::sync::Arc;
@@ -1068,21 +924,6 @@ fn bench_memory_pool_cycle(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    fec_benches,
-    bench_fec_matrix_mul,
-    bench_fec_decode16_elimination,
-    bench_memory_pool_cycle,
-);
+criterion_group!(fec_benches, bench_fec_decode16_elimination, bench_memory_pool_cycle,);
 
-criterion_group!(stealth_benches, bench_padding_gen,);
-
-criterion_group!(optimization_benches, bench_sort, bench_shuffle_op,);
-
-criterion_main!(
-    crypto_benches,
-    transport_benches,
-    fec_benches,
-    stealth_benches,
-    optimization_benches
-);
+criterion_main!(crypto_benches, transport_benches, fec_benches);

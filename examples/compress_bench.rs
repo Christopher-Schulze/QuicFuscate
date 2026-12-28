@@ -52,10 +52,41 @@ fn make_dataset(kind: DatasetKind, size: usize) -> Vec<u8> {
     }
 }
 
-#[path = "bench_cli/mod.rs"]
-mod bench_cli;
+/// Largest single buffer a benchmark may request, in bytes.
+///
+/// One GiB is far above any real measurement here and far below what would push a
+/// machine into swap, which is what an unbounded `usize` from the command line could
+/// do before this bound existed.
+const MAX_BENCH_BYTES: usize = 1 << 30;
 
-use bench_cli::{checked_workload, fail, MAX_BENCH_BYTES};
+/// Largest total workload, as bytes multiplied by iterations.
+///
+/// The individual bounds are not enough on their own: a legal buffer times a legal
+/// iteration count can still overflow the product that every throughput figure is
+/// computed from, which turns a measurement into a wrapped number.
+const MAX_BENCH_WORKLOAD_BYTES: u128 = 1u128 << 42;
+
+/// Reject a workload whose byte-times-iteration product cannot be reported honestly.
+fn checked_workload(label: &str, bytes: usize, iters: u64) -> Result<u128, String> {
+    let total = (bytes as u128)
+        .checked_mul(iters as u128)
+        .ok_or_else(|| format!("{label}: {bytes} bytes x {iters} iterations overflows"))?;
+    if total > MAX_BENCH_WORKLOAD_BYTES {
+        return Err(format!(
+            "{label}: {total} total bytes exceeds the {MAX_BENCH_WORKLOAD_BYTES}-byte budget"
+        ));
+    }
+    Ok(total)
+}
+
+/// Report a usage error on stderr and exit nonzero.
+///
+/// Examples call this instead of returning from `main` with a printed message, which
+/// is how invalid input used to produce exit code zero.
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(2)
+}
 
 fn main() {
     let opts = Opts::parse();

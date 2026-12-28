@@ -1,44 +1,16 @@
 use super::test_support::*;
 use super::{
     continuous_fec_target, fec_simd_level_for_features, gf16_mul_slice,
-    gf16_vector_threshold_words_for_features, low_cost_block_uses_gf4, matrix_multiply_scalar,
-    mode_for_target, target_from_mode, target_rank, AdaptiveFec, CpuProfile, Decoder8,
-    FecAmbientInputs, FecBackendFamily, FecComputeProfile, FecConfig, FecMode,
-    FecObserverPlatformHints, FecObserverProfilePolicy, FecPacket, FecRuntimePlan,
-    FecRuntimePolicy, FecTransportObserver, MatrixError, SimdLevel, TransportProfile,
-    GF16_AVX2_MIN_WORDS, GF16_AVX512_MIN_WORDS, GF16_NEON_MIN_WORDS, GF16_SSE2_MIN_WORDS,
-    GF16_SVE2_MIN_WORDS, GF16_VBMI2_MIN_WORDS,
+    gf16_vector_threshold_words_for_features, low_cost_block_uses_gf4, mode_for_target,
+    target_from_mode, target_rank, AdaptiveFec, CpuProfile, Decoder8, FecAmbientInputs,
+    FecBackendFamily, FecComputeProfile, FecConfig, FecMode, FecObserverPlatformHints,
+    FecObserverProfilePolicy, FecPacket, FecRuntimePlan, FecRuntimePolicy, FecTransportObserver,
+    SimdLevel, TransportProfile, GF16_AVX2_MIN_WORDS, GF16_AVX512_MIN_WORDS, GF16_NEON_MIN_WORDS,
+    GF16_SSE2_MIN_WORDS, GF16_SVE2_MIN_WORDS, GF16_VBMI2_MIN_WORDS,
 };
 use crate::{fec::gf_tables, optimize::telemetry};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-
-#[test]
-fn matrix_multiply_rejects_malformed_shapes() {
-    let mut result = vec![vec![0u8; 1]];
-    assert_eq!(matrix_multiply_scalar(&[], &[vec![1]], &mut result), Err(MatrixError::EmptyInput));
-    assert_eq!(
-        matrix_multiply_scalar(&[vec![1], vec![]], &[vec![1]], &mut result),
-        Err(MatrixError::RaggedA)
-    );
-    assert_eq!(
-        matrix_multiply_scalar(&[vec![1, 2]], &[vec![1], vec![2, 3]], &mut result),
-        Err(MatrixError::RaggedB)
-    );
-    assert_eq!(
-        matrix_multiply_scalar(&[vec![1]], &[vec![1]], &mut [vec![0], vec![0]]),
-        Err(MatrixError::DimensionMismatch)
-    );
-    assert_eq!(
-        matrix_multiply_scalar(&[vec![1]], &[vec![1]], &mut [vec![0, 0], vec![0]]),
-        Err(MatrixError::RaggedResult)
-    );
-
-    let mut valid = vec![vec![0u8; 1]];
-    matrix_multiply_scalar(&[vec![1, 2]], &[vec![3], vec![4]], &mut valid)
-        .expect("valid matrix dimensions");
-    assert_eq!(valid, vec![vec![11]]);
-}
 
 #[test]
 fn test_auto_mode_streaming_selection() {
@@ -1274,7 +1246,6 @@ fn test_wiedemann_large_system_uses_scalar_fallback() {
 
     let usage_before = telemetry::WIEDEMANN_USAGE.get();
     let scalar_before = telemetry::WIEDEMANN_SCALAR_OPS.get();
-    let amx_before = telemetry::WIEDEMANN_AMX_OPS.get();
 
     let solution = decoder
         .solve_wiedemann_system(&matrix, &rhs, dim, &mut scratch)
@@ -1283,11 +1254,9 @@ fn test_wiedemann_large_system_uses_scalar_fallback() {
 
     let usage_after = telemetry::WIEDEMANN_USAGE.get();
     let scalar_after = telemetry::WIEDEMANN_SCALAR_OPS.get();
-    let amx_after = telemetry::WIEDEMANN_AMX_OPS.get();
 
     assert!(usage_after > usage_before, "usage counter should increase");
     assert!(scalar_after > scalar_before, "scalar fallback counter should increase");
-    assert_eq!(amx_after, amx_before, "inactive AMX path must not claim an operation");
 }
 
 #[test]
@@ -1346,7 +1315,7 @@ fn test_wiedemann_rejects_invalid_dimensions() {
 }
 
 #[test]
-fn test_wiedemann_scalar_solver_is_concurrent_and_amx_free() {
+fn test_wiedemann_scalar_solver_is_concurrent() {
     let _env_lock = acquire_env_lock();
     gf_tables::init_tables();
     let dim = 64usize;
@@ -1360,8 +1329,6 @@ fn test_wiedemann_scalar_solver_is_concurrent_and_amx_free() {
             .collect::<Vec<_>>(),
     );
     let rhs = Arc::new(vec![0x5Au8; dim]);
-    let amx_before = telemetry::WIEDEMANN_AMX_OPS.get();
-    let amx_scratch_before = telemetry::WIEDEMANN_AMX_SCRATCH_ALLOCS.get();
     let scalar_before = telemetry::WIEDEMANN_SCALAR_OPS.get();
 
     std::thread::scope(|scope| {
@@ -1379,8 +1346,6 @@ fn test_wiedemann_scalar_solver_is_concurrent_and_amx_free() {
         }
     });
 
-    assert_eq!(telemetry::WIEDEMANN_AMX_OPS.get(), amx_before);
-    assert_eq!(telemetry::WIEDEMANN_AMX_SCRATCH_ALLOCS.get(), amx_scratch_before);
     assert!(telemetry::WIEDEMANN_SCALAR_OPS.get() >= scalar_before + 4);
 }
 fn lazy_test_policy() -> FecRuntimePolicy {

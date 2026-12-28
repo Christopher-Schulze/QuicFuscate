@@ -120,62 +120,6 @@ impl NatTraversalSection {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{NatTraversalMode, NatTraversalSection};
-
-    #[test]
-    fn engine_section_preserves_wire_shape_and_runtime_conversion() {
-        let section = NatTraversalSection {
-            enabled: true,
-            mode: NatTraversalMode::ConnectivityFallback,
-            stun_servers: vec!["203.0.113.1:3478".to_string()],
-            turn_servers: vec!["203.0.113.2:3478".to_string()],
-            ice_enabled: true,
-            probe_interval_ms: 30_000,
-            max_candidates: 4,
-        };
-
-        let encoded = serde_json::to_value(&section).expect("serialize NAT engine section");
-        assert_eq!(encoded["mode"], "connectivity-fallback");
-        let decoded: NatTraversalSection =
-            serde_json::from_value(encoded).expect("deserialize NAT engine section");
-        assert_eq!(decoded, section);
-
-        section.validate().expect("valid NAT engine section");
-        let runtime = section.to_transport_config().expect("convert NAT runtime section");
-        assert_eq!(runtime.stun_servers[0].port(), 3478);
-        assert_eq!(runtime.turn_servers[0].port(), 3478);
-        assert!(runtime.ice_enabled);
-    }
-
-    #[test]
-    fn engine_section_validation_preserves_disabled_mode_guard() {
-        let section = NatTraversalSection {
-            enabled: false,
-            mode: NatTraversalMode::Roaming,
-            ..NatTraversalSection::default()
-        };
-
-        let error = section.validate().expect_err("disabled roaming must fail closed");
-        assert_eq!(
-            error.to_string(),
-            "Transport error: nat_traversal.mode must be off when nat_traversal.enabled is false"
-        );
-    }
-
-    #[test]
-    fn engine_section_validation_rejects_malformed_server_address() {
-        let section = NatTraversalSection {
-            stun_servers: vec!["not-an-address".to_string()],
-            ..NatTraversalSection::default()
-        };
-
-        assert!(section.validate().is_err());
-        assert!(section.to_transport_config().is_err());
-    }
-}
-
 /// NAT traversal configuration (TODO-454): STUN/TURN/ICE settings.
 ///
 /// Controls whether the transport attempts NAT traversal via STUN binding
@@ -272,5 +216,61 @@ impl NatTraversalConfig {
             out.mode = NatTraversalMode::Off;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NatTraversalMode, NatTraversalSection};
+
+    #[test]
+    fn engine_section_preserves_wire_shape_and_runtime_conversion() {
+        let section = NatTraversalSection {
+            enabled: true,
+            mode: NatTraversalMode::ConnectivityFallback,
+            stun_servers: vec!["203.0.113.1:3478".to_string()],
+            turn_servers: vec!["203.0.113.2:3478".to_string()],
+            ice_enabled: true,
+            probe_interval_ms: 30_000,
+            max_candidates: 4,
+        };
+
+        let encoded = serde_json::to_value(&section).expect("serialize NAT engine section");
+        assert_eq!(encoded["mode"], "connectivity-fallback");
+        let decoded: NatTraversalSection =
+            serde_json::from_value(encoded).expect("deserialize NAT engine section");
+        assert_eq!(decoded, section);
+
+        section.validate().expect("valid NAT engine section");
+        let runtime = section.to_transport_config().expect("convert NAT runtime section");
+        assert_eq!(runtime.stun_servers[0].port(), 3478);
+        assert_eq!(runtime.turn_servers[0].port(), 3478);
+        assert!(runtime.ice_enabled);
+    }
+
+    #[test]
+    fn engine_section_validation_preserves_disabled_mode_guard() {
+        let section = NatTraversalSection {
+            enabled: false,
+            mode: NatTraversalMode::Roaming,
+            ..NatTraversalSection::default()
+        };
+
+        let error = section.validate().expect_err("disabled roaming must fail closed");
+        assert_eq!(
+            error.to_string(),
+            "Transport error: nat_traversal.mode must be off when nat_traversal.enabled is false"
+        );
+    }
+
+    #[test]
+    fn engine_section_validation_rejects_malformed_server_address() {
+        let section = NatTraversalSection {
+            stun_servers: vec!["not-an-address".to_string()],
+            ..NatTraversalSection::default()
+        };
+
+        assert!(section.validate().is_err());
+        assert!(section.to_transport_config().is_err());
     }
 }

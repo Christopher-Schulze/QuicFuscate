@@ -181,24 +181,6 @@ impl Default for Counter {
     }
 }
 
-/// Unsafe memory pools created.
-pub static UNSAFE_POOL_CREATED: Counter = Counter::new();
-/// Current capacity of the unsafe memory pool.
-pub static UNSAFE_POOL_CAPACITY: AtomicU64 = AtomicU64::new(0);
-/// Total allocation calls through unsafe pool.
-pub static UNSAFE_ALLOC_CALLS: Counter = Counter::new();
-/// Total free calls through unsafe pool.
-pub static UNSAFE_FREE_CALLS: Counter = Counter::new();
-/// Allocations served from the synchronized UnsafeMemoryPool available cache.
-/// The symbol name is retained for telemetry compatibility with older releases.
-pub static UNSAFE_TLS_HITS: Counter = Counter::new();
-/// Retained compatibility counter for the removed atomic global-pool path.
-pub static UNSAFE_GLOBAL_HITS: Counter = Counter::new();
-/// Allocations that fell back to the system allocator.
-pub static UNSAFE_FALLBACK_ALLOCS: Counter = Counter::new();
-/// Total deallocations through unsafe pool.
-pub static UNSAFE_DEALLOCS: Counter = Counter::new();
-
 /// SIMD Galois field operations performed.
 pub static SIMD_GF_OPS: Counter = Counter::new();
 /// SIMD XOR operations performed.
@@ -206,24 +188,11 @@ pub static SIMD_XOR_OPS: Counter = Counter::new();
 /// SIMD prefetch operations issued.
 pub static SIMD_PREFETCH_OPS: Counter = Counter::new();
 
-/// Total unsafe compression calls.
-pub static UNSAFE_COMPRESS_CALLS: Counter = Counter::new();
-/// Failed unsafe compression attempts.
-pub static UNSAFE_COMPRESS_FAILURES: Counter = Counter::new();
-/// Bytes fed into unsafe compression.
-pub static UNSAFE_COMPRESS_BYTES_IN: Counter = Counter::new();
-/// Bytes produced by unsafe compression.
-pub static UNSAFE_COMPRESS_BYTES_OUT: Counter = Counter::new();
-
 /// Total entropy calculations performed.
 pub static ENTROPY_CALCULATIONS: Counter = Counter::new();
 /// Entropy calculations accelerated via SIMD.
 pub static ENTROPY_SIMD_USED: Counter = Counter::new();
 
-/// Zero-copy send operations completed.
-pub static ZERO_COPY_SENDS: Counter = Counter::new();
-/// Zero-copy receive operations completed.
-pub static ZERO_COPY_RECVS: Counter = Counter::new();
 /// IoSlice scatter/gather operations performed.
 pub static IOSLICE_OPERATIONS: Counter = Counter::new();
 
@@ -275,8 +244,6 @@ pub static FEC_GF16_VBMI2_OPS: Counter = Counter::new();
 pub static FEC_NEON_OPS: Counter = Counter::new();
 /// FEC operations using SVE2 backend.
 pub static FEC_SVE2_OPS: Counter = Counter::new();
-/// FEC Berlekamp-Massey solver operations using SVE2.
-pub static FEC_BERLEKAMP_SVE2_OPS: Counter = Counter::new();
 
 /// General AVX-512 SIMD operations performed.
 pub static AVX512_OPS: Counter = Counter::new();
@@ -290,45 +257,11 @@ pub static SVE2_OPS: Counter = Counter::new();
 /// General scalar (non-SIMD) fallback operations performed.
 pub static SCALAR_OPS: Counter = Counter::new();
 
-/// SHA-256 operations via AVX2 backend.
-pub static SHA256_AVX2_OPS: Counter = Counter::new();
-/// SHA-256 operations via VNNI backend.
-pub static SHA256_VNNI_OPS: Counter = Counter::new();
-/// SHA-256 operations via NEON backend.
-pub static SHA256_NEON_OPS: Counter = Counter::new();
-/// SHA-256 operations via SVE2 backend.
-pub static SHA256_SVE2_OPS: Counter = Counter::new();
-/// SHA-256 operations via scalar fallback.
-pub static SHA256_SCALAR_OPS: Counter = Counter::new();
-/// HMAC-SHA256 operations via AVX2 backend.
-pub static HMAC_SHA256_AVX2_OPS: Counter = Counter::new();
-/// HMAC-SHA256 operations via VNNI backend.
-pub static HMAC_SHA256_VNNI_OPS: Counter = Counter::new();
-/// HMAC-SHA256 operations via NEON backend.
-pub static HMAC_SHA256_NEON_OPS: Counter = Counter::new();
-/// HMAC-SHA256 operations via SVE2 backend.
-pub static HMAC_SHA256_SVE2_OPS: Counter = Counter::new();
-/// HMAC-SHA256 operations via scalar fallback.
-pub static HMAC_SHA256_SCALAR_OPS: Counter = Counter::new();
-
-/// CRC32 operations via SSE4.2 hardware.
-pub static CRC32_SSE42_OPS: Counter = Counter::new();
-/// CRC32 operations via ARM CRC32 hardware.
-pub static CRC32_ARM_OPS: Counter = Counter::new();
-/// CRC32 operations via scalar fallback.
-pub static CRC32_SCALAR_OPS: Counter = Counter::new();
-
 /// FEC Galois field operations via AVX2 path.
 pub static FEC_AVX2_GF_OPS: Counter = Counter::new();
 /// FEC operations via SSSE3 path.
 pub static FEC_SSSE3_OPS: Counter = Counter::new();
-/// FEC operations via GFNI (Galois Field New Instructions).
-pub static FEC_GFNI_OPS: Counter = Counter::new();
 
-/// GF(2^16) multiplication via VPCLMULQDQ for Extreme/Ultra FEC.
-pub static GF16_VPCLMUL_OPS: Counter = Counter::new();
-/// GF(2^16) multiplication via PCLMULQDQ for Extreme/Ultra FEC.
-pub static GF16_PCLMUL_OPS: Counter = Counter::new();
 /// Pattern matching operations via AVX-512 VBMI2.
 pub static PATTERN_AVX512_VBMI2_OPS: Counter = Counter::new();
 /// Pattern matching operations via AVX-512.
@@ -342,12 +275,6 @@ pub static PATTERN_SVE2_OPS: Counter = Counter::new();
 /// Pattern matching operations via scalar fallback.
 pub static PATTERN_SCALAR_OPS: Counter = Counter::new();
 
-/// Estimated speedup factor from unsafe optimizations (reserved).
-pub static UNSAFE_SPEEDUP_FACTOR: AtomicU64 = AtomicU64::new(100);
-/// Estimated latency reduction in microseconds from unsafe path (reserved).
-pub static UNSAFE_LATENCY_REDUCTION_US: AtomicU64 = AtomicU64::new(0);
-/// Estimated throughput in Gbps from unsafe path (reserved).
-pub static UNSAFE_THROUGHPUT_GBPS: AtomicU64 = AtomicU64::new(0);
 /// Active crypto profile identifier (maps to CpuProfile enum).
 pub static CRYPTO_PROFILE: AtomicU64 = AtomicU64::new(0);
 
@@ -387,10 +314,6 @@ pub static SIMD_ACTIVE: AtomicU64 = AtomicU64::new(0);
 pub static SIMD_USAGE_AVX2: AtomicU64 = AtomicU64::new(0);
 /// Cumulative AVX-512 usage counter across all subsystems.
 pub static SIMD_USAGE_AVX512: AtomicU64 = AtomicU64::new(0);
-/// Cumulative AVX10/256 usage counter.
-pub static SIMD_USAGE_AVX10_256: AtomicU64 = AtomicU64::new(0);
-/// Cumulative AVX10/512 usage counter.
-pub static SIMD_USAGE_AVX10_512: AtomicU64 = AtomicU64::new(0);
 /// Legacy SSE2 usage counter (compatibility).
 pub static SIMD_USAGE_SSE2: AtomicU64 = AtomicU64::new(0);
 /// Cumulative NEON usage counter.
@@ -399,72 +322,12 @@ pub static SIMD_USAGE_NEON: AtomicU64 = AtomicU64::new(0);
 pub static SIMD_USAGE_SVE2: AtomicU64 = AtomicU64::new(0);
 /// Cumulative scalar fallback usage counter.
 pub static SIMD_USAGE_SCALAR: AtomicU64 = AtomicU64::new(0);
-/// Cumulative RISC-V Vector usage counter.
-pub static SIMD_USAGE_RVV: AtomicU64 = AtomicU64::new(0);
-/// Argsort operations via AVX2.
-pub static ARGSORT_AVX2_OPS: Counter = Counter::new();
-/// Argsort operations via NEON.
-pub static ARGSORT_NEON_OPS: Counter = Counter::new();
-/// Argsort operations via scalar fallback.
-pub static ARGSORT_FALLBACK_OPS: Counter = Counter::new();
-/// Moving average computations via AVX-512.
-pub static MOVING_AVG_AVX512_OPS: Counter = Counter::new();
-/// Moving average computations via AVX2.
-pub static MOVING_AVG_AVX2_OPS: Counter = Counter::new();
-/// Moving average computations via NEON.
-pub static MOVING_AVG_NEON_OPS: Counter = Counter::new();
-/// Moving average computations via SSE.
-pub static MOVING_AVG_SSE_OPS: Counter = Counter::new();
-/// Moving average computations via scalar fallback.
-pub static MOVING_AVG_SCALAR_OPS: Counter = Counter::new();
 /// TLS-cover layer ChaCha20 cipher operations.
 pub static FAKETLS_CHACHA_OPS: Counter = Counter::new();
 /// TLS-cover layer AES-GCM cipher operations.
 pub static FAKETLS_AES_GCM_OPS: Counter = Counter::new();
 /// TLS-cover layer cipher operation failures.
 pub static FAKETLS_CIPHER_FAILURES: Counter = Counter::new();
-/// f32 SIMD sum reductions via AVX-512.
-pub static ITER_SUM_F32_AVX512_OPS: Counter = Counter::new();
-/// f32 SIMD sum reductions via AVX2.
-pub static ITER_SUM_F32_AVX2_OPS: Counter = Counter::new();
-/// f32 SIMD sum reductions via SSE.
-pub static ITER_SUM_F32_SSE_OPS: Counter = Counter::new();
-/// f32 SIMD sum reductions via NEON.
-pub static ITER_SUM_F32_NEON_OPS: Counter = Counter::new();
-/// f32 SIMD sum reductions via SVE.
-pub static ITER_SUM_F32_SVE_OPS: Counter = Counter::new();
-/// f32 SIMD sum reductions via RISC-V Vector.
-pub static ITER_SUM_F32_RVV_OPS: Counter = Counter::new();
-/// f32 sum reductions via scalar fallback.
-pub static ITER_SUM_F32_SCALAR_OPS: Counter = Counter::new();
-/// u32 SIMD sum reductions via AVX-512.
-pub static ITER_SUM_U32_AVX512_OPS: Counter = Counter::new();
-/// u32 SIMD sum reductions via AVX2.
-pub static ITER_SUM_U32_AVX2_OPS: Counter = Counter::new();
-/// u32 SIMD sum reductions via SSE.
-pub static ITER_SUM_U32_SSE_OPS: Counter = Counter::new();
-/// u32 SIMD sum reductions via NEON.
-pub static ITER_SUM_U32_NEON_OPS: Counter = Counter::new();
-/// u32 SIMD sum reductions via SVE.
-pub static ITER_SUM_U32_SVE_OPS: Counter = Counter::new();
-/// u32 SIMD sum reductions via RISC-V Vector.
-pub static ITER_SUM_U32_RVV_OPS: Counter = Counter::new();
-/// u32 sum reductions via scalar fallback.
-pub static ITER_SUM_U32_SCALAR_OPS: Counter = Counter::new();
-/// u64 SIMD sum reductions via AVX-512.
-pub static ITER_SUM_U64_AVX512_OPS: Counter = Counter::new();
-/// u64 SIMD sum reductions via AVX2.
-pub static ITER_SUM_U64_AVX2_OPS: Counter = Counter::new();
-/// u64 SIMD sum reductions via SSE.
-pub static ITER_SUM_U64_SSE_OPS: Counter = Counter::new();
-/// u64 SIMD sum reductions via NEON.
-pub static ITER_SUM_U64_NEON_OPS: Counter = Counter::new();
-/// u64 SIMD sum reductions via SVE.
-pub static ITER_SUM_U64_SVE_OPS: Counter = Counter::new();
-/// u64 SIMD sum reductions via RISC-V Vector.
-pub static ITER_SUM_U64_RVV_OPS: Counter = Counter::new();
-/// u64 sum reductions via scalar fallback.
-pub static ITER_SUM_U64_SCALAR_OPS: Counter = Counter::new();
 
 /// Bitmask of detected CPU features (see CPU_MASK_* constants).
 pub static CPU_FEATURE_MASK: AtomicI64 = AtomicI64::new(0);
@@ -490,8 +353,6 @@ pub static IO_URING_SQPOLL_ACTIVE: AtomicU64 = AtomicU64::new(0);
 pub static IO_URING_ZC_SENDS: Counter = Counter::new();
 /// Total zero-copy buffer-release notifications received from the kernel.
 pub static IO_URING_ZC_NOTIFS: Counter = Counter::new();
-/// Total io_uring submit calls from the server outbound path.
-pub static IO_URING_SERVER_SUBMIT_CALLS: Counter = Counter::new();
 /// Total packets sent via the server io_uring batch path.
 pub static IO_URING_SERVER_PACKETS: Counter = Counter::new();
 /// Total io_uring recv drain cycles (CQ drain batches).
@@ -517,11 +378,6 @@ pub static DECODING_TIME_MS: AtomicU64 = AtomicU64::new(0);
 pub static RECOVERY_SENT_RETENTION_EVICTIONS: Counter = Counter::new();
 /// Wiedemann solver invocations for FEC recovery.
 pub static WIEDEMANN_USAGE: Counter = Counter::new();
-/// Wiedemann solver operations via a verified AMX arithmetic backend.
-///
-/// The current production path deliberately keeps this at zero until TODO-818
-/// supplies a real AMX GF(256) kernel and compiler/runtime proof.
-pub static WIEDEMANN_AMX_OPS: Counter = Counter::new();
 /// Wiedemann solver operations via scalar fallback.
 pub static WIEDEMANN_SCALAR_OPS: Counter = Counter::new();
 /// Logical column-vector scratch allocations for Wiedemann scalar SpMV.
@@ -536,11 +392,6 @@ pub static WIEDEMANN_KRYLOV_ALLOCS: Counter = Counter::new();
 pub static WIEDEMANN_ITERATION_ALLOCS: Counter = Counter::new();
 /// Logical candidate and temporary-result allocations in a solve.
 pub static WIEDEMANN_CANDIDATE_ALLOCS: Counter = Counter::new();
-/// Logical AMX matrix/vector scratch allocations in a solve.
-///
-/// Reserved for the verified AMX backend; the current scalar fallback does not
-/// allocate or report AMX scratch.
-pub static WIEDEMANN_AMX_SCRATCH_ALLOCS: Counter = Counter::new();
 /// Stable public FEC codec mode mapping used by every telemetry export.
 pub const FEC_MODE_MAPPING: [(u8, &str); 9] = [
     (0, "zero"),
@@ -806,8 +657,6 @@ pub static ZERO_MODE_UPGRADES: AtomicU64 = AtomicU64::new(0);
 pub static STEALTH_DOH: AtomicU64 = AtomicU64::new(0);
 /// Domain fronting operations performed.
 pub static STEALTH_FRONTING: AtomicU64 = AtomicU64::new(0);
-/// Stealth padding operations via GFNI instructions.
-pub static STEALTH_PADDING_GFNI_OPS: Counter = Counter::new();
 
 /// Congestion aggregation batches via VNNI.
 pub static CONGESTION_VNNI_BATCHES: Counter = Counter::new();

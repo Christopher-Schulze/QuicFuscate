@@ -103,100 +103,6 @@ impl ClientIoDiagnostics {
     }
 }
 
-#[cfg(test)]
-mod qkey_auth_tests {
-    use super::*;
-    use quicfuscate::engine::qkey;
-    use quicfuscate::implementations::server::qkey_registry::qkey_id as registry_qkey_id;
-
-    #[test]
-    fn require_qkey_for_new_clients_is_strict_by_default() {
-        assert!(quicfuscate::implementations::server::require_qkey_for_new_clients());
-    }
-
-    #[test]
-    fn engine_qkey_id_matches_registry_qkey_id() {
-        let cfg = qkey::QKeyConfig::new("127.0.0.1:4433", DEFAULT_RUNTIME_SNI_HOST)
-            .with_stealth("dynamic")
-            .with_fec("auto")
-            .with_token("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-        let qkey_value = qkey::generate(&cfg);
-        assert_eq!(qkey::id(&qkey_value), registry_qkey_id(&qkey_value));
-    }
-}
-
-#[cfg(all(test, feature = "rate_limiter"))]
-mod rate_limiter_env_tests {
-    use super::*;
-    use std::sync::{Mutex, OnceLock};
-
-    fn with_rate_limit_env<T>(
-        pps: Option<&str>,
-        bps: Option<&str>,
-        refill_ms: Option<&str>,
-        f: impl FnOnce() -> T,
-    ) -> T {
-        static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _guard =
-            ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
-
-        let prev_pps = std::env::var("QUICFUSCATE_RATE_LIMIT_PPS").ok();
-        let prev_bps = std::env::var("QUICFUSCATE_RATE_LIMIT_BPS").ok();
-        let prev_refill = std::env::var("QUICFUSCATE_RATE_LIMIT_REFILL_MS").ok();
-
-        match pps {
-            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_PPS", v),
-            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_PPS"),
-        }
-        match bps {
-            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_BPS", v),
-            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_BPS"),
-        }
-        match refill_ms {
-            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS", v),
-            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS"),
-        }
-
-        let out = f();
-
-        match prev_pps {
-            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_PPS", v),
-            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_PPS"),
-        }
-        match prev_bps {
-            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_BPS", v),
-            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_BPS"),
-        }
-        match prev_refill {
-            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS", v),
-            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS"),
-        }
-
-        out
-    }
-
-    #[test]
-    fn rate_limit_env_overrides_are_applied() {
-        with_rate_limit_env(Some("777"), Some("888"), Some("250"), || {
-            let cfg = quicfuscate::implementations::server::load_rate_limit_config_from_env();
-            assert_eq!(cfg.max_pps, 777);
-            assert_eq!(cfg.max_bps, 888);
-            assert_eq!(cfg.refill_interval, Duration::from_millis(250));
-        });
-    }
-
-    #[test]
-    fn rate_limit_env_invalid_values_fallback_to_defaults() {
-        with_rate_limit_env(Some("0"), Some("NaN"), Some("0"), || {
-            let cfg = quicfuscate::implementations::server::load_rate_limit_config_from_env();
-            let defaults = quicfuscate::implementations::server::RateLimitConfig::default();
-            assert_eq!(cfg.max_pps, defaults.max_pps);
-            assert_eq!(cfg.max_bps, defaults.max_bps);
-            assert_eq!(cfg.refill_interval, defaults.refill_interval);
-        });
-    }
-}
-
 /// Wait for a shutdown signal (SIGINT/SIGTERM on Unix, Ctrl+C on Windows).
 async fn wait_shutdown_signal() {
     #[cfg(unix)]
@@ -635,118 +541,6 @@ async fn flush_connected_outgoing(
     Ok(())
 }
 
-#[cfg(test)]
-mod tokio_udp_tests {
-    use super::*;
-    use std::time::Duration;
-    use tokio::time::timeout;
-
-    async fn bind_pair() -> std::io::Result<(tokio::net::UdpSocket, tokio::net::UdpSocket)> {
-        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-        let server_addr = server.local_addr()?;
-        let client_addr = client.local_addr()?;
-        client.connect(server_addr).await?;
-        server.connect(client_addr).await?;
-        Ok((server, client))
-    }
-
-    #[tokio::test]
-    async fn zero_copy_connected_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-        let (server, client) = bind_pair().await?;
-        let payload = b"tokio-connected";
-        send_connected_datagram(&client, payload).await?;
-        let mut buf = [0u8; 64];
-        let len =
-            timeout(Duration::from_secs(1), recv_connected_datagram(&server, &mut buf)).await??;
-        assert_eq!(&buf[..len], payload);
-        Ok(())
-    }
-
-    #[test]
-    fn gro_segment_stride_marks_plain_datagram_whole_buffer() {
-        // gso_size=0: one plain datagram → the split must yield the buffer as
-        // a single wire datagram, never byte-sized slices.
-        assert_eq!(gro_segment_stride(89, 0), 89);
-        assert_eq!(gro_segment_stride(1200, 0), 1200);
-        // Positive gso_size: kernel-coalesced UDP_GRO super-buffer → aligned
-        // segment stride.
-        assert_eq!(gro_segment_stride(4096, 1200), 1200);
-    }
-
-    #[tokio::test]
-    async fn burst_slot_delivers_whole_plain_datagram() -> Result<(), Box<dyn std::error::Error>> {
-        // Regression for the non-Linux fallback reporting a pseudo gso_size of
-        // 1: the caller then shredded every datagram into 1-byte slices and
-        // conn.recv rejected each as a probe, freezing the inbound data plane.
-        let (server, client) = bind_pair().await?;
-        let payload = vec![0xabu8; 89];
-        send_connected_datagram(&client, &payload).await?;
-        let mut bufs = vec![vec![0u8; RX_BURST_SLOT_CAP]; RX_BURST_SLOTS];
-        let slots =
-            timeout(Duration::from_secs(2), recv_connected_burst(&server, &mut bufs)).await??;
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots[0].len, payload.len());
-        assert_eq!(slots[0].gso_size, 0);
-        assert_eq!(gro_segment_stride(slots[0].len, slots[0].gso_size), payload.len());
-        assert_eq!(&bufs[slots[0].buf_index][..slots[0].len], &payload[..]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn zero_copy_unconnected_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-        let server_addr = server.local_addr()?;
-        let client_addr = client.local_addr()?;
-
-        let payload = b"tokio-unconnected";
-        quicfuscate::implementations::server::send_live_datagram_to(&client, &server_addr, payload)
-            .await?;
-        let mut buf = [0u8; 64];
-        let (len, from) = timeout(Duration::from_secs(1), server.recv_from(&mut buf)).await??;
-        assert_eq!(from, client_addr);
-        assert_eq!(&buf[..len], payload);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod client_io_diagnostics_tests {
-    use super::*;
-
-    #[test]
-    fn receive_diagnostics_distinguish_socket_core_and_activity_boundaries() {
-        let mut diagnostics = ClientIoDiagnostics::default();
-
-        diagnostics.record_socket_datagram(1200);
-        diagnostics.record_socket_datagram(64);
-        diagnostics.record_core_recv_success(true);
-        diagnostics.record_core_recv_success(false);
-        diagnostics.record_core_recv_error();
-        diagnostics.record_send_poll();
-        diagnostics.record_send_datagram(1280);
-        diagnostics.record_send_poll();
-        diagnostics.record_send_zero();
-        diagnostics.record_send_poll();
-        diagnostics.record_send_done();
-        diagnostics.record_send_poll();
-        diagnostics.record_send_error();
-
-        assert_eq!(diagnostics.socket_datagrams, 2);
-        assert_eq!(diagnostics.socket_bytes, 1264);
-        assert_eq!(diagnostics.core_recv_successes, 2);
-        assert_eq!(diagnostics.core_recv_errors, 1);
-        assert_eq!(diagnostics.activity_updates, 1);
-        assert_eq!(diagnostics.send_polls, 4);
-        assert_eq!(diagnostics.send_datagrams, 1);
-        assert_eq!(diagnostics.send_bytes, 1280);
-        assert_eq!(diagnostics.send_zero_results, 1);
-        assert_eq!(diagnostics.send_done_results, 1);
-        assert_eq!(diagnostics.send_errors, 1);
-        assert!(diagnostics.last_send_at.is_some());
-    }
-}
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 #[command(propagate_version = true)]
@@ -1500,4 +1294,211 @@ use server::run_server;
 
 fn main() -> std::io::Result<()> {
     runtime::application_entry()
+}
+
+#[cfg(test)]
+mod qkey_auth_tests {
+    use super::*;
+    use quicfuscate::engine::qkey;
+    use quicfuscate::implementations::server::qkey_registry::qkey_id as registry_qkey_id;
+
+    #[test]
+    fn require_qkey_for_new_clients_is_strict_by_default() {
+        assert!(quicfuscate::implementations::server::require_qkey_for_new_clients());
+    }
+
+    #[test]
+    fn engine_qkey_id_matches_registry_qkey_id() {
+        let cfg = qkey::QKeyConfig::new("127.0.0.1:4433", DEFAULT_RUNTIME_SNI_HOST)
+            .with_stealth("dynamic")
+            .with_fec("auto")
+            .with_token("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let qkey_value = qkey::generate(&cfg);
+        assert_eq!(qkey::id(&qkey_value), registry_qkey_id(&qkey_value));
+    }
+}
+
+#[cfg(all(test, feature = "rate_limiter"))]
+mod rate_limiter_env_tests {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    fn with_rate_limit_env<T>(
+        pps: Option<&str>,
+        bps: Option<&str>,
+        refill_ms: Option<&str>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _guard =
+            ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+
+        let prev_pps = std::env::var("QUICFUSCATE_RATE_LIMIT_PPS").ok();
+        let prev_bps = std::env::var("QUICFUSCATE_RATE_LIMIT_BPS").ok();
+        let prev_refill = std::env::var("QUICFUSCATE_RATE_LIMIT_REFILL_MS").ok();
+
+        match pps {
+            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_PPS", v),
+            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_PPS"),
+        }
+        match bps {
+            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_BPS", v),
+            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_BPS"),
+        }
+        match refill_ms {
+            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS", v),
+            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS"),
+        }
+
+        let out = f();
+
+        match prev_pps {
+            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_PPS", v),
+            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_PPS"),
+        }
+        match prev_bps {
+            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_BPS", v),
+            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_BPS"),
+        }
+        match prev_refill {
+            Some(v) => std::env::set_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS", v),
+            None => std::env::remove_var("QUICFUSCATE_RATE_LIMIT_REFILL_MS"),
+        }
+
+        out
+    }
+
+    #[test]
+    fn rate_limit_env_overrides_are_applied() {
+        with_rate_limit_env(Some("777"), Some("888"), Some("250"), || {
+            let cfg = quicfuscate::implementations::server::load_rate_limit_config_from_env();
+            assert_eq!(cfg.max_pps, 777);
+            assert_eq!(cfg.max_bps, 888);
+            assert_eq!(cfg.refill_interval, Duration::from_millis(250));
+        });
+    }
+
+    #[test]
+    fn rate_limit_env_invalid_values_fallback_to_defaults() {
+        with_rate_limit_env(Some("0"), Some("NaN"), Some("0"), || {
+            let cfg = quicfuscate::implementations::server::load_rate_limit_config_from_env();
+            let defaults = quicfuscate::implementations::server::RateLimitConfig::default();
+            assert_eq!(cfg.max_pps, defaults.max_pps);
+            assert_eq!(cfg.max_bps, defaults.max_bps);
+            assert_eq!(cfg.refill_interval, defaults.refill_interval);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tokio_udp_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    async fn bind_pair() -> std::io::Result<(tokio::net::UdpSocket, tokio::net::UdpSocket)> {
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let server_addr = server.local_addr()?;
+        let client_addr = client.local_addr()?;
+        client.connect(server_addr).await?;
+        server.connect(client_addr).await?;
+        Ok((server, client))
+    }
+
+    #[tokio::test]
+    async fn zero_copy_connected_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        let (server, client) = bind_pair().await?;
+        let payload = b"tokio-connected";
+        send_connected_datagram(&client, payload).await?;
+        let mut buf = [0u8; 64];
+        let len =
+            timeout(Duration::from_secs(1), recv_connected_datagram(&server, &mut buf)).await??;
+        assert_eq!(&buf[..len], payload);
+        Ok(())
+    }
+
+    #[test]
+    fn gro_segment_stride_marks_plain_datagram_whole_buffer() {
+        // gso_size=0: one plain datagram → the split must yield the buffer as
+        // a single wire datagram, never byte-sized slices.
+        assert_eq!(gro_segment_stride(89, 0), 89);
+        assert_eq!(gro_segment_stride(1200, 0), 1200);
+        // Positive gso_size: kernel-coalesced UDP_GRO super-buffer → aligned
+        // segment stride.
+        assert_eq!(gro_segment_stride(4096, 1200), 1200);
+    }
+
+    #[tokio::test]
+    async fn burst_slot_delivers_whole_plain_datagram() -> Result<(), Box<dyn std::error::Error>> {
+        // Regression for the non-Linux fallback reporting a pseudo gso_size of
+        // 1: the caller then shredded every datagram into 1-byte slices and
+        // conn.recv rejected each as a probe, freezing the inbound data plane.
+        let (server, client) = bind_pair().await?;
+        let payload = vec![0xabu8; 89];
+        send_connected_datagram(&client, &payload).await?;
+        let mut bufs = vec![vec![0u8; RX_BURST_SLOT_CAP]; RX_BURST_SLOTS];
+        let slots =
+            timeout(Duration::from_secs(2), recv_connected_burst(&server, &mut bufs)).await??;
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].len, payload.len());
+        assert_eq!(slots[0].gso_size, 0);
+        assert_eq!(gro_segment_stride(slots[0].len, slots[0].gso_size), payload.len());
+        assert_eq!(&bufs[slots[0].buf_index][..slots[0].len], &payload[..]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zero_copy_unconnected_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let server_addr = server.local_addr()?;
+        let client_addr = client.local_addr()?;
+
+        let payload = b"tokio-unconnected";
+        quicfuscate::implementations::server::send_live_datagram_to(&client, &server_addr, payload)
+            .await?;
+        let mut buf = [0u8; 64];
+        let (len, from) = timeout(Duration::from_secs(1), server.recv_from(&mut buf)).await??;
+        assert_eq!(from, client_addr);
+        assert_eq!(&buf[..len], payload);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod client_io_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn receive_diagnostics_distinguish_socket_core_and_activity_boundaries() {
+        let mut diagnostics = ClientIoDiagnostics::default();
+
+        diagnostics.record_socket_datagram(1200);
+        diagnostics.record_socket_datagram(64);
+        diagnostics.record_core_recv_success(true);
+        diagnostics.record_core_recv_success(false);
+        diagnostics.record_core_recv_error();
+        diagnostics.record_send_poll();
+        diagnostics.record_send_datagram(1280);
+        diagnostics.record_send_poll();
+        diagnostics.record_send_zero();
+        diagnostics.record_send_poll();
+        diagnostics.record_send_done();
+        diagnostics.record_send_poll();
+        diagnostics.record_send_error();
+
+        assert_eq!(diagnostics.socket_datagrams, 2);
+        assert_eq!(diagnostics.socket_bytes, 1264);
+        assert_eq!(diagnostics.core_recv_successes, 2);
+        assert_eq!(diagnostics.core_recv_errors, 1);
+        assert_eq!(diagnostics.activity_updates, 1);
+        assert_eq!(diagnostics.send_polls, 4);
+        assert_eq!(diagnostics.send_datagrams, 1);
+        assert_eq!(diagnostics.send_bytes, 1280);
+        assert_eq!(diagnostics.send_zero_results, 1);
+        assert_eq!(diagnostics.send_done_results, 1);
+        assert_eq!(diagnostics.send_errors, 1);
+        assert!(diagnostics.last_send_at.is_some());
+    }
 }

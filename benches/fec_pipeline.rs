@@ -486,7 +486,6 @@ fn bench_fec_wiedemann_allocations(c: &mut Criterion) {
         let krylov_before = telemetry::WIEDEMANN_KRYLOV_ALLOCS.get();
         let iteration_before = telemetry::WIEDEMANN_ITERATION_ALLOCS.get();
         let candidate_before = telemetry::WIEDEMANN_CANDIDATE_ALLOCS.get();
-        let amx_before = telemetry::WIEDEMANN_AMX_SCRATCH_ALLOCS.get();
         let usage_before = telemetry::WIEDEMANN_USAGE.get();
         let recovered = run_wiedemann_benchmark_batch(k, &pool);
         let column_after = telemetry::WIEDEMANN_COLUMN_BUFFER_ALLOCS.get();
@@ -495,10 +494,9 @@ fn bench_fec_wiedemann_allocations(c: &mut Criterion) {
         let krylov_after = telemetry::WIEDEMANN_KRYLOV_ALLOCS.get();
         let iteration_after = telemetry::WIEDEMANN_ITERATION_ALLOCS.get();
         let candidate_after = telemetry::WIEDEMANN_CANDIDATE_ALLOCS.get();
-        let amx_after = telemetry::WIEDEMANN_AMX_SCRATCH_ALLOCS.get();
         let usage_after = telemetry::WIEDEMANN_USAGE.get();
         eprintln!(
-            "fec_wiedemann_profile k={k} recovered={recovered} solver_calls={} column_buffers={} spmv_accumulators={} matrix_rhs={} krylov={} iterations={} candidates={} amx_scratch={}",
+            "fec_wiedemann_profile k={k} recovered={recovered} solver_calls={} column_buffers={} spmv_accumulators={} matrix_rhs={} krylov={} iterations={} candidates={}",
             usage_after - usage_before,
             column_after - column_before,
             accumulator_after - accumulator_before,
@@ -506,7 +504,6 @@ fn bench_fec_wiedemann_allocations(c: &mut Criterion) {
             krylov_after - krylov_before,
             iteration_after - iteration_before,
             candidate_after - candidate_before,
-            amx_after - amx_before,
         );
 
         group.throughput(Throughput::Elements((k * WIEDEMANN_BENCH_SYMBOL_LEN) as u64));

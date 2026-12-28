@@ -48,18 +48,13 @@ pub fn export_telemetry_text() -> String {
     // SIMD usage summary
     let _ = writeln!(out, "quicfuscate_simd_usage_avx512 {}", get(&SIMD_USAGE_AVX512));
     let _ = writeln!(out, "quicfuscate_simd_usage_avx2 {}", get(&SIMD_USAGE_AVX2));
-    let _ = writeln!(out, "quicfuscate_simd_usage_avx10_256 {}", get(&SIMD_USAGE_AVX10_256));
-    let _ = writeln!(out, "quicfuscate_simd_usage_avx10_512 {}", get(&SIMD_USAGE_AVX10_512));
     let _ = writeln!(out, "quicfuscate_simd_usage_neon {}", get(&SIMD_USAGE_NEON));
     let _ = writeln!(out, "quicfuscate_simd_usage_sve2 {}", get(&SIMD_USAGE_SVE2));
     let _ = writeln!(out, "quicfuscate_simd_usage_scalar {}", get(&SIMD_USAGE_SCALAR));
-    let _ = writeln!(out, "quicfuscate_simd_usage_rvv {}", get(&SIMD_USAGE_RVV));
     let _ = writeln!(out, "quicfuscate_simd_active {}", get(&SIMD_ACTIVE));
     let _ =
         writeln!(out, "quicfuscate_cpu_feature_mask {}", CPU_FEATURE_MASK.load(Ordering::Relaxed));
     #[cfg(target_arch = "x86_64")]
-    let _ =
-        writeln!(out, "quicfuscate_stealth_padding_gfni_bytes {}", STEALTH_PADDING_GFNI_OPS.get());
     let _ = writeln!(out, "quicfuscate_congestion_vnni_batches {}", CONGESTION_VNNI_BATCHES.get());
     let _ = writeln!(out, "quicfuscate_congestion_avx2_batches {}", CONGESTION_AVX2_BATCHES.get());
     let _ = writeln!(out, "quicfuscate_congestion_neon_batches {}", CONGESTION_NEON_BATCHES.get());
@@ -92,33 +87,7 @@ pub fn export_telemetry_text() -> String {
     let _ = writeln!(out, "quicfuscate_tls-cover_aes_gcm_ops {}", FAKETLS_AES_GCM_OPS.get());
     let _ =
         writeln!(out, "quicfuscate_tls-cover_cipher_failures {}", FAKETLS_CIPHER_FAILURES.get());
-    let _ = writeln!(out, "quicfuscate_sha256_avx2_ops {}", SHA256_AVX2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_sha256_vnni_ops {}", SHA256_VNNI_OPS.get());
-    let _ = writeln!(out, "quicfuscate_sha256_neon_ops {}", SHA256_NEON_OPS.get());
-    let _ = writeln!(out, "quicfuscate_sha256_sve2_ops {}", SHA256_SVE2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_sha256_scalar_ops {}", SHA256_SCALAR_OPS.get());
-    let _ = writeln!(out, "quicfuscate_hmac_sha256_avx2_ops {}", HMAC_SHA256_AVX2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_hmac_sha256_vnni_ops {}", HMAC_SHA256_VNNI_OPS.get());
-    let _ = writeln!(out, "quicfuscate_hmac_sha256_neon_ops {}", HMAC_SHA256_NEON_OPS.get());
-    let _ = writeln!(out, "quicfuscate_hmac_sha256_sve2_ops {}", HMAC_SHA256_SVE2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_hmac_sha256_scalar_ops {}", HMAC_SHA256_SCALAR_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_f32_avx512_ops {}", ITER_SUM_F32_AVX512_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_f32_avx2_ops {}", ITER_SUM_F32_AVX2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_f32_neon_ops {}", ITER_SUM_F32_NEON_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_f32_scalar_ops {}", ITER_SUM_F32_SCALAR_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_f32_rvv_ops {}", ITER_SUM_F32_RVV_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u32_avx512_ops {}", ITER_SUM_U32_AVX512_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u32_avx2_ops {}", ITER_SUM_U32_AVX2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u32_neon_ops {}", ITER_SUM_U32_NEON_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u32_scalar_ops {}", ITER_SUM_U32_SCALAR_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u32_rvv_ops {}", ITER_SUM_U32_RVV_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u64_avx512_ops {}", ITER_SUM_U64_AVX512_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u64_avx2_ops {}", ITER_SUM_U64_AVX2_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u64_neon_ops {}", ITER_SUM_U64_NEON_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u64_scalar_ops {}", ITER_SUM_U64_SCALAR_OPS.get());
-    let _ = writeln!(out, "quicfuscate_iter_sum_u64_rvv_ops {}", ITER_SUM_U64_RVV_OPS.get());
     let _ = writeln!(out, "quicfuscate_wiedemann_usage {}", WIEDEMANN_USAGE.get());
-    let _ = writeln!(out, "quicfuscate_wiedemann_amx_ops {}", WIEDEMANN_AMX_OPS.get());
     let _ = writeln!(out, "quicfuscate_wiedemann_scalar_ops {}", WIEDEMANN_SCALAR_OPS.get());
     let _ = writeln!(
         out,
@@ -149,11 +118,6 @@ pub fn export_telemetry_text() -> String {
         out,
         "quicfuscate_wiedemann_candidate_allocations_total {}",
         WIEDEMANN_CANDIDATE_ALLOCS.get()
-    );
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_amx_scratch_allocations_total {}",
-        WIEDEMANN_AMX_SCRATCH_ALLOCS.get()
     );
     if fec {
         for &(mode_id, mode_name) in &FEC_MODE_MAPPING {
@@ -508,11 +472,6 @@ pub fn export_telemetry_text() -> String {
             writeln!(out, "quicfuscate_io_uring_sqpoll_active {}", get(&IO_URING_SQPOLL_ACTIVE));
         let _ = writeln!(out, "quicfuscate_io_uring_zc_sends_total {}", IO_URING_ZC_SENDS.get());
         let _ = writeln!(out, "quicfuscate_io_uring_zc_notifs_total {}", IO_URING_ZC_NOTIFS.get());
-        let _ = writeln!(
-            out,
-            "quicfuscate_io_uring_server_submit_calls_total {}",
-            IO_URING_SERVER_SUBMIT_CALLS.get()
-        );
         let _ = writeln!(
             out,
             "quicfuscate_io_uring_server_packets_total {}",

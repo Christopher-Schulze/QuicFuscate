@@ -1,134 +1,136 @@
-//! Extracted SIMD `fec` submodule (TODO-563).
+//! Berlekamp-Massey over GF(2^8) for the Wiedemann solver.
 
-use super::*;
+/// GF(256) multiply in the FEC codec field `0x11D`.
+///
+/// Berlekamp-Massey must not reduce with the AES polynomial `0x11B`: the FEC wire contract is
+/// `0x11D`, so a polynomial derived in the AES field is meaningless for the system the Wiedemann
+/// solver is trying to solve.
+#[inline]
+fn gf_mul_byte_fec(a: u8, b: u8) -> u8 {
+    let mut result = 0u8;
+    let mut left = a;
+    let mut right = b;
+    while right != 0 {
+        if right & 1 != 0 {
+            result ^= left;
+        }
+        let carry = left & 0x80;
+        left <<= 1;
+        if carry != 0 {
+            left ^= 0x1D;
+        }
+        right >>= 1;
+    }
+    result
+}
 
-/// Router: Berlekamp-Massey over GF(256) with best available backend
-#[inline(always)]
+/// Multiplicative inverse in the FEC codec field `0x11D` via Fermat's little theorem.
+#[inline]
+fn gf_inv_fec(a: u8) -> u8 {
+    if a == 0 {
+        return 0;
+    }
+    let mut result = a;
+    for _ in 0..253 {
+        result = gf_mul_byte_fec(result, a);
+    }
+    result
+}
+
+/// Berlekamp-Massey over GF(256): shortest linear recurrence for `syndrome[..len]`.
+///
+/// Returns the connection polynomial `C` with `C[0] == 1` and degree equal to the recurrence
+/// length `L`, satisfying
+///
+/// ```text
+/// XOR_{j=0..L} C[j] * s[i-j] == 0   for every i in L..len
+/// ```
+///
+/// Returns an empty polynomial when `len` exceeds the supplied syndrome.
 pub fn berlekamp_massey_gf256(syndrome: &[u8], len: usize) -> Vec<u8> {
     if len > syndrome.len() {
         return Vec::new();
     }
+    let Some(storage_len) = len.checked_add(1) else {
+        return Vec::new();
+    };
 
-    let features = FeatureDetector::instance();
-    // SAFETY: Each branch is guarded by runtime feature detection matching the
-    // callee's `#[target_feature]`. The length guard above proves every callee
-    // may read only within `syndrome[..len]` and return an owned Vec.
-    #[cfg(target_arch = "x86_64")]
-    {
-        let full = features.features_full();
-        if full.gfni && full.avx512f {
-            return unsafe { super::x86_extended::berlekamp_massey_gfni(syndrome, len) };
+    // `current` is the polynomial under construction, `previous` the last one that shortened the
+    // recurrence, `shift` how many steps back that was, and `discrepancy_at_shift` the
+    // discrepancy observed when it was saved.
+    let mut current = vec![0u8; storage_len];
+    current[0] = 1;
+    let mut previous = vec![0u8; storage_len];
+    previous[0] = 1;
+
+    let mut recurrence_len = 0usize;
+    let mut shift = 1usize;
+    let mut discrepancy_at_shift = 1u8;
+
+    for i in 0..len {
+        let mut discrepancy = syndrome[i];
+        for j in 1..=recurrence_len.min(i) {
+            discrepancy ^= gf_mul_byte_fec(current[j], syndrome[i - j]);
         }
-        if full.simd_dispatch_matrix().avx2 {
-            return unsafe { super::x86_extended::berlekamp_massey_avx2(syndrome, len) };
+
+        if discrepancy == 0 {
+            shift += 1;
+            continue;
+        }
+
+        let factor = gf_mul_byte_fec(discrepancy, gf_inv_fec(discrepancy_at_shift));
+        let saved = current.clone();
+        for j in 0..storage_len.saturating_sub(shift) {
+            current[j + shift] ^= gf_mul_byte_fec(factor, previous[j]);
+        }
+
+        if 2 * recurrence_len <= i {
+            recurrence_len = i + 1 - recurrence_len;
+            previous = saved;
+            discrepancy_at_shift = discrepancy;
+            shift = 1;
+        } else {
+            shift += 1;
         }
     }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let full = features.features_full();
-        if full.sve2 && std::arch::is_aarch64_feature_detected!("sve2") {
-            return unsafe { berlekamp_massey_sve2_dispatch(syndrome, len) };
-        }
-    }
-    // Scalar fallback
-    super::scalar::berlekamp_massey(syndrome, len)
+
+    current.truncate(recurrence_len + 1);
+    current
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "sve2"))]
-#[inline(always)]
-/// # Safety
-///
-/// The caller must provide SVE2 support, a valid immutable `syndrome` slice,
-/// and a `len` no greater than that slice length. The delegated implementation
-/// returns owned output and does not retain the slice.
-unsafe fn berlekamp_massey_sve2_dispatch(syndrome: &[u8], len: usize) -> Vec<u8> {
-    super::arm::berlekamp_massey_sve2(syndrome, len)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[cfg(all(target_arch = "aarch64", not(target_feature = "sve2")))]
-#[inline(always)]
-/// # Safety
-///
-/// The caller must provide a valid immutable `syndrome` slice and a `len` no
-/// greater than its length. The fallback is scalar and returns owned output.
-unsafe fn berlekamp_massey_sve2_dispatch(syndrome: &[u8], len: usize) -> Vec<u8> {
-    super::scalar::berlekamp_massey(syndrome, len)
-}
-
-/// FEC header parsing helper.
-///
-/// Returns `(kind, u32_field, u64_field)` parsed from the first 13 bytes.
-#[inline(always)]
-pub fn parse_header_bmi2(header: &[u8]) -> Option<(u8, u32, u64)> {
-    if header.len() < 13 {
-        return None;
-    }
-
-    let kind = header[0];
-    let u32_field = u32::from_le_bytes(header[1..5].try_into().ok()?);
-    let u64_field = u64::from_le_bytes(header[5..13].try_into().ok()?);
-
-    Some((kind, u32_field, u64_field))
-}
-
-/// Varint decoding with BMI2 acceleration when available.
-#[inline(always)]
-pub fn decode_varint(buf: &[u8]) -> Option<(u64, usize)> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let features = FeatureDetector::instance();
-        let full = features.features_full();
-        // SAFETY: Runtime feature detection matches the callee's `#[target_feature]`.
-        // Both callees validate `buf.len()` internally before raw pointer reads.
-        if full.bmi2 {
-            return unsafe { super::x86::varint_decode_bmi2(buf) };
-        }
-        if full.sse2 {
-            if let Some(res) = unsafe { super::x86::varint_decode_sse2_prefast(buf) } {
-                return Some(res);
+    /// The returned polynomial must annihilate its own input, which is the property the
+    /// Wiedemann solver relies on.
+    #[test]
+    fn connection_polynomial_annihilates_the_sequence() {
+        for len in [1usize, 2, 31, 48, 63, 64, 65, 127, 128] {
+            let sequence: Vec<u8> =
+                (0..len).map(|index| (index as u8).wrapping_mul(37).wrapping_add(11)).collect();
+            let polynomial = berlekamp_massey_gf256(&sequence, len);
+            assert_eq!(polynomial[0], 1, "length {len}");
+            for i in polynomial.len() - 1..len {
+                let residual = polynomial.iter().enumerate().fold(0u8, |sum, (j, &coefficient)| {
+                    sum ^ gf_mul_byte_fec(coefficient, sequence[i - j])
+                });
+                assert_eq!(residual, 0, "length {len}, position {i}");
             }
         }
     }
 
-    scalar::decode_varint(buf)
-}
-
-/// QUIC packet header validation with SIMD acceleration when available.
-#[inline(always)]
-pub fn validate_header(header: &[u8]) -> bool {
-    if header.len() < 5 {
-        return false;
+    #[test]
+    fn periodic_sequence_yields_the_shortest_recurrence() {
+        let sequence = [0xfd, 0x30, 0xaa, 0x0d, 0xfd, 0x30, 0xaa, 0x0d];
+        assert_eq!(berlekamp_massey_gf256(&sequence, sequence.len()), [1, 0, 0, 0, 1]);
     }
 
-    let features = FeatureDetector::instance();
-
-    // SAFETY: Each branch is guarded by runtime feature detection matching the
-    // callee's `#[target_feature]`. The `header.len() >= 5` guard above ensures
-    // the header is non-empty. All callees only read from `header` and return bool.
-    #[cfg(target_arch = "x86_64")]
-    {
-        let full = features.features_full();
-        if full.avx512f {
-            return unsafe { crate::x86_header::validate_header_avx512(header) };
-        }
-        if full.simd_dispatch_matrix().avx2 {
-            return unsafe { super::x86::validate_header_avx2(header) };
-        }
-        if full.sse2 {
-            return unsafe { super::x86::validate_header_sse2(header) };
+    #[test]
+    fn overlong_lengths_are_rejected() {
+        let sequence = [1u8, 2, 3];
+        for len in [sequence.len() + 1, usize::MAX] {
+            assert!(berlekamp_massey_gf256(&sequence, len).is_empty());
         }
     }
-
-    #[cfg(target_arch = "aarch64")]
-    {
-        let full = features.features_full();
-        if full.sve2 {
-            return unsafe { super::arm::validate_header_sve2(header) };
-        }
-        if full.neon {
-            return unsafe { super::arm::validate_header_neon(header) };
-        }
-    }
-
-    scalar::validate_header(header)
 }

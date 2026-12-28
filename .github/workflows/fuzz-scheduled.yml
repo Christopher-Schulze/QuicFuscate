@@ -19,7 +19,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2

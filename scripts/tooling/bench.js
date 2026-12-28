@@ -41,7 +41,6 @@ const REGRESSION = { kind: "bench", name: "ci_regression", features: "benches" }
 const FEC = { kind: "bench", name: "fec_pipeline", features: "benches" };
 const POOL_ITERATIONS = 5_000_000;
 const COMPRESSIONS = 2_000;
-const UDP = { batches: 20_000, batch: 32 };
 
 /** @type {Record<string, Benchmark>} */
 export const BENCHMARKS = {
@@ -128,18 +127,6 @@ export const BENCHMARKS = {
       const report = lastJsonLine(output);
       requireWork("compressed payloads", report.successes, COMPRESSIONS);
       return { "compression/text_256KiB": metric(report.throughput_mib_s, "MiB/s") };
-    },
-  },
-  "udp-send": {
-    summary: "Batched UDP send rate on loopback, not the delivered rate",
-    target: { kind: "bin", name: "harness", features: "process-probes" },
-    args: ["udp-throughput", "--size", "1400", "--iters", `${UDP.batches}`, "--batch", `${UDP.batch}`],
-    parse: (output) => {
-      const report = Object.fromEntries([...output.matchAll(/(\w+)=(\S+)/g)].map(([, key, value]) => [key, value]));
-      // The harness exits 0 after a send error and skips full socket buffers, so the counts decide.
-      requireWork("sent packets", Number(report.sent_packets), UDP.batches * UDP.batch);
-      if (!(Number(report.recv_bytes) > 0)) throw new CheckFailure(["the UDP receiver got nothing"]);
-      return { "udp_send/1400B_batch32": metric(Number(report.throughput_MiBps), "MiB/s") };
     },
   },
 };

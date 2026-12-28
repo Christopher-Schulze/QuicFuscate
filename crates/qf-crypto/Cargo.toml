@@ -8,12 +8,8 @@ publish = false
 
 [features]
 default = []
-rust-tests = ["qf-common/rust-tests", "qf-cpu/rust-tests", "qf-telemetry/rust-tests"]
+rust-tests = ["qf-common/rust-tests", "qf-cpu/rust-tests"]
 benches = []
-std = []
-prefetch = ["qf-cpu/prefetch"]
-aggressive_inline = ["qf-cpu/aggressive_inline"]
-internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 
 [dependencies]
 qf-common = { path = "../qf-common" }

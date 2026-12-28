@@ -2405,7 +2405,13 @@ fn maybenot_send_and_emit_events_reach_runtime() {
     // Produce a real datagram through the sealed send path.
     connection.conn.stream_send(0, b"wire-event-payload", false).expect("stream data");
     let mut wire = vec![0u8; 1600];
-    let (written, _) = connection.send_with_info(&mut wire).expect("send poll");
+    let (mut written, _) = connection.send_with_info(&mut wire).expect("send poll");
+    if written == 0 {
+        // Stealth timing may hold the first datagram back for a random, short time.
+        let release = connection.next_outbound_release_deadline().expect("held datagram");
+        std::thread::sleep(release.saturating_duration_since(connection.clock.now()));
+        written = connection.send_with_info(&mut wire).expect("released send poll").0;
+    }
     assert!(written > 0, "stream data must produce a datagram");
 
     // NormalSent reached the machine: the zero-timeout pad action is now

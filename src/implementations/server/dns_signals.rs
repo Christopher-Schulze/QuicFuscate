@@ -730,265 +730,6 @@ pub(crate) fn open_server_tun(
     }
 }
 
-#[cfg(test)]
-mod dns_intercept_admission_tests {
-    use super::*;
-
-    #[test]
-    fn admission_bounds_concurrent_upstream_work() {
-        let admission = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
-            max_in_flight: 1,
-            global_pps: 100,
-            global_burst: 100,
-            per_identity_pps: 100,
-            per_identity_burst: 100,
-            max_identities: 4,
-            idle_timeout: Duration::from_secs(60),
-        })
-        .expect("admission config");
-        let source =
-            crate::dns::DnsAdmissionIdentity::Source(IpAddr::V4(Ipv4Addr::new(10, 8, 0, 2)));
-        let permit = admission.try_acquire(source).expect("first exchange must be admitted");
-
-        assert!(matches!(
-            admission.try_acquire(source),
-            Err(crate::dns::DnsAdmissionReject::InFlight)
-        ));
-
-        drop(permit);
-        assert!(admission.try_acquire(source).is_ok());
-    }
-
-    #[test]
-    fn admission_applies_global_and_per_source_caps() {
-        let per_source = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
-            max_in_flight: 4,
-            global_pps: 100,
-            global_burst: 100,
-            per_identity_pps: 1,
-            per_identity_burst: 1,
-            max_identities: 4,
-            idle_timeout: Duration::from_secs(60),
-        })
-        .expect("admission config");
-        let first_source =
-            crate::dns::DnsAdmissionIdentity::Source(IpAddr::V4(Ipv4Addr::new(10, 8, 0, 2)));
-        let second_source =
-            crate::dns::DnsAdmissionIdentity::Source(IpAddr::V4(Ipv4Addr::new(10, 8, 0, 3)));
-        let permit =
-            per_source.try_acquire(first_source).expect("first source query must be admitted");
-        drop(permit);
-        assert!(matches!(
-            per_source.try_acquire(first_source),
-            Err(crate::dns::DnsAdmissionReject::IdentityRate)
-        ));
-        let other_permit = per_source
-            .try_acquire(second_source)
-            .expect("a different source must have its own bucket");
-        drop(other_permit);
-
-        let global = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
-            max_in_flight: 4,
-            global_pps: 1,
-            global_burst: 1,
-            per_identity_pps: 100,
-            per_identity_burst: 100,
-            max_identities: 4,
-            idle_timeout: Duration::from_secs(60),
-        })
-        .expect("admission config");
-        let permit =
-            global.try_acquire(first_source).expect("global burst must admit the first query");
-        drop(permit);
-        assert!(matches!(
-            global.try_acquire(second_source),
-            Err(crate::dns::DnsAdmissionReject::GlobalRate)
-        ));
-    }
-
-    #[test]
-    fn admission_scopes_sessions_independently_and_cleans_released_state() {
-        let admission = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
-            max_in_flight: 4,
-            global_pps: 100,
-            global_burst: 100,
-            per_identity_pps: 1,
-            per_identity_burst: 1,
-            max_identities: 1,
-            idle_timeout: Duration::from_secs(60),
-        })
-        .expect("admission config");
-        let first = crate::dns::DnsAdmissionIdentity::Session(41);
-        let replacement = crate::dns::DnsAdmissionIdentity::Session(42);
-        let permit = admission.try_acquire(first).expect("first session query");
-        drop(permit);
-
-        assert!(matches!(
-            admission.try_acquire(replacement),
-            Err(crate::dns::DnsAdmissionReject::IdentityCapacity)
-        ));
-        assert!(admission.remove_identity(first));
-        let permit = admission
-            .try_acquire(replacement)
-            .expect("replacement session must not inherit released state");
-        drop(permit);
-        assert_eq!(admission.snapshot().tracked_identities, 1);
-    }
-
-    #[test]
-    fn admission_uses_session_identity_as_the_fairness_unit() {
-        let admission = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
-            max_in_flight: 4,
-            global_pps: 100,
-            global_burst: 100,
-            per_identity_pps: 1,
-            per_identity_burst: 1,
-            max_identities: 4,
-            idle_timeout: Duration::from_secs(60),
-        })
-        .expect("admission config");
-        let first = crate::dns::DnsAdmissionIdentity::Session(41);
-        let second = crate::dns::DnsAdmissionIdentity::Session(42);
-        let permit = admission.try_acquire(first).expect("first session query");
-        drop(permit);
-        assert!(matches!(
-            admission.try_acquire(first),
-            Err(crate::dns::DnsAdmissionReject::IdentityRate)
-        ));
-        let permit = admission.try_acquire(second).expect("second session query");
-        drop(permit);
-    }
-}
-
-#[cfg(test)]
-mod dns_intercept_worker_tests {
-    use super::*;
-
-    fn worker_test_runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .max_blocking_threads(1)
-            .enable_all()
-            .build()
-            .expect("worker lifecycle test runtime must build")
-    }
-
-    #[test]
-    fn worker_owner_reaps_completion_and_panic() {
-        let runtime = worker_test_runtime();
-        runtime.block_on(async {
-            let metrics = Arc::new(Metrics::new());
-            let owner = DnsInterceptWorkerOwner::new(Arc::clone(&metrics));
-            owner
-                .spawn(|| DnsInterceptWorkerResult::ResponseQueued)
-                .expect("completion worker must be accepted");
-            owner
-                .spawn(|| panic!("intentional worker panic"))
-                .expect("panic worker must be accepted");
-
-            for _ in 0..100 {
-                owner.observe_finished().await;
-                if !owner.has_tasks() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-
-            assert!(!owner.has_tasks());
-            assert_eq!(metrics.dns_intercept_worker_response_queued.load(Ordering::Relaxed), 1);
-            assert_eq!(metrics.dns_intercept_worker_panic.load(Ordering::Relaxed), 1);
-
-            owner.close_admission();
-            assert_eq!(
-                owner.spawn(|| DnsInterceptWorkerResult::ResponseQueued),
-                Err(DnsInterceptWorkerSpawnError::Closed)
-            );
-        });
-    }
-
-    #[test]
-    fn worker_owner_cancels_queued_work_and_bounds_started_shutdown() {
-        let runtime = worker_test_runtime();
-        runtime.block_on(async {
-            let metrics = Arc::new(Metrics::new());
-            let owner = DnsInterceptWorkerOwner::new(Arc::clone(&metrics));
-            let first_started = Arc::new(AtomicBool::new(false));
-            let release_first = Arc::new(AtomicBool::new(false));
-            let first_started_for_worker = Arc::clone(&first_started);
-            let release_first_for_worker = Arc::clone(&release_first);
-            owner
-                .spawn(move || {
-                    first_started_for_worker.store(true, Ordering::Release);
-                    while !release_first_for_worker.load(Ordering::Acquire) {
-                        std::thread::yield_now();
-                    }
-                    DnsInterceptWorkerResult::ResponseQueued
-                })
-                .expect("started blocking worker must be accepted");
-
-            while !first_started.load(Ordering::Acquire) {
-                tokio::task::yield_now().await;
-            }
-
-            let second_started = Arc::new(AtomicBool::new(false));
-            let second_started_for_worker = Arc::clone(&second_started);
-            owner
-                .spawn(move || {
-                    second_started_for_worker.store(true, Ordering::Release);
-                    DnsInterceptWorkerResult::ResponseQueued
-                })
-                .expect("queued blocking worker must be accepted");
-
-            let shutdown_started = Instant::now();
-            owner.shutdown().await;
-            assert!(shutdown_started.elapsed() < Duration::from_secs(1));
-            assert!(!second_started.load(Ordering::Acquire));
-            assert_eq!(metrics.dns_intercept_worker_queued_cancellation.load(Ordering::Relaxed), 1);
-            assert_eq!(metrics.dns_intercept_worker_shutdown_expired.load(Ordering::Relaxed), 1);
-
-            release_first.store(true, Ordering::Release);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        });
-    }
-
-    #[test]
-    fn worker_owner_closes_publication_before_teardown() {
-        let runtime = worker_test_runtime();
-        runtime.block_on(async {
-            let metrics = Arc::new(Metrics::new());
-            let owner = DnsInterceptWorkerOwner::new(Arc::clone(&metrics));
-            let queue = Arc::new(std::sync::Mutex::new(
-                qf_transport_types::MasqueDownlinkQueue::new(1, 1024),
-            ));
-            let worker_started = Arc::new(AtomicBool::new(false));
-            let release_worker = Arc::new(AtomicBool::new(false));
-            let worker_state = Arc::clone(&owner.state);
-            let worker_queue = Arc::clone(&queue);
-            let worker_started_for_worker = Arc::clone(&worker_started);
-            let release_worker_for_worker = Arc::clone(&release_worker);
-            owner
-                .spawn(move || {
-                    worker_started_for_worker.store(true, Ordering::Release);
-                    while !release_worker_for_worker.load(Ordering::Acquire) {
-                        std::thread::yield_now();
-                    }
-                    publish_dns_intercept_response(&worker_state, &worker_queue, vec![1, 2, 3])
-                })
-                .expect("publication worker must be accepted");
-
-            while !worker_started.load(Ordering::Acquire) {
-                tokio::task::yield_now().await;
-            }
-            owner.close_admission();
-            release_worker.store(true, Ordering::Release);
-            owner.shutdown().await;
-
-            assert_eq!(metrics.dns_intercept_worker_late_publication.load(Ordering::Relaxed), 1);
-            assert_eq!(queue.lock().expect("queue mutex must remain healthy").len(), 0);
-        });
-    }
-}
-
 pub(super) enum ServerSignalEvent {
     Shutdown(&'static [u8]),
     #[cfg(unix)]
@@ -1272,15 +1013,17 @@ mod recv_datagram_batch_tests {
             tx.send_to(payload, rx_addr).await.expect("send");
         }
 
+        // Linux takes one slot per possible datagram before recvmmsg, so a warm pool holds a full batch.
+        const POOL_SLOTS: usize = 64;
         let mut pool: Vec<Vec<u8>> =
-            (0..9).map(|_| vec![0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE]).collect();
+            (0..POOL_SLOTS).map(|_| vec![0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE]).collect();
         let mut batch = Vec::new();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             let mut seen = 0;
             while seen < payloads.len() {
                 recv_datagram_batch(&rx, 64, &mut pool, &mut batch).await.expect("batch");
                 assert!(!batch.is_empty());
-                assert_eq!(pool.len() + batch.len(), 9, "all slots come from the pool");
+                assert_eq!(pool.len() + batch.len(), POOL_SLOTS, "all slots come from the pool");
                 for (buf, len, from) in batch.drain(..) {
                     assert_eq!(&buf[..len], &payloads[seen][..], "datagram {seen} payload");
                     assert_eq!(from, tx_addr);
@@ -1330,5 +1073,264 @@ mod recv_datagram_batch_tests {
         let mut batch = Vec::new();
         recv_datagram_batch(&rx, 4, &mut pool, &mut batch).await.expect("batch");
         assert_eq!(batch.len(), 4, "cap bounds the drained burst");
+    }
+}
+
+#[cfg(test)]
+mod dns_intercept_admission_tests {
+    use super::*;
+
+    #[test]
+    fn admission_bounds_concurrent_upstream_work() {
+        let admission = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
+            max_in_flight: 1,
+            global_pps: 100,
+            global_burst: 100,
+            per_identity_pps: 100,
+            per_identity_burst: 100,
+            max_identities: 4,
+            idle_timeout: Duration::from_secs(60),
+        })
+        .expect("admission config");
+        let source =
+            crate::dns::DnsAdmissionIdentity::Source(IpAddr::V4(Ipv4Addr::new(10, 8, 0, 2)));
+        let permit = admission.try_acquire(source).expect("first exchange must be admitted");
+
+        assert!(matches!(
+            admission.try_acquire(source),
+            Err(crate::dns::DnsAdmissionReject::InFlight)
+        ));
+
+        drop(permit);
+        assert!(admission.try_acquire(source).is_ok());
+    }
+
+    #[test]
+    fn admission_applies_global_and_per_source_caps() {
+        let per_source = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
+            max_in_flight: 4,
+            global_pps: 100,
+            global_burst: 100,
+            per_identity_pps: 1,
+            per_identity_burst: 1,
+            max_identities: 4,
+            idle_timeout: Duration::from_secs(60),
+        })
+        .expect("admission config");
+        let first_source =
+            crate::dns::DnsAdmissionIdentity::Source(IpAddr::V4(Ipv4Addr::new(10, 8, 0, 2)));
+        let second_source =
+            crate::dns::DnsAdmissionIdentity::Source(IpAddr::V4(Ipv4Addr::new(10, 8, 0, 3)));
+        let permit =
+            per_source.try_acquire(first_source).expect("first source query must be admitted");
+        drop(permit);
+        assert!(matches!(
+            per_source.try_acquire(first_source),
+            Err(crate::dns::DnsAdmissionReject::IdentityRate)
+        ));
+        let other_permit = per_source
+            .try_acquire(second_source)
+            .expect("a different source must have its own bucket");
+        drop(other_permit);
+
+        let global = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
+            max_in_flight: 4,
+            global_pps: 1,
+            global_burst: 1,
+            per_identity_pps: 100,
+            per_identity_burst: 100,
+            max_identities: 4,
+            idle_timeout: Duration::from_secs(60),
+        })
+        .expect("admission config");
+        let permit =
+            global.try_acquire(first_source).expect("global burst must admit the first query");
+        drop(permit);
+        assert!(matches!(
+            global.try_acquire(second_source),
+            Err(crate::dns::DnsAdmissionReject::GlobalRate)
+        ));
+    }
+
+    #[test]
+    fn admission_scopes_sessions_independently_and_cleans_released_state() {
+        let admission = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
+            max_in_flight: 4,
+            global_pps: 100,
+            global_burst: 100,
+            per_identity_pps: 1,
+            per_identity_burst: 1,
+            max_identities: 1,
+            idle_timeout: Duration::from_secs(60),
+        })
+        .expect("admission config");
+        let first = crate::dns::DnsAdmissionIdentity::Session(41);
+        let replacement = crate::dns::DnsAdmissionIdentity::Session(42);
+        let permit = admission.try_acquire(first).expect("first session query");
+        drop(permit);
+
+        assert!(matches!(
+            admission.try_acquire(replacement),
+            Err(crate::dns::DnsAdmissionReject::IdentityCapacity)
+        ));
+        assert!(admission.remove_identity(first));
+        let permit = admission
+            .try_acquire(replacement)
+            .expect("replacement session must not inherit released state");
+        drop(permit);
+        assert_eq!(admission.snapshot().tracked_identities, 1);
+    }
+
+    #[test]
+    fn admission_uses_session_identity_as_the_fairness_unit() {
+        let admission = crate::dns::DnsAdmission::try_new(crate::dns::DnsAdmissionConfig {
+            max_in_flight: 4,
+            global_pps: 100,
+            global_burst: 100,
+            per_identity_pps: 1,
+            per_identity_burst: 1,
+            max_identities: 4,
+            idle_timeout: Duration::from_secs(60),
+        })
+        .expect("admission config");
+        let first = crate::dns::DnsAdmissionIdentity::Session(41);
+        let second = crate::dns::DnsAdmissionIdentity::Session(42);
+        let permit = admission.try_acquire(first).expect("first session query");
+        drop(permit);
+        assert!(matches!(
+            admission.try_acquire(first),
+            Err(crate::dns::DnsAdmissionReject::IdentityRate)
+        ));
+        let permit = admission.try_acquire(second).expect("second session query");
+        drop(permit);
+    }
+}
+
+#[cfg(test)]
+mod dns_intercept_worker_tests {
+    use super::*;
+
+    fn worker_test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .expect("worker lifecycle test runtime must build")
+    }
+
+    #[test]
+    fn worker_owner_reaps_completion_and_panic() {
+        let runtime = worker_test_runtime();
+        runtime.block_on(async {
+            let metrics = Arc::new(Metrics::new());
+            let owner = DnsInterceptWorkerOwner::new(Arc::clone(&metrics));
+            owner
+                .spawn(|| DnsInterceptWorkerResult::ResponseQueued)
+                .expect("completion worker must be accepted");
+            owner
+                .spawn(|| panic!("intentional worker panic"))
+                .expect("panic worker must be accepted");
+
+            for _ in 0..100 {
+                owner.observe_finished().await;
+                if !owner.has_tasks() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+
+            assert!(!owner.has_tasks());
+            assert_eq!(metrics.dns_intercept_worker_response_queued.load(Ordering::Relaxed), 1);
+            assert_eq!(metrics.dns_intercept_worker_panic.load(Ordering::Relaxed), 1);
+
+            owner.close_admission();
+            assert_eq!(
+                owner.spawn(|| DnsInterceptWorkerResult::ResponseQueued),
+                Err(DnsInterceptWorkerSpawnError::Closed)
+            );
+        });
+    }
+
+    #[test]
+    fn worker_owner_cancels_queued_work_and_bounds_started_shutdown() {
+        let runtime = worker_test_runtime();
+        runtime.block_on(async {
+            let metrics = Arc::new(Metrics::new());
+            let owner = DnsInterceptWorkerOwner::new(Arc::clone(&metrics));
+            let first_started = Arc::new(AtomicBool::new(false));
+            let release_first = Arc::new(AtomicBool::new(false));
+            let first_started_for_worker = Arc::clone(&first_started);
+            let release_first_for_worker = Arc::clone(&release_first);
+            owner
+                .spawn(move || {
+                    first_started_for_worker.store(true, Ordering::Release);
+                    while !release_first_for_worker.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    DnsInterceptWorkerResult::ResponseQueued
+                })
+                .expect("started blocking worker must be accepted");
+
+            while !first_started.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+
+            let second_started = Arc::new(AtomicBool::new(false));
+            let second_started_for_worker = Arc::clone(&second_started);
+            owner
+                .spawn(move || {
+                    second_started_for_worker.store(true, Ordering::Release);
+                    DnsInterceptWorkerResult::ResponseQueued
+                })
+                .expect("queued blocking worker must be accepted");
+
+            let shutdown_started = Instant::now();
+            owner.shutdown().await;
+            assert!(shutdown_started.elapsed() < Duration::from_secs(1));
+            assert!(!second_started.load(Ordering::Acquire));
+            assert_eq!(metrics.dns_intercept_worker_queued_cancellation.load(Ordering::Relaxed), 1);
+            assert_eq!(metrics.dns_intercept_worker_shutdown_expired.load(Ordering::Relaxed), 1);
+
+            release_first.store(true, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+    }
+
+    #[test]
+    fn worker_owner_closes_publication_before_teardown() {
+        let runtime = worker_test_runtime();
+        runtime.block_on(async {
+            let metrics = Arc::new(Metrics::new());
+            let owner = DnsInterceptWorkerOwner::new(Arc::clone(&metrics));
+            let queue = Arc::new(std::sync::Mutex::new(
+                qf_transport_types::MasqueDownlinkQueue::new(1, 1024),
+            ));
+            let worker_started = Arc::new(AtomicBool::new(false));
+            let release_worker = Arc::new(AtomicBool::new(false));
+            let worker_state = Arc::clone(&owner.state);
+            let worker_queue = Arc::clone(&queue);
+            let worker_started_for_worker = Arc::clone(&worker_started);
+            let release_worker_for_worker = Arc::clone(&release_worker);
+            owner
+                .spawn(move || {
+                    worker_started_for_worker.store(true, Ordering::Release);
+                    while !release_worker_for_worker.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    publish_dns_intercept_response(&worker_state, &worker_queue, vec![1, 2, 3])
+                })
+                .expect("publication worker must be accepted");
+
+            while !worker_started.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+            owner.close_admission();
+            release_worker.store(true, Ordering::Release);
+            owner.shutdown().await;
+
+            assert_eq!(metrics.dns_intercept_worker_late_publication.load(Ordering::Relaxed), 1);
+            assert_eq!(queue.lock().expect("queue mutex must remain healthy").len(), 0);
+        });
     }
 }

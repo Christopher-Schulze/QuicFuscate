@@ -892,12 +892,6 @@ impl StealthManager {
         crate::transport::BrainRuntimePermissions { ack_threshold: !ack_locked }
     }
 
-    /// Returns true if active stealth features (beyond Performance/Off) are engaged.
-    #[cfg(feature = "orchestrator")]
-    pub(crate) fn runtime_stealth_active(&self) -> bool {
-        !matches!(self.config.mode, StealthMode::Performance | StealthMode::Off)
-    }
-
     /// Returns the brain-computed Intelligent stealth escalation level (0 = inactive).
     pub(crate) fn intelligent_runtime_level(&self) -> u32 {
         if self.is_intelligent_runtime() {

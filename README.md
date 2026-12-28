@@ -112,7 +112,6 @@ QuicFuscate organizes its runtime into four explicit layers. This layering defin
 ### 4. Compat/Test/Experimental
 - compatibility surfaces, test parity checks, and explicitly feature-gated experimental code
 - examples:
-  - archived legacy MASQUE sources under `archive/`
   - `rust-tests` / `benches` hooks
 
 Rule of thumb:
@@ -160,7 +159,7 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 - **SIMD GF Arithmetic**: Bit-sliced GF(2^8)/GF(2^16) cores with consistent byte widths across encoder/decoder and optional GF(2^16) nibble paths for high-throughput recovery<br>
 - **Advanced Decoder Paths**: Sparse elimination (minimal-NNZ pivot), early repair recovery, and optional Wiedemann/block-BM acceleration for difficult loss patterns<br>
 - **Adaptive Mode Switching**: Auto-Mode balances overhead versus delivery probability, keeps a zero-mode fast path at 0% loss, and enables burst-capable streaming under sustained loss/jitter<br>
-- **Operational Controls**: Repair cadence (1 repair per N sources), partial recovery, and parallel repair generation are configurable; defaults and tuning are documented in the [FEC Operations Guide](./docs/DOCUMENTATION.md#fec-operations-guide)<br>
+- **Operational Controls**: The available settings and their defaults are listed in the [FEC Operations Guide](./docs/DOCUMENTATION.md#fec-operations-guide)<br>
 - **Outcome**: High stability on lossy/high-jitter paths with minimal overhead under clean network conditions
 
 ### Adaptive Runtime Intelligence (StealthBrain)
@@ -199,7 +198,7 @@ For a full technical deep dive (architecture, cryptography internals, FEC operat
 flowchart LR
   apps["Applications\nDesktop | Web Admin | CLI | Embedded Engine API"]
   core["core.rs\nSession orchestration"]
-  transport["transport/\nconnection, packet, recovery, cc/, udpfast, batch, xdp, h3, anti_replay"]
+  transport["transport/\nconnection, packet, recovery, cc/, h3, anti_replay"]
   stealth["stealth/ + qftls.rs\nStealth, Native TLS profile injection, TLS Cover"]
   data["crypto/ + fec/\nAEAD, key exchange, adaptive RLNC + streaming"]
   control["brain.rs + reality.rs + engine/\nPolicy loop, probe fallback, control-plane API"]
@@ -279,7 +278,7 @@ Development focuses on hardening and operational validation across all runtime s
 - Audited:
   - `bun scripts/qf.js check source`, `check deps` and `check docs`
 - Native end-to-end proven:
-  - `scripts/tests/tun-multihop-e2e-netns.sh` (privileged Linux namespaces, one/two/three hops)
+  - `bun scripts/qf.js test tunnel` (Linux network namespaces: dual stack, multihop, FEC, kill switch, DNS, several clients)
   - `scripts/tests/macos-utun-e2e.sh` (macOS utun client -> Linux exit, authenticated CONNECT-IP)
   - `scripts/tests/wintun-tunnel-e2e.ps1` (Windows Wintun client -> Linux exit via GitHub runner)
 - Bench-evidenced:
@@ -299,7 +298,7 @@ QuicFuscate uses a modular, consolidated layout:
 - `src/implementations/` (client/server runtime wiring, admin HTTP, QKey registry, platform integration).
 - `src/optimize/` (CPU/SIMD dispatch, memory/telemetry/perf-focused acceleration modules).
 The product binary is the root `quicfuscate` package in a Cargo workspace. Leaf crates live under `crates/`. The CLI has `client` and `server` subcommands.
-The transport subsystem uses `src/transport.rs` as the module root and focused submodules under `src/transport/` (`connection/`, `packet.rs`, `frames.rs`, `recovery.rs`, `udpfast.rs`, `batch.rs`, `config.rs`, `pn.rs`, `h3.rs`, `anti_replay.rs`, `cc/`). The `cc/` directory contains the pluggable congestion control trait and implementations (`reno.rs`, `bbr2.rs`, `bbr3.rs`, `stealth_shaper.rs`). The io_uring batch sender lives in `src/optimize/uring_batch.rs` (feature-gated, Linux-only); UDP/GSO compatibility helpers are test-only.
+The transport subsystem uses `src/transport.rs` as the module root and focused submodules under `src/transport/` (`connection/`, `packet.rs`, `frames.rs`, `recovery.rs`, `config.rs`, `pn.rs`, `h3.rs`, `anti_replay.rs`, `cc/`). The `cc/` directory contains the pluggable congestion control trait and implementations (`reno.rs`, `bbr2.rs`, `bbr3.rs`, `stealth_shaper.rs`). The io_uring batch sender lives in `src/optimize/uring_batch.rs` (feature-gated, Linux-only); UDP/GSO compatibility helpers are test-only.
 
 ## Technical Specifications
 
@@ -357,7 +356,7 @@ cd ../tauri
 bun run tauri build
 ```
 
-QuicFuscate works out of the box with curated browser/OS TLS profiles. The active wire ClientHello is constructed by rustls; deterministic in-memory templates are retained for compatibility and audit/regression workflows. External `.chlo`/`.chlo.b64` dumps under `browser_profiles/` are optional.
+QuicFuscate works out of the box with curated browser/OS TLS profiles. rustls builds the real ClientHello.
 
 ### Running the tests
 
@@ -394,13 +393,11 @@ Top runtime environment variables (quick reference):
 
 ```
   QUICFUSCATE_METRICS_ADDR         Telemetry bind address (default 127.0.0.1:9898)
-  QUICFUSCATE_STEALTH_MODE         off | performance | stealth | Stealth MAX | dynamic | manual
   QUICFUSCATE_TLS_COVER            TLS Cover provider gate (0|1)
   QUICFUSCATE_USE_TLS_COVER_EXTRAS TLS Cover extras gate in StealthManager (0|1)
   QUICFUSCATE_NETWORK_FINGERPRINT_NORMALIZATION Decoded server-uplink IP/TCP normalization (0|1)
   QUICFUSCATE_SUPPRESS_ICMP_UNREACHABLE Drop non-PMTUD destination-unreachable traffic (0|1)
   QUICFUSCATE_FEC_STREAM_EVERY     Streaming FEC cadence override
-  QUICFUSCATE_FASTPATH             Transport fast path policy (auto|off)
   QUICFUSCATE_RAYON_THREADS        Parallel worker cap for FEC paths
   QUICFUSCATE_DESKTOP_UPDATER_ACTIVE Desktop updater runtime activation gate
 ```
@@ -470,7 +467,7 @@ GitHub Actions run on every push and pull request to `main`, on macOS and Linux 
 - Full tests (Linux): every workspace test once, plus Clippy and library tests with all features
 - Rust core (macOS): `cargo clippy --workspace --all-targets --locked --features rust-tests -- -D warnings`, `cargo test --workspace --lib --features rust-tests --locked`, plus the privilege, memory-lock, and TLS negative-proof suite
 - Linux transport: `io_uring` transport suites with `--features "rust-tests io_uring"`
-- Linux end-to-end: release binaries exercised through a privileged network-namespace TUN tunnel (`scripts/tests/tun-e2e-netns.sh`), including a fail-closed proof against a standard peer, plus an install, start, restart and stop of the packaged systemd service
+- Linux end-to-end: the tunnel suite with real server and client processes in network namespaces, plus an install, start, restart and stop of the packaged systemd service
 - Frontend dependency security: `bun audit`
 - Svelte apps: `bun run check` and `bun run test:unit` for `apps/svelte-admin` and `apps/svelte-desktop`, shared UI unit tests, production bundles with a size budget
 - Browser end-to-end: Playwright `bun run test:e2e` for both apps

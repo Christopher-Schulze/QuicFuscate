@@ -30,8 +30,6 @@ pub mod loss;
 #[doc(hidden)]
 pub mod manager;
 #[doc(hidden)]
-pub mod matrix;
-#[doc(hidden)]
 pub mod observer;
 #[doc(hidden)]
 pub mod policy;
@@ -98,7 +96,6 @@ pub use loss::LossEstimator;
 #[doc(hidden)]
 pub use manager::ModeManager;
 #[doc(hidden)]
-pub use matrix::{matrix_multiply_scalar, MatrixError};
 #[doc(hidden)]
 pub use observer::{
     FecObserver, FecObserverAmbientInputs, FecObserverPlatformHints, FecObserverProfilePolicy,

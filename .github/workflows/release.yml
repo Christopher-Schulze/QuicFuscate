@@ -6,7 +6,11 @@ on:
   workflow_dispatch:
 
 jobs:
+  full:
+    uses: ./.github/workflows/full.yml
+
   release-version-contract:
+    needs: full
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: "2"
@@ -16,7 +20,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -38,12 +42,6 @@ jobs:
       - name: Check product source rules
         run: bun scripts/qf.js check source
 
-      - name: Verify locked frontend dependency security
-        run: bun audit
-
-      - name: Check dependency advisories, licenses and sources
-        run: bun scripts/qf.js check deps
-
   linux-server-bundle:
     needs: release-version-contract
     runs-on: ubuntu-latest
@@ -55,7 +53,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -139,7 +137,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -211,7 +209,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
           components: clippy
       - uses: oven-sh/setup-bun@v2
         with:
@@ -264,7 +262,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
           components: clippy
       - uses: oven-sh/setup-bun@v2
         with:
@@ -328,7 +326,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "stable"
+          toolchain: "1.99.1"
           components: clippy
       - uses: oven-sh/setup-bun@v2
         with:

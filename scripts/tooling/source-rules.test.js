@@ -17,7 +17,6 @@ rust-tests = []
 wire-proof = []
 specta = []
 tun-windows = []
-tun-ios = []
 `;
 const MATRIX_YAML = 'jobs:\n  clippy-matrix:\n    strategy:\n      matrix:\n        features: ["", "rust-tests,wire-proof", "specta"]\n';
 const CATALOG = `pub const PROFILE_CATALOG_SNAPSHOT: &str = "2026-09";
@@ -84,7 +83,7 @@ test.each([
   ["unlinted feature", "Cargo.toml", `${CARGO}turbo = []\n`, "feature turbo is neither linted"],
   ["CPU capability feature", "Cargo.toml", `${CARGO}avx2 = []\n`, "feature avx2 looks like a CPU capability"],
   ["removed feature in the matrix", "Cargo.toml", CARGO.replace("specta = []\n", ""), "feature specta does not exist"],
-  ["stale exclusion", MATRIX, MATRIX_YAML.replace('"specta"', '"specta", "tun-ios"'), "feature tun-ios is linted but still listed as excluded"],
+  ["stale exclusion", MATRIX, MATRIX_YAML.replace('"specta"', '"specta", "tun-windows"'), "feature tun-windows is linted but still listed as excluded"],
   ["missing matrix", MATRIX, "jobs: {}\n", "no matrix.features list"],
   ["key export in default", "Cargo.toml", CARGO.replace("client = []", 'client = ["wire-proof"]'), "Cargo.toml: developer feature wire-proof would reach"],
   ["test access in the desktop app", DESKTOP, "[target.'cfg(windows)'.dependencies]\nquicfuscate = { path = \"x\", features = [\"rust-tests\"] }\n", `${DESKTOP}: developer feature rust-tests would reach`],

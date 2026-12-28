@@ -1,7 +1,7 @@
 use super::CpuFeature;
 use super::{
-    bitslice_policy_tag, dispatch_bitslice, with_override, AmxCapability, AmxSignals, CpuFeatures,
-    CpuProfile, FeatureDetector, PROFILE_OVERRIDE, TEST_FEC_KERNEL_OVERRIDE,
+    bitslice_policy_tag, dispatch_bitslice, with_override, CpuFeatures, CpuProfile,
+    FeatureDetector, PROFILE_OVERRIDE, TEST_FEC_KERNEL_OVERRIDE,
 };
 use std::sync::{Arc, Barrier};
 
@@ -45,36 +45,6 @@ fn test_profile_override_is_thread_local() {
 }
 
 #[test]
-fn amx_detection_is_process_free_and_product_fail_closed() {
-    let detector = FeatureDetector::instance();
-    let capability = detector.amx_capability();
-
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    if capability.cpu_tile && capability.cpu_int8 {
-        assert!(capability.os_tile_state_permitted.is_some());
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-    assert_eq!(capability.os_tile_state_permitted, None);
-    assert!(!capability.verified_backend);
-    assert!(!capability.product_dispatch_eligible);
-    assert_eq!(detector.features_full().amx_tile, capability.cpu_tile);
-    assert_eq!(detector.features_full().amx_int8, capability.cpu_int8);
-    assert_eq!(detector.features_full().amx_bf16, capability.cpu_bf16);
-}
-
-#[test]
-fn amx_cpuid_leaf7_decodes_each_feature_bit_independently() {
-    assert_eq!(super::decode_amx_cpuid_leaf7(0), (false, false, false));
-    assert_eq!(super::decode_amx_cpuid_leaf7(1 << 24), (true, false, false));
-    assert_eq!(super::decode_amx_cpuid_leaf7(1 << 25), (false, true, false));
-    assert_eq!(super::decode_amx_cpuid_leaf7(1 << 22), (false, false, true));
-    assert_eq!(
-        super::decode_amx_cpuid_leaf7((1 << 22) | (1 << 24) | (1 << 25)),
-        (true, true, true)
-    );
-}
-
-#[test]
 fn avx10_1_cpuid_requires_feature_version_subleaf_and_complete_xcr0_state() {
     const REQUIRED_XCR0_STATE: u64 = 0xe6;
 
@@ -92,82 +62,6 @@ fn avx10_1_cpuid_requires_feature_version_subleaf_and_complete_xcr0_state() {
             REQUIRED_XCR0_STATE & !(1 << state_bit)
         ));
     }
-}
-
-#[test]
-fn amx_product_eligibility_requires_cpu_os_compiler_and_backend_proof() {
-    let all_proven = AmxCapability::from_signals(AmxSignals {
-        cpu_tile: true,
-        cpu_int8: true,
-        cpu_bf16: true,
-        os_tile_state_permitted: Some(true),
-        compiler_target_tile: true,
-        compiler_target_int8: true,
-        compiler_target_bf16: true,
-        verified_backend: true,
-    });
-    assert!(all_proven.product_dispatch_eligible);
-
-    let without_bf16 = AmxCapability::from_signals(AmxSignals {
-        cpu_bf16: false,
-        compiler_target_bf16: false,
-        ..AmxSignals {
-            cpu_tile: true,
-            cpu_int8: true,
-            cpu_bf16: true,
-            os_tile_state_permitted: Some(true),
-            compiler_target_tile: true,
-            compiler_target_int8: true,
-            compiler_target_bf16: true,
-            verified_backend: true,
-        }
-    });
-    assert!(without_bf16.product_dispatch_eligible);
-
-    let missing_os = AmxCapability::from_signals(AmxSignals {
-        os_tile_state_permitted: None,
-        ..AmxSignals {
-            cpu_tile: true,
-            cpu_int8: true,
-            cpu_bf16: true,
-            os_tile_state_permitted: Some(true),
-            compiler_target_tile: true,
-            compiler_target_int8: true,
-            compiler_target_bf16: true,
-            verified_backend: true,
-        }
-    });
-    assert!(!missing_os.product_dispatch_eligible);
-
-    let missing_compiler = AmxCapability::from_signals(AmxSignals {
-        compiler_target_tile: false,
-        ..AmxSignals {
-            cpu_tile: true,
-            cpu_int8: true,
-            cpu_bf16: true,
-            os_tile_state_permitted: Some(true),
-            compiler_target_tile: true,
-            compiler_target_int8: true,
-            compiler_target_bf16: true,
-            verified_backend: true,
-        }
-    });
-    assert!(!missing_compiler.product_dispatch_eligible);
-
-    let missing_backend = AmxCapability::from_signals(AmxSignals {
-        verified_backend: false,
-        ..AmxSignals {
-            cpu_tile: true,
-            cpu_int8: true,
-            cpu_bf16: true,
-            os_tile_state_permitted: Some(true),
-            compiler_target_tile: true,
-            compiler_target_int8: true,
-            compiler_target_bf16: true,
-            verified_backend: true,
-        }
-    });
-    assert!(!missing_backend.product_dispatch_eligible);
 }
 
 #[test]
@@ -190,32 +84,10 @@ fn simd_dispatch_matrix_requires_every_target_feature() {
     features.avx512vpopcntdq = true;
     assert!(features.simd_dispatch_matrix().avx512_vpopcnt);
 
-    features.avx512vnni = true;
-    assert!(features.simd_dispatch_matrix().sha256_vnni);
-    features.avx512vl = false;
-    assert!(!features.simd_dispatch_matrix().sha256_vnni);
-    features.avx512vl = true;
-
-    features.vaes = true;
-    features.aesni = true;
-    assert!(!features.simd_dispatch_matrix().vaes_aes);
-    features.sse2 = true;
-    assert!(features.simd_dispatch_matrix().vaes_aes);
-
-    features.vpclmulqdq = true;
-    features.sse41 = true;
-    assert!(features.simd_dispatch_matrix().gf16_vpclmul);
     features.pclmulqdq = true;
+    assert!(!features.simd_dispatch_matrix().gf16_pclmul);
+    features.sse41 = true;
     assert!(features.simd_dispatch_matrix().gf16_pclmul);
-
-    features.fma3 = true;
-    assert!(features.simd_dispatch_matrix().neural_avx512);
-    features.avx2 = true;
-    assert!(features.simd_dispatch_matrix().neural_avx2);
-
-    features.avx = true;
-    features.ssse3 = true;
-    assert!(features.simd_dispatch_matrix().chacha_avx);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -355,16 +227,4 @@ fn override_sve2_best_effort() {
         let allowed = ["avx512vbmi2", "avx512", "avx2", "sse2", "sve2", "neon", "scalar"];
         assert!(allowed.contains(&tag.as_str()));
     }
-}
-
-#[test]
-fn ascii_printable_count_matches_scalar_reference() {
-    let data: Vec<u8> = (0..=u8::MAX).collect();
-    let expected = data.iter().filter(|byte| matches!(byte, 0x20..=0x7E)).count();
-    assert_eq!(super::count_ascii_printable(&data), expected);
-}
-
-#[test]
-fn ascii_printable_count_handles_empty_input() {
-    assert_eq!(super::count_ascii_printable(&[]), 0);
 }

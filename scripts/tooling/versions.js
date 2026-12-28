@@ -27,11 +27,13 @@ export function checkVersions(root) {
       if (/\bcargo (?:build|check|clippy|test|run|tauri build)\b/.test(line) && !line.includes("--locked") && !line.trimEnd().endsWith("\\")) {
         problems.push(`${at}: Cargo runs without --locked`);
       }
-      if (/dtolnay\/rust-toolchain@(?!stable)/.test(line) || /toolchain:\s*"?nightly/.test(line)) problems.push(`${at}: only stable Rust is allowed`);
+      if (/dtolnay\/rust-toolchain@(?!stable)/.test(line)) problems.push(`${at}: use dtolnay/rust-toolchain@stable with a toolchain input`);
+      const rust = /^\s*toolchain:\s*"?([^"\s]+)/.exec(line)?.[1];
+      if (rust && rust !== versions.RUST_TOOLCHAIN) problems.push(`${at}: Rust ${rust}, expected ${versions.RUST_TOOLCHAIN}`);
     });
   }
-  if (!/^channel = "stable"$/m.test(readFileSync(join(root, "rust-toolchain.toml"), "utf8"))) {
-    problems.push("rust-toolchain.toml: channel is not stable");
+  if (!readFileSync(join(root, "rust-toolchain.toml"), "utf8").includes(`channel = "${versions.RUST_TOOLCHAIN}"`)) {
+    problems.push(`rust-toolchain.toml: channel is not ${versions.RUST_TOOLCHAIN}`);
   }
   for (const app of ["svelte-admin", "svelte-desktop"]) {
     const manifest = JSON.parse(readFileSync(join(root, "apps", app, "package.json"), "utf8"));

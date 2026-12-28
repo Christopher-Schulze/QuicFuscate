@@ -1,34 +1,14 @@
 //! Extracted SIMD `transport` submodule (TODO-563).
 
-use super::*;
+use super::quic_varint_len_prefix;
+#[cfg(target_arch = "aarch64")]
+use super::FeatureDetector;
 
 /// Encode QUIC variable-length integer into buf; returns bytes used.
 /// Encoding per RFC 9000: 00=1 byte (6 bits), 01=2 bytes (14 bits),
 /// 10=4 bytes (30 bits), 11=8 bytes (62 bits). Big-endian.
 #[inline(always)]
 pub fn encode_varint(val: u64, buf: &mut [u8]) -> usize {
-    #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: Runtime feature detection matches each callee's `#[target_feature]`.
-        // Callees validate `buf.len()` and return `None` if too short.
-        let full = FeatureDetector::instance().features_full();
-        if full.avx512f {
-            if let Some(len) = unsafe { super::x86::encode_varint_avx512(val, buf) } {
-                return len;
-            }
-        }
-        if full.simd_dispatch_matrix().avx2 {
-            if let Some(len) = unsafe { super::x86::encode_varint_avx2(val, buf) } {
-                return len;
-            }
-        }
-        if full.sse2 {
-            if let Some(len) = unsafe { super::x86::encode_varint_sse2(val, buf) } {
-                return len;
-            }
-        }
-    }
-
     #[cfg(target_arch = "aarch64")]
     {
         let full = FeatureDetector::instance().features_full();

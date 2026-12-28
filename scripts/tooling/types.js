@@ -67,7 +67,7 @@ export async function runTypeCheck(args) {
       typeRoots: [cacheRoot], types: ["bun-types", "node"],
       paths: { "undici-types": [join(cacheRoot, "undici-types/index.d.ts")] },
     },
-    include: [join(REPO_ROOT, "scripts/qf.js"), join(REPO_ROOT, "scripts/tooling/**/*.js"), join(REPO_ROOT, "scripts/tests/product/**/*.js")],
+    include: [join(REPO_ROOT, "scripts/qf.js"), join(REPO_ROOT, "scripts/tooling/**/*.js"), join(REPO_ROOT, "scripts/tests/product/**/*.js"), join(REPO_ROOT, "scripts/tests/tunnel/**/*.js")],
   }));
   const result = Bun.spawnSync([process.execPath, "check", "--no-script", "--threads=1", "--no-pretty", "-p", config], {
     cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe",

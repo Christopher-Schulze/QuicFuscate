@@ -1,0 +1,304 @@
+name: Full verification
+
+# Slow and platform-specific lanes. Runs on request and before every release.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  outside-state:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Check advisories and the age of recorded browser captures
+        run: |
+          bun scripts/qf.js check deps
+          bun audit
+          bun scripts/qf.js check source --ages
+
+  full-tests:
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+          components: clippy, rustfmt
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run every workspace test once
+        run: bun scripts/qf.js test workspace
+
+      - name: Lint and test with all features
+        run: |
+          bun scripts/qf.js lint all-features
+          bun scripts/qf.js test all-features
+
+
+  macos:
+    timeout-minutes: 30
+    runs-on: macos-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run library tests
+        shell: bash
+        run: |
+          cargo test --workspace --lib --features rust-tests --locked
+
+      - name: Run the ignored native preload test
+        shell: bash
+        run: |
+          cargo test --locked --lib --features rust-tests \
+            qftls::tests::native_rejected_preload_values_release_only_their_own_key_mapping \
+            -- --ignored --exact --nocapture --test-threads=1
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Test the real product process
+        run: bun scripts/qf.js test product
+
+  linux-tunnel:
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install netns test dependencies
+        run: sudo apt-get update && sudo apt-get install -y tcpdump
+
+      - name: Build diagnostic binaries for the packet proof
+        run: cargo build --locked --release --features wire-proof --bin quicfuscate --bin qf-aead-wire-proof
+
+      - name: Installed server provides the tunnel
+        shell: bash
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout qf.key -out qf.crt
+          # The service has a private /tmp, so its files must live elsewhere.
+          sudo install -D -m 0600 qf.key /etc/qf-test/qf.key
+          sudo install -m 0644 qf.crt /etc/qf-test/qf.crt
+          mkdir -p /tmp/qf-web && echo '<!doctype html><title>test</title>' >/tmp/qf-web/index.html
+          sudo bash scripts/install/install-server-linux.sh --binary target/release/quicfuscate \
+            --cert /etc/qf-test/qf.crt --key /etc/qf-test/qf.key --assets /tmp/qf-web
+          for attempt in 1 2 3 4 5; do
+            [ -n "$(ip -o link show type tun)" ] && break
+            sleep 1
+          done
+          ip -br addr show type tun | tee /dev/stderr | grep -q UP
+          ip -br addr show type tun | grep -Eq '([0-9]+\.){3}[0-9]+'
+          test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1
+          sudo systemctl restart quicfuscate.service
+          sleep 2
+          systemctl is-active quicfuscate.service
+          sudo systemctl disable --now quicfuscate.service
+          test -z "$(ip -o link show type tun)"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Test the tunnel
+        run: sudo env "PATH=$PATH" CI=true QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel
+
+  linux-transport-uring:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run io_uring transport suites
+        shell: bash
+        run: |
+          # The only platform-gated suites the macOS gate can never cover.
+          # They accept both kernel contracts: the issue-time error CQE and
+          # the kernel >= 6.17 prep-time short-submit quarantine (TODO-1004).
+          cargo test --locked --features "rust-tests io_uring" \
+            --test rt-transport-uring --test rt-io-hotpath-kernel-integration
+
+      - name: Native x86_64 provider/persona baseline
+        shell: bash
+        run: |
+          # TODO-883 native matrix: the same rust-tests filters that prove the
+          # rustls provider order, per-persona live standard-suite handshakes,
+          # packet-protection ownership, 0-RTT default-off, and key update on
+          # ARM64 must also pass on hosted x86_64 at the same revision.
+          cargo test --locked --features "rust-tests io_uring" --lib -- \
+            qftls:: early_data key_update packet_protection
+
+  desktop-host:
+    timeout-minutes: 25
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-tauri-host-${{ hashFiles('apps/tauri/src-tauri/Cargo.lock') }}
+
+      - name: Materialize Tauri frontendDist for compile
+        shell: bash
+        run: mkdir -p apps/svelte-desktop/build
+
+      - name: Tauri host Clippy
+        shell: bash
+        working-directory: apps/tauri/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tauri host tests
+        shell: bash
+        working-directory: apps/tauri/src-tauri
+        run: cargo test --locked
+
+  frontend-e2e:
+    timeout-minutes: 40
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Install frontend workspaces
+        shell: bash
+        run: bun install --frozen-lockfile --no-progress
+
+      - name: Install Playwright Chromium
+        shell: bash
+        working-directory: apps/svelte-admin
+        run: bun run test:e2e:install
+
+      - name: Admin Playwright E2E
+        shell: bash
+        working-directory: apps/svelte-admin
+        run: bun run test:e2e
+
+      - name: Desktop Playwright E2E
+        shell: bash
+        working-directory: apps/svelte-desktop
+        run: bun run test:e2e
+
+      - name: Upload desktop e2e failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-e2e-test-results
+          path: apps/svelte-desktop/test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  frontend-bundles:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Build both frontends and check their size
+        run: |
+          bun install --frozen-lockfile --no-progress
+          (cd apps/svelte-admin && bun run build)
+          (cd apps/svelte-desktop && bun run build)
+          bun scripts/qf.js check bundles

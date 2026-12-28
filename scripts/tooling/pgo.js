@@ -7,8 +7,8 @@ import { runHeavy } from "./heavy.js";
 import { REPO_ROOT } from "./repo.js";
 
 /** Real traffic through both ends of the tunnel. */
-const TRAINING = join(REPO_ROOT, "scripts", "tests", "tun-e2e-netns.sh");
-const DEVELOPER_FEATURES = ["benches", "rust-tests", "process-probes", "wire-proof", "aead-bakeoff", "test-suite"];
+const TRAINING = ["base", "clients"].map((name) => join(REPO_ROOT, "scripts", "tests", "tunnel", `${name}.test.js`));
+const DEVELOPER_FEATURES = ["benches", "rust-tests", "process-probes", "wire-proof", "test-suite"];
 /** @type {import("./bench.js").Target} */
 const PRODUCT = { kind: "bin", name: "quicfuscate" };
 
@@ -41,7 +41,7 @@ export async function runPgoBuild(args) {
   if (args.length > 1 || (args[0] && args[0] !== "--plan")) throw new UsageError("Usage: bun scripts/qf.js release pgo [--plan]");
   if (args[0] === "--plan") {
     const build = buildCommand(PRODUCT, ["--target", "<host>"]).join(" ");
-    console.log(`build    ${build}  (-Cprofile-generate)\ntrain    bash ${TRAINING}\nmerge    llvm-profdata\nbuild    ${build}  (-Cprofile-use)`);
+    console.log(`build    ${build}  (-Cprofile-generate)\ntrain    bun test ${TRAINING.join(" ")}\nmerge    llvm-profdata\nbuild    ${build}  (-Cprofile-use)`);
     return;
   }
   if (process.platform !== "linux" || process.getuid?.() !== 0) throw new CheckFailure(["UNAVAILABLE: training needs Linux and root for network namespaces"]);
@@ -61,14 +61,8 @@ export async function runPgoBuild(args) {
 
   // Both builds use the exact product features. Cargo mixes features into symbol names, and profiles are matched by symbol name.
   const instrumented = await buildExecutable(PRODUCT, { extra, env: environment("-Cprofile-generate") });
-  await runHeavy(["bash", TRAINING], {
-    env: {
-      LLVM_PROFILE_FILE: join(run, "%p-%m.profraw"),
-      QF_E2E_BINARY: instrumented.executable,
-      QF_E2E_READY_HOOK: join(REPO_ROOT, "scripts", "tests", "tun-e2e-hooks", "udp-ready.sh"),
-      QF_E2E_HOOK_OUTPUT_DIR: run,
-      QF_E2E_LOG_DIR: run,
-    },
+  await runHeavy([process.execPath, "test", "--timeout", "150000", ...TRAINING], {
+    env: { LLVM_PROFILE_FILE: join(run, "%p-%m.profraw"), QF_BINARY: instrumented.executable },
   });
   // Client and server must both have written one.
   const profiles = collectProfiles(run, 2);

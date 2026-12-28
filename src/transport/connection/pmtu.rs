@@ -25,24 +25,6 @@ pub(super) fn prefetch_frame_parse_window(buf: &[u8], off: usize) {
     qf_fec::prefetch_decode_window(buf.as_ptr().wrapping_add(ahead));
 }
 
-#[cfg(test)]
-mod pmtu_tests {
-    use super::*;
-
-    #[test]
-    fn prefetch_helpers_accept_empty_exact_and_over_bound_windows() {
-        let empty = [];
-        let bytes = [0u8; 128];
-
-        prefetch_recv_packet_buffer(&empty);
-        prefetch_recv_packet_buffer(&bytes[..64]);
-        prefetch_recv_packet_buffer(&bytes[..65]);
-        prefetch_frame_parse_window(&empty, 0);
-        prefetch_frame_parse_window(&bytes[..64], 64);
-        prefetch_frame_parse_window(&bytes[..64], usize::MAX);
-    }
-}
-
 pub(super) fn trace_send_packet(
     is_server: bool,
     pkt_ty: PacketType,
@@ -113,5 +95,23 @@ pub(super) struct StreamTransmission {
 impl PendingPathValidation {
     pub(super) fn matches_path(&self, local_addr: SocketAddr, peer_addr: SocketAddr) -> bool {
         self.local_addr == local_addr && self.peer_addr == peer_addr
+    }
+}
+
+#[cfg(test)]
+mod pmtu_tests {
+    use super::*;
+
+    #[test]
+    fn prefetch_helpers_accept_empty_exact_and_over_bound_windows() {
+        let empty = [];
+        let bytes = [0u8; 128];
+
+        prefetch_recv_packet_buffer(&empty);
+        prefetch_recv_packet_buffer(&bytes[..64]);
+        prefetch_recv_packet_buffer(&bytes[..65]);
+        prefetch_frame_parse_window(&empty, 0);
+        prefetch_frame_parse_window(&bytes[..64], 64);
+        prefetch_frame_parse_window(&bytes[..64], usize::MAX);
     }
 }

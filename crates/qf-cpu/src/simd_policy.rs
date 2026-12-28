@@ -4,7 +4,7 @@ use std::any::Any;
 #[cfg(any(test, feature = "rust-tests"))]
 use std::cell::RefCell;
 
-use super::{telemetry, CpuFeature, FeatureDetector};
+use super::FeatureDetector;
 
 /// Represents the execution policy for SIMD operations.
 pub trait SimdPolicy: Any {
@@ -35,27 +35,9 @@ impl SimdPolicy for Sse2 {
     }
 }
 
-// SSE2 marker removed - baseline is SSE4.2
-
-/// Marker struct for PCLMULQDQ execution.
-pub struct Pclmulqdq;
-impl SimdPolicy for Pclmulqdq {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 /// Marker struct for ARM NEON execution.
 pub struct Neon;
 impl SimdPolicy for Neon {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// Marker struct for AVX512GFNI execution (Galois Field New Instructions).
-pub struct Avx512Gfni;
-impl SimdPolicy for Avx512Gfni {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -77,90 +59,11 @@ impl SimdPolicy for Sve2 {
     }
 }
 
-/// Marker struct for ARM SVE execution.
-pub struct Sve;
-impl SimdPolicy for Sve {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// Marker struct for ARM NEON Crypto execution.
-pub struct NeonCrypto;
-impl SimdPolicy for NeonCrypto {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 /// Marker struct for scalar (non-SIMD) execution.
 pub struct Scalar;
 impl SimdPolicy for Scalar {
     fn as_any(&self) -> &dyn Any {
         self
-    }
-}
-
-/// Dispatches to the best available SIMD implementation at runtime.
-/// The policies are ordered from most to least performant.
-pub fn dispatch<F, R>(f: F) -> R
-where
-    F: Fn(&dyn SimdPolicy) -> R,
-{
-    let detector = FeatureDetector::instance();
-    let features = detector.features_full();
-    let matrix = features.simd_dispatch_matrix();
-    let has_avx10_512 = detector.features.contains(&CpuFeature::AVX10_1_512);
-    let has_avx10_256 = detector.features.contains(&CpuFeature::AVX10_1_256);
-
-    // Priority order: GFNI > VBMI2 > VBMI > AVX2 > PCLMULQDQ > SVE2 > SVE >
-    // NeonCrypto > NEON > Scalar. SSE2 is not dispatched here; it only exists
-    // as a bitslice policy in dispatch_bitslice below.
-    if features.avx512f && features.gfni {
-        telemetry::SIMD_USAGE_AVX512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if has_avx10_512 {
-            telemetry::SIMD_USAGE_AVX10_512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        f(&Avx512Gfni)
-    } else if matrix.avx512_vbmi2 {
-        telemetry::SIMD_USAGE_AVX512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if has_avx10_512 {
-            telemetry::SIMD_USAGE_AVX10_512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        f(&Avx512Vbmi2)
-    } else if matrix.avx512_vbmi {
-        telemetry::SIMD_USAGE_AVX512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if has_avx10_512 {
-            telemetry::SIMD_USAGE_AVX10_512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        f(&Avx512)
-    } else if matrix.avx2 {
-        telemetry::SIMD_USAGE_AVX2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if has_avx10_512 {
-            telemetry::SIMD_USAGE_AVX10_512.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        } else if has_avx10_256 {
-            telemetry::SIMD_USAGE_AVX10_256.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        f(&Avx2)
-    // No SSE2 tier in generic dispatch: SSE2-only machines continue on the
-    // PCLMULQDQ policy, which falls back to scalar work in each callee.
-    } else if features.pclmulqdq {
-        f(&Pclmulqdq)
-    } else if matrix.sve2 {
-        telemetry::SIMD_USAGE_NEON.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        f(&Sve2)
-    } else if features.sve {
-        telemetry::SIMD_USAGE_NEON.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        f(&Sve)
-    } else if features.neon && features.aes && features.pmull {
-        telemetry::SIMD_USAGE_NEON.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        f(&NeonCrypto)
-    } else if matrix.neon {
-        telemetry::SIMD_USAGE_NEON.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        f(&Neon)
-    } else {
-        telemetry::SIMD_USAGE_SCALAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        f(&Scalar)
     }
 }
 

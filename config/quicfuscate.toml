@@ -57,7 +57,7 @@ alpn = ["h3", "quicfuscate"]
 # Server Name Indication (client mode, empty = use remote hostname)
 sni = ""
 
-# Connection idle timeout (milliseconds, 0 = no timeout)
+# Connection idle timeout (milliseconds, must be above 0)
 idle_timeout_ms = 30000
 
 # Opt in to Rustls-standard 0-RTT early data (server + client), default off.
@@ -116,13 +116,15 @@ outer_hop = "none"
 # qkey_token_ref = "env:QF_RELAY_QKEY"
 # role = "relay"
 #
-# ECH (Encrypted Client Hello): before the engine dials, the client resolves
-# the relay's DNS HTTPS record over DoH (stealth.doh_provider) and enables ECH
-# on this hop only when the record advertises an "ech" parameter. Nothing is
-# invented or greased when the record lacks ECH - the hop then sends a normal
-# ClientHello. ECH applies exclusively to this shared outer hop: the direct
-# UDP dial and the dedicated inner listener never carry ECH state, because a
-# dedicated IP cannot be concealed by an encrypted SNI anyway. ECH HPKE
+# ECH (Encrypted Client Hello): the quicfuscate CLI client resolves the relay's
+# DNS HTTPS record over DoH (stealth.doh_provider) before it dials and enables
+# ECH on this hop only when the record advertises an "ech" parameter and the
+# selected browser persona uses ECH. Embedded engine and desktop connections do
+# not do this lookup. Nothing is invented or greased when the record lacks ECH -
+# the hop then sends a normal ClientHello. ECH applies exclusively to this
+# shared outer hop: the direct UDP dial and the dedicated inner listener never
+# carry ECH state, because a dedicated IP cannot be concealed by an encrypted
+# SNI anyway. ECH HPKE
 # suites come from qf-hpke, a pure-Rust provider over hpke-rs (rustcrypto
 # backend) - always compiled in, no C toolchain. An ECHConfigList offering
 # only P-521 suites is rejected (the backend has no P-521); every other
@@ -133,8 +135,9 @@ outer_hop = "none"
 # ==============================================================================
 
 [nat_traversal]
-# Optional STUN/TURN/ICE path discovery. This is a connectivity feature, not a
-# default stealth layer. Keep it disabled unless direct UDP connectivity fails,
+# Optional STUN/TURN/ICE path discovery. The values are validated and stored,
+# but no runtime code starts discovery yet, so enabling it has no effect today.
+# This is a connectivity feature, not a default stealth layer. Keep it disabled unless direct UDP connectivity fails,
 # roaming path discovery is required, or mesh mode is explicitly used.
 enabled = false
 
@@ -232,18 +235,27 @@ mode = "dynamic"
 # owns the whole wire shape. They still apply to the explicit modes.
 # dynamic_wire_image = "stealth"
 
-# Manual mode settings (only used when mode = "manual")
+# Reality cover targets - hosts or host:port entries that receive probe traffic
+# without a valid tunnel secret. Not limited to manual mode: a non-empty list
+# enables the fallback, and "dynamic" enables it even with an empty list
+# (built-in targets). The quicfuscate CLI client and server do not use this file
+# value today: pass --cover-target instead. The engine and desktop use it.
+# List only hosts whose certificate this hop legitimately presents or relays.
+# This is not checked, so a wrong entry gives an SNI/certificate mismatch.
+# The old enable_domain_fronting flag was removed in TODO-1048: setting it to
+# true is a configuration error because it produced such mismatches.
+reality_cover_targets = []
+
+# Per-feature settings. "dynamic" ignores the shape keys listed above. All other
+# modes use these values instead of their preset, also when a key is missing here:
+# - "stealth" and "Stealth MAX" need enable_traffic_padding = true and
+#   enable_timing_obfuscation = true for padding and timing.
+# - "off" is rejected unless enable_http3_masquerading, use_qpack_headers and
+#   enable_protocol_mimicry are false.
 # ------------------------------------------------------------------------------
 
 # uTLS persona spoofing - match ClientHello and QUIC transport parameters to the configured browser persona.
 use_utls = true
-
-# Reality cover targets - hosts or host:port entries whose certificate this hop
-# legitimately presents or relays. Probe traffic without a valid tunnel secret
-# is forwarded to these endpoints, so the SNI always matches a real certificate.
-# The old enable_domain_fronting flag was removed in TODO-1048: setting it is a
-# configuration error because it produced SNI/certificate mismatches.
-reality_cover_targets = []
 
 # HTTP/3 masquerading - Make QUIC traffic look like HTTP/3
 # Honored as written on non-dynamic modes; --disable-http3 force-disables it.
@@ -252,8 +264,8 @@ reality_cover_targets = []
 # use_qpack_headers/use_tls_cover as one bundle.
 enable_http3_masquerading = true
 
-# TLS Cover - Use synthetic cover handshakes for DPI evasion
-# When false, uses real TLS only
+# TLS Cover - synthetic records before the handshake. No effect today: the records
+# do not reach the wire. The real handshake always comes from rustls.
 use_tls_cover = true
 
 # QPACK headers - Use QPACK compression for HTTP/3 headers
@@ -267,13 +279,12 @@ enable_traffic_padding = false
 # WARNING: Will impact latency
 enable_timing_obfuscation = false
 
-# Protocol mimicry - Make QUIC look like other protocols
-# Wired: contributes to StealthConfig::is_active() composite check and flows through
-# client connection + subsystems initialization. QUIC traffic mimicry is achieved via
-# TLS Cover and HTTP/3 masquerading (above); this flag enables/disables that as a group.
+# Protocol mimicry - bundle switch: true turns on HTTP/3 masquerading, QPACK
+# headers and TLS Cover together.
 enable_protocol_mimicry = true
 
-# DNS-over-HTTPS - Use encrypted DNS resolution
+# DNS-over-HTTPS - Use encrypted DNS resolution. The quicfuscate CLI uses
+# --disable-doh and --doh-provider instead of these two values.
 enable_doh = true
 
 # DoH provider URL
@@ -294,7 +305,7 @@ padding_strategy = "persona-trace"
 # 0 means "not configured" and inherits the stealth default (65536/16384).
 # wire_cap_bytes_per_sec = 65536
 # wire_cap_bytes_per_burst = 16384
-max_padding_size = 256  # bytes (256 for auto, 2048 for max)
+max_padding_size = 256  # must be above 0 with padding on; the wire budget sets the real limit
 
 # Maybenot wire defense (TODO-1061): an operator-pinned serialized
 # `maybenot` machine (base64 zlib string, e.g. produced by maybenot-gen).
@@ -310,7 +321,8 @@ max_padding_size = 256  # bytes (256 for auto, 2048 for max)
 # Custom cover targets are configured via reality_cover_targets above.
 # (The deprecated fronting_domains alias is still accepted and maps onto it.)
 
-# Browser and OS profiles for fingerprinting
+# Browser and OS profiles for fingerprinting. The quicfuscate CLI uses --profile
+# and --os instead of these two values.
 initial_browser = "chrome"  # chrome, firefox, safari, edge
 initial_os = "windows"      # windows, macos, linux, android, ios
 
@@ -364,20 +376,22 @@ profile_slots = [
 # - off: Disable FEC entirely
 mode = "auto"
 
-# Initial bootstrap mode for the adaptive controller
+# Initial bootstrap mode for the adaptive controller. It does not turn FEC off,
+# only mode = "off" does.
 # Options: "auto", "off"
 initial_mode = "auto"
 
-# FEC window sizes for different quality levels
+# FEC window sizes for different quality levels. They are validated but have no
+# effect today: the controller uses its own sizes per loss tier.
 window_excellent = 0    # No FEC when network is excellent
 window_good = 10       # Light FEC
 window_fair = 30       # Medium FEC
 window_poor = 50       # Heavy FEC
 
-# Enable partial recovery for streaming
+# Partial recovery is always on, false is rejected
 enable_partial = true
 
-# PID controller for adaptive mode
+# Accepted for compatibility, false is rejected
 enable_pid = true
 
 # Hysteresis for mode switching (prevents oscillation)
@@ -386,7 +400,7 @@ enable_hysteresis = true
 # Kalman filter for better predictions
 enable_kalman = true
 
-# Streaming emission period (packets)
+# Streaming emission period (packets). Start value only, the controller adjusts it
 stream_every = 5
 
 # ==============================================================================
@@ -490,13 +504,15 @@ ramp_down_ms = 5000
 
 [optimization]
 # Memory pool size in bytes. Pool is used for packet buffers and frame allocation.
-# 0 = auto-detect based on available RAM (recommended).
+# Every connection allocates this pool in full, so use a small value on a server
+# with many clients. 0 = auto-detect based on available RAM (recommended).
 memory_pool_size = 67108864  # 64MB
 
-# Memory pool alignment in bytes. Should match CPU cache line size (64 bytes).
+# Despite its name this value only influences the block size, which is at least
+# 64 KiB. Blocks are always aligned to 64 bytes.
 memory_pool_alignment = 64
 
-# Number of Tokio worker threads. 0 = use default (8 threads).
+# Number of Tokio worker threads. 0 = number of available CPUs.
 num_worker_threads = 0
 
 # ==============================================================================
@@ -520,9 +536,8 @@ tun_mtu = 1500
 # tun_prefix6 = 64
 
 # Enable packet coalescing
-# Wired: UdpFastPath::new_with_flags() accepts GSO/GRO toggles. The main server runtime
-# uses tokio UdpSocket (not UdpFastPath) so these flags affect compatibility/harness
-# paths only. Values flow through interface config for future server path integration.
+# Accepted, but nothing in the runtime reads these two values today. GSO and GRO
+# are used automatically on Linux when the kernel supports them.
 enable_gso = true
 enable_gro = true
 
@@ -620,31 +635,26 @@ cleanup_firewall_on_start = false
 # ==============================================================================
 # PRESETS (Quick configurations)
 # ==============================================================================
-# Uncomment one of these to override all settings above
+# There is no preset table in the schema, an unknown [preset] section is
+# rejected. Set these values in the sections above instead.
 
-# Maximum privacy and stealth (performance impact)
-# [preset.max_stealth]
-# stealth.mode = "Stealth MAX"
-# fec.mode = "auto"
-# fingerprint_rotation.enabled = true
-# fingerprint_rotation.mode = "all"
-# fingerprint_rotation.interval_secs = 120
+# Maximum privacy and stealth (performance impact). Padding and timing keep their
+# file values in this mode, so switch them on explicitly.
+# [stealth]              mode = "Stealth MAX"
+#                        enable_traffic_padding = true
+#                        enable_timing_obfuscation = true
+# [fec]                  mode = "auto"
+# [fingerprint_rotation] enabled = true, mode = "all", interval_secs = 120
 
 # Balanced performance and stealth (recommended)
-# [preset.balanced]
-# stealth.mode = "dynamic"
-# fec.mode = "auto"
-# fingerprint_rotation.enabled = false
+# [stealth]              mode = "dynamic"
+# [fec]                  mode = "auto"
 
-# Maximum performance (no stealth)
-# [preset.performance]
-# stealth.mode = "off"
-# fec.mode = "off"
-# interface.enable_gso = true
-# interface.enable_gro = true
+# Maximum throughput with a plain browser baseline
+# [stealth]              mode = "performance"
+# [fec]                  mode = "off"
 
-# Development/testing mode
-# [preset.development]
-# stealth.mode = "manual"
-# logging.level = "debug"
-# telemetry.enabled = true
+# Development and testing
+# [stealth]              mode = "manual"
+# [logging]              level = "debug"
+# [telemetry]            enabled = true

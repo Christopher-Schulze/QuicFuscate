@@ -136,18 +136,6 @@ impl OsFingerprintProfile {
         }
     }
 
-    /// Returns the TCP window-scale value paired with the selected p0f request
-    /// signature.
-    fn window_scale(&self) -> u8 {
-        match self {
-            Self::Disabled => 0,
-            Self::Linux => 10,
-            Self::Windows => 2,
-            Self::MacOS => 4,
-            Self::Android => 1,
-        }
-    }
-
     /// Returns the default TCP Maximum Segment Size (MSS).
     ///
     /// All profiles use 1460 (standard Ethernet MTU 1500 minus 40 bytes
@@ -443,9 +431,7 @@ impl PacketNormalizer {
         Self::parse_ipv4_header(pkt).is_some_and(|_| pkt[8] <= 1)
     }
 
-    /// Inner VPN assignments stay on RFC1918. Rewriting those SYNs to a
-    /// persona window-scale (Windows=2 vs Linux=10) desynchronizes the two
-    /// kernel stacks as soon as the server sends on a client-initiated flow.
+    /// Traffic between VPN addresses never leaves the operator's network, so it needs no disguise.
     fn ipv4_destination_is_private(pkt: &[u8]) -> bool {
         if pkt.len() < 20 {
             return false;
@@ -530,14 +516,16 @@ impl PacketNormalizer {
     ///
     /// On **pure SYN segments** (where OS fingerprinting is most effective):
     /// - **Window size** - set to the profile's default window.
-    /// - **MSS option** - set to the profile's MSS value.
+    /// - **MSS option** - lowered to the profile's MSS value, never raised: the
+    ///   tunnel needs the smaller segments the client asked for.
     /// - **TCP option ordering** - options are reordered to match the profile's
     ///   characteristic sequence (e.g. macOS places Window Scale before SACK
     ///   Permitted, unlike Linux/Windows/Android).
     ///
-    /// SYN-ACK is left untouched. Rewriting the responder's window scale
-    /// desynchronizes the initiator (Windows scale 2 vs Linux scale 10
-    /// collapses the send window and blackholes TUN downlink).
+    /// The window scale value always stays the client's own. Its kernel keeps
+    /// scaling every later window with it, so a peer that was told another
+    /// factor would compute a wrong send window and stall downloads.
+    /// SYN-ACK is left untouched.
     /// On other non-SYN segments the window is left untouched (it reflects
     /// dynamic flow-control state and must not be clobbered).
     ///
@@ -865,13 +853,18 @@ fn rewrite_tcp_options_canonical(
     let parsed_len = parse_tcp_options(&source[..source_len], &mut parsed);
 
     let mut timestamp = None;
-    let mut has_mss = false;
+    let mut client_mss = None;
     let mut has_sack_permitted = false;
-    let mut has_window_scale = false;
+    let mut client_window_scale = None;
     for option in &parsed[..parsed_len] {
         match option.kind {
-            TCP_OPT_MSS if option.len == 4 => has_mss = true,
-            TCP_OPT_WINDOW_SCALE if option.len == 3 => has_window_scale = true,
+            TCP_OPT_MSS if option.len == 4 => {
+                let start = usize::from(option.start) + 2;
+                client_mss = Some(u16::from_be_bytes([source[start], source[start + 1]]));
+            }
+            TCP_OPT_WINDOW_SCALE if option.len == 3 => {
+                client_window_scale = Some(source[usize::from(option.start) + 2]);
+            }
             TCP_OPT_SACK_PERMITTED if option.len == 2 => has_sack_permitted = true,
             TCP_OPT_TIMESTAMP if option.len == 10 => {
                 let start = usize::from(option.start) + 2;
@@ -882,8 +875,8 @@ fn rewrite_tcp_options_canonical(
             _ => return None,
         }
     }
-    let timestamp = timestamp?;
-    if !has_mss || !has_sack_permitted || !has_window_scale {
+    let (timestamp, client_mss, ws) = (timestamp?, client_mss?, client_window_scale?);
+    if !has_sack_permitted {
         return None;
     }
 
@@ -898,8 +891,7 @@ fn rewrite_tcp_options_canonical(
     pkt.copy_within(payload_start..packet_len, target_payload_start);
 
     let mut output = [0u8; MAX_TCP_OPTIONS_LEN];
-    let [mss_hi, mss_lo] = profile.mss().to_be_bytes();
-    let ws = profile.window_scale();
+    let [mss_hi, mss_lo] = profile.mss().min(client_mss).to_be_bytes();
     match profile {
         OsFingerprintProfile::Disabled => return None,
         OsFingerprintProfile::Linux | OsFingerprintProfile::Android => {
@@ -991,12 +983,12 @@ fn rewrite_tcp_options_canonical(
     Some((changed, normalized_len))
 }
 
-/// Normalizes the MSS value in TCP options to the given target MSS.
+/// Lowers the MSS value in TCP options to the given maximum. A smaller value stays.
 ///
 /// Finds the MSS option (kind 0x02) in the TCP options and updates its 2-byte
 /// value, adjusting the TCP checksum incrementally. If no MSS option is found,
 /// this is a no-op.
-fn normalize_tcp_mss(pkt: &mut [u8], ip_hdr_len: usize, target_mss: u16) -> bool {
+fn normalize_tcp_mss(pkt: &mut [u8], ip_hdr_len: usize, max_mss: u16) -> bool {
     let tcp = ip_hdr_len;
     if pkt.len() < tcp + 24 {
         return false; // Need at least 4 bytes of options for MSS.
@@ -1028,7 +1020,7 @@ fn normalize_tcp_mss(pkt: &mut [u8], ip_hdr_len: usize, target_mss: u16) -> bool
         if kind == TCP_OPT_MSS && len == 4 {
             let old_hi = pkt[i + 2];
             let old_lo = pkt[i + 3];
-            let [new_hi, new_lo] = target_mss.to_be_bytes();
+            let [new_hi, new_lo] = max_mss.min(u16::from_be_bytes([old_hi, old_lo])).to_be_bytes();
             if old_hi != new_hi {
                 update_tcp_checksum_incremental(pkt, ip_hdr_len, old_hi, new_hi, i + 2);
                 pkt[i + 2] = new_hi;

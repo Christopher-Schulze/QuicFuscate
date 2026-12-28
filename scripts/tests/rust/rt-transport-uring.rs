@@ -17,11 +17,56 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use quicfuscate::optimize::uring_batch::{
-    BatchSendDisposition, BatchSendResult, UringBatchSender, UringBatchWorker, MAX_BATCH_PACKETS,
-    MAX_BATCH_PAYLOAD_BYTES,
+    BatchSendDisposition, BatchSendError, BatchSendResult, UringBatchSender, UringBatchWorker,
+    MAX_BATCH_PACKETS, MAX_BATCH_PAYLOAD_BYTES,
 };
 #[cfg(target_os = "linux")]
 use quicfuscate::telemetry::{IO_URING_ZC_NOTIFS, IO_URING_ZC_SENDS};
+
+/// Stage payloads into one owned flat buffer with `(start, len)` spans, as the client does.
+#[cfg(target_os = "linux")]
+fn stage(payloads: &[&[u8]]) -> (Vec<u8>, Vec<(usize, usize)>) {
+    let mut flat = Vec::new();
+    let mut spans = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        spans.push((flat.len(), payload.len()));
+        flat.extend_from_slice(payload);
+    }
+    (flat, spans)
+}
+
+/// Stage payloads for one destination with `(addr, start, len)` spans, as the server does.
+#[cfg(target_os = "linux")]
+fn stage_to(
+    destination: std::net::SocketAddr,
+    payloads: &[&[u8]],
+) -> (Vec<u8>, Vec<(std::net::SocketAddr, usize, usize)>) {
+    let (flat, spans) = stage(payloads);
+    (flat, spans.into_iter().map(|(start, len)| (destination, start, len)).collect())
+}
+
+#[cfg(target_os = "linux")]
+fn send_connected(
+    sender: &mut UringBatchSender,
+    fd: std::os::fd::RawFd,
+    payloads: &[&[u8]],
+    failed_slots: &[usize],
+) -> Result<BatchSendResult, BatchSendError> {
+    let (flat, spans) = stage(payloads);
+    sender.send_batch_flat_for_rust_tests(fd, flat, spans, failed_slots)
+}
+
+#[cfg(target_os = "linux")]
+fn send_unconnected(
+    sender: &mut UringBatchSender,
+    fd: std::os::fd::RawFd,
+    destination: std::net::SocketAddr,
+    payloads: &[&[u8]],
+    failed_slots: &[usize],
+) -> Result<BatchSendResult, BatchSendError> {
+    let (flat, spans) = stage_to(destination, payloads);
+    sender.send_batch_to_flat_for_rust_tests(fd, flat, spans, failed_slots)
+}
 
 #[cfg(target_os = "linux")]
 fn assert_partial_disposition(result: &BatchSendResult) {
@@ -170,7 +215,8 @@ fn uring_batch_sends_all_datagrams_on_loopback() {
     let fd = sender_socket.as_raw_fd();
 
     let payloads: Vec<&[u8]> = vec![b"uring-alpha", b"uring-beta", b"uring-gamma"];
-    let sent = sender.send_batch(fd, &payloads).expect("send_batch");
+    let sent =
+        send_connected(&mut sender, fd, &payloads, &[]).expect("connected send").sent_count();
     assert_eq!(sent, payloads.len(), "all datagrams should be sent");
 
     let mut received = Vec::with_capacity(sent);
@@ -203,11 +249,8 @@ fn uring_sendmsg_partial_send_retry_subsets_deliver_exactly_once() {
     connected_sender.connect(connected_destination).expect("connect proof sender");
     let connected_payloads: [&[u8]; 3] =
         [b"sendmsg-connected-0", b"sendmsg-connected-1", b"sendmsg-connected-2"];
-    let connected_outcome = sender.send_batch_with_injected_iovec_failures(
-        connected_sender.as_raw_fd(),
-        &connected_payloads,
-        &[1],
-    );
+    let connected_outcome =
+        send_connected(&mut sender, connected_sender.as_raw_fd(), &connected_payloads, &[1]);
     match connected_outcome {
         Ok(connected_result) => {
             // Issue-time msghdr import (older kernels): the invalid slot
@@ -228,7 +271,8 @@ fn uring_sendmsg_partial_send_retry_subsets_deliver_exactly_once() {
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert_short_submit_delivery(&connected_receiver, &connected_payloads);
             assert!(
-                sender.send_batch(connected_sender.as_raw_fd(), &connected_payloads).is_err(),
+                send_connected(&mut sender, connected_sender.as_raw_fd(), &connected_payloads, &[])
+                    .is_err(),
                 "quarantined sender must reject further batches"
             );
         }
@@ -246,11 +290,11 @@ fn uring_sendmsg_partial_send_retry_subsets_deliver_exactly_once() {
     let unconnected_sender = UdpSocket::bind("127.0.0.1:0").expect("bind unconnected sender");
     let unconnected_payloads: [&[u8]; 3] =
         [b"sendmsg-unconnected-0", b"sendmsg-unconnected-1", b"sendmsg-unconnected-2"];
-    let packets: Vec<(std::net::SocketAddr, &[u8])> =
-        unconnected_payloads.iter().map(|payload| (unconnected_destination, *payload)).collect();
-    let unconnected_outcome = unconnected_sender_ring.send_batch_to_with_injected_iovec_failures(
+    let unconnected_outcome = send_unconnected(
+        &mut unconnected_sender_ring,
         unconnected_sender.as_raw_fd(),
-        &packets,
+        unconnected_destination,
+        &unconnected_payloads,
         &[1],
     );
     match unconnected_outcome {
@@ -269,9 +313,14 @@ fn uring_sendmsg_partial_send_retry_subsets_deliver_exactly_once() {
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert_short_submit_delivery(&unconnected_receiver, &unconnected_payloads);
             assert!(
-                unconnected_sender_ring
-                    .send_batch_to(unconnected_sender.as_raw_fd(), &packets)
-                    .is_err(),
+                send_unconnected(
+                    &mut unconnected_sender_ring,
+                    unconnected_sender.as_raw_fd(),
+                    unconnected_destination,
+                    &unconnected_payloads,
+                    &[],
+                )
+                .is_err(),
                 "quarantined sender must reject further batches"
             );
         }
@@ -292,8 +341,8 @@ fn uring_batch_empty_returns_zero() {
             return;
         }
     };
-    let sent = sender.send_batch(0, &[]).expect("empty batch");
-    assert_eq!(sent, 0);
+    let result = send_connected(&mut sender, 0, &[], &[]).expect("empty batch");
+    assert!(result.is_empty());
 }
 
 #[test]
@@ -308,10 +357,10 @@ fn uring_batch_invalid_fd_returns_error() {
     };
     let payloads: Vec<&[u8]> = vec![b"bad-fd-test"];
     // fd -1 is invalid - should return error or zero sent (not panic).
-    let result = sender.send_batch(-1, &payloads);
-    // Either an Err or Ok(0) is acceptable - the key is no panic.
-    if let Ok(n) = result {
-        assert_eq!(n, 0, "invalid fd should send nothing");
+    let result = send_connected(&mut sender, -1, &payloads, &[]);
+    // Either an Err or zero sent is acceptable - the key is no panic.
+    if let Ok(result) = result {
+        assert_eq!(result.sent_count(), 0, "invalid fd should send nothing");
     }
 }
 
@@ -326,8 +375,7 @@ fn uring_batch_admission_rejects_packet_count_before_copying() {
         }
     };
     let payloads = vec![b"admission".as_slice(); MAX_BATCH_PACKETS + 1];
-    let error = sender
-        .send_batch(-1, &payloads)
+    let error = send_connected(&mut sender, -1, &payloads, &[])
         .expect_err("packet count above the admission bound must fail");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("packets"));
@@ -344,8 +392,7 @@ fn uring_batch_admission_rejects_aggregate_bytes_before_copying() {
         }
     };
     let payload = vec![0xA5; MAX_BATCH_PAYLOAD_BYTES + 1];
-    let error = sender
-        .send_batch(-1, &[payload.as_slice()])
+    let error = send_connected(&mut sender, -1, &[payload.as_slice()], &[])
         .expect_err("aggregate payload bytes above the admission bound must fail");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("payload bytes"));
@@ -362,10 +409,9 @@ fn uring_batch_to_admission_rejects_packet_count_before_copying() {
         }
     };
     let destination: std::net::SocketAddr = "127.0.0.1:9".parse().expect("destination");
-    let packets = vec![(destination, b"admission".as_slice()); MAX_BATCH_PACKETS + 1];
-    let error = sender
-        .send_batch_to(-1, &packets)
-        .expect_err("packet count above the send_batch_to bound must fail");
+    let payloads = vec![b"admission".as_slice(); MAX_BATCH_PACKETS + 1];
+    let error = send_unconnected(&mut sender, -1, destination, &payloads, &[])
+        .expect_err("packet count above the unconnected bound must fail");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("packets"));
 }
@@ -391,10 +437,13 @@ fn uring_batch_worker_sends_and_joins_without_executor_blocking() {
         .enable_all()
         .build()
         .expect("build test runtime");
-    let sent = runtime
-        .block_on(worker.send_batch(sender_socket.as_raw_fd(), payloads))
-        .expect("worker send");
-    assert_eq!(sent, payloads.len());
+    let (flat, spans) = stage(payloads);
+    let reply = runtime.block_on(worker.send_batch_flat_with_disposition(
+        sender_socket.as_raw_fd(),
+        flat,
+        spans,
+    ));
+    assert_eq!(reply.result.expect("worker send").sent_count(), payloads.len());
 
     for expected in payloads {
         let mut buffer = [0u8; 256];
@@ -403,12 +452,13 @@ fn uring_batch_worker_sends_and_joins_without_executor_blocking() {
     }
 
     let server_socket = UdpSocket::bind("127.0.0.1:0").expect("bind unconnected sender");
-    let destinations: Vec<(std::net::SocketAddr, &[u8])> =
-        payloads.iter().map(|payload| (recv_addr, *payload)).collect();
-    let sent_to = runtime
-        .block_on(worker.send_batch_to(server_socket.as_raw_fd(), &destinations))
-        .expect("worker send_batch_to");
-    assert_eq!(sent_to, destinations.len());
+    let (flat, spans) = stage_to(recv_addr, payloads);
+    let reply = runtime.block_on(worker.send_batch_to_flat_with_disposition(
+        server_socket.as_raw_fd(),
+        flat,
+        spans,
+    ));
+    assert_eq!(reply.result.expect("worker unconnected send").sent_count(), payloads.len());
     for expected in payloads {
         let mut buffer = [0u8; 256];
         let (length, _) = receiver.recv_from(&mut buffer).expect("receive worker target datagram");
@@ -417,9 +467,13 @@ fn uring_batch_worker_sends_and_joins_without_executor_blocking() {
 
     worker.request_shutdown();
     worker.join().expect("join worker");
-    let error = runtime
-        .block_on(worker.send_batch(sender_socket.as_raw_fd(), payloads))
-        .expect_err("shutdown must close worker admission");
+    let (flat, spans) = stage(payloads);
+    let reply = runtime.block_on(worker.send_batch_flat_with_disposition(
+        sender_socket.as_raw_fd(),
+        flat,
+        spans,
+    ));
+    let error = reply.result.expect_err("shutdown must close worker admission");
     assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
 }
 
@@ -446,7 +500,7 @@ fn uring_batch_handles_large_batch_beyond_queue_depth() {
     let data: Vec<Vec<u8>> = (0..8u8).map(|i| vec![i; 16]).collect();
     let payloads: Vec<&[u8]> = data.iter().map(|d| d.as_slice()).collect();
 
-    let sent = sender.send_batch(fd, &payloads).expect("large batch");
+    let sent = send_connected(&mut sender, fd, &payloads, &[]).expect("large batch").sent_count();
     assert_eq!(sent, 8, "all 8 datagrams should be sent across chunks");
 
     for _ in 0..8 {
@@ -507,8 +561,8 @@ fn uring_zc_opt_in_loopback_and_error_contract() {
     let send_counter_before = IO_URING_ZC_SENDS.get();
     let notification_counter_before = IO_URING_ZC_NOTIFS.get();
 
-    let sent = match sender.send_batch(sender_socket.as_raw_fd(), &payload_refs) {
-        Ok(sent) => sent,
+    let sent = match send_connected(&mut sender, sender_socket.as_raw_fd(), &payload_refs, &[]) {
+        Ok(result) => result.sent_count(),
         Err(error) => {
             println!("QF_IO_URING_ZC_STATUS=FAIL reason=valid_send_error error={error}");
             panic!("supported SendMsgZc loopback send failed: {error}");
@@ -533,7 +587,9 @@ fn uring_zc_opt_in_loopback_and_error_contract() {
         panic!("SendMsgZc loopback payloads did not match");
     }
 
-    let error_outcome = match sender.send_batch(-1, &[b"zc-invalid-fd"]) {
+    let error_outcome = match send_connected(&mut sender, -1, &[b"zc-invalid-fd"], &[])
+        .map(|result| result.sent_count())
+    {
         Ok(0) => "cqe_error",
         Ok(sent) => {
             println!("QF_IO_URING_ZC_STATUS=FAIL reason=invalid_fd_reported_success sent={sent}");
@@ -583,8 +639,7 @@ fn uring_sendmsg_zc_partial_send_retry_subset_delivers_exactly_once() {
     let send_counter_before = IO_URING_ZC_SENDS.get();
     let notification_counter_before = IO_URING_ZC_NOTIFS.get();
 
-    let result = sender
-        .send_batch_with_injected_iovec_failures(sender_socket.as_raw_fd(), &payload_refs, &[1])
+    let result = send_connected(&mut sender, sender_socket.as_raw_fd(), &payload_refs, &[1])
         .expect("SendMsgZc injected partial send");
     assert_partial_disposition(&result);
     let fallback_sends = retry_connected_slots(&sender_socket, &payload_refs, &result);
@@ -601,7 +656,7 @@ fn uring_sendmsg_zc_partial_send_retry_subset_delivers_exactly_once() {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn uring_send_batch_to_delivers_to_unconnected_socket() {
+fn uring_unconnected_batch_delivers_to_unconnected_socket() {
     use std::net::SocketAddr;
 
     let mut sender = match UringBatchSender::new(8) {
@@ -621,10 +676,10 @@ fn uring_send_batch_to_delivers_to_unconnected_socket() {
     let fd = sender_socket.as_raw_fd();
 
     let payloads: &[&[u8]] = &[b"to-alpha", b"to-beta", b"to-gamma"];
-    let packets: Vec<(SocketAddr, &[u8])> = payloads.iter().map(|p| (recv_addr, *p)).collect();
-
-    let sent = sender.send_batch_to(fd, &packets).expect("send_batch_to");
-    assert_eq!(sent, packets.len(), "all datagrams should be sent");
+    let sent = send_unconnected(&mut sender, fd, recv_addr, payloads, &[])
+        .expect("unconnected send")
+        .sent_count();
+    assert_eq!(sent, payloads.len(), "all datagrams should be sent");
 
     let expected: HashSet<Vec<u8>> = payloads.iter().map(|p| p.to_vec()).collect();
     let mut actual = HashSet::new();
@@ -782,36 +837,6 @@ fn uring_recv_batch_repost_cycle() {
         }
     }
     assert_eq!(batch2_count, 4, "second batch should have 4 packets (re-posted SQEs)");
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn server_send_batch_to_helper_works_on_loopback() {
-    use quicfuscate::optimize::uring_batch::server_send_batch_to;
-    use std::net::SocketAddr;
-
-    let receiver = UdpSocket::bind("127.0.0.1:0").expect("bind receiver");
-    receiver.set_read_timeout(Some(Duration::from_secs(2))).expect("timeout");
-    let recv_addr: SocketAddr = receiver.local_addr().expect("addr");
-
-    let sender_socket = UdpSocket::bind("127.0.0.1:0").expect("bind sender");
-    let fd = sender_socket.as_raw_fd();
-
-    let payloads: &[&[u8]] = &[b"srv-1", b"srv-2"];
-    let packets: Vec<(SocketAddr, &[u8])> = payloads.iter().map(|p| (recv_addr, *p)).collect();
-
-    // Returns None when io_uring unavailable (acceptable in constrained CI).
-    if let Some(sent) = server_send_batch_to(fd, &packets) {
-        assert!((1..=packets.len()).contains(&sent), "sent={sent} out of range");
-        let expected: HashSet<Vec<u8>> = payloads.iter().map(|p| p.to_vec()).collect();
-        let mut actual = HashSet::new();
-        for _ in 0..sent {
-            let mut buf = [0u8; 256];
-            let (len, _) = receiver.recv_from(&mut buf).expect("recv");
-            actual.insert(buf[..len].to_vec());
-        }
-        assert!(actual.iter().all(|payload| expected.contains(payload)));
-    }
 }
 
 #[test]

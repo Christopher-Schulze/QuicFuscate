@@ -6,10 +6,6 @@ authors.workspace = true
 license.workspace = true
 publish = false
 
-[features]
-default = []
-rust-tests = []
-
 [dependencies]
 parking_lot = "0.12"
 qf-common = { path = "../qf-common" }

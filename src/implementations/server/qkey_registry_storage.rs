@@ -613,54 +613,6 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), QKeyRegistryError> {
     result
 }
 
-#[cfg(test)]
-pub(crate) mod test_failpoint {
-    use super::QKeyRegistryError;
-    use std::cell::Cell;
-    use std::io;
-    use std::path::Path;
-
-    thread_local! {
-        static CALL_INDEX: Cell<usize> = const { Cell::new(0) };
-        static FAIL_AT: Cell<Option<usize>> = const { Cell::new(None) };
-    }
-
-    pub(crate) struct Guard {
-        previous_call_index: usize,
-        previous_fail_at: Option<usize>,
-    }
-
-    pub(crate) fn install(fail_at: usize) -> Guard {
-        let previous_call_index = CALL_INDEX.with(|cell| cell.replace(0));
-        let previous_fail_at = FAIL_AT.with(|cell| cell.replace(Some(fail_at)));
-        Guard { previous_call_index, previous_fail_at }
-    }
-
-    pub(super) fn before_atomic_replace(path: &Path) -> Result<(), QKeyRegistryError> {
-        let call_index = CALL_INDEX.with(|cell| {
-            let next = cell.get().saturating_add(1);
-            cell.set(next);
-            next
-        });
-        let fail = FAIL_AT.with(|cell| cell.get() == Some(call_index));
-        if fail {
-            return Err(QKeyRegistryError::io(
-                "injected atomic replace",
-                path,
-                io::Error::other("injected registry write failure"),
-            ));
-        }
-        Ok(())
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            CALL_INDEX.with(|cell| cell.set(self.previous_call_index));
-            FAIL_AT.with(|cell| cell.set(self.previous_fail_at));
-        }
-    }
-}
-
 fn write_and_commit_temporary(
     temporary_path: &Path,
     destination: &Path,
@@ -1304,5 +1256,53 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).expect("clean test root");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_failpoint {
+    use super::QKeyRegistryError;
+    use std::cell::Cell;
+    use std::io;
+    use std::path::Path;
+
+    thread_local! {
+        static CALL_INDEX: Cell<usize> = const { Cell::new(0) };
+        static FAIL_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(crate) struct Guard {
+        previous_call_index: usize,
+        previous_fail_at: Option<usize>,
+    }
+
+    pub(crate) fn install(fail_at: usize) -> Guard {
+        let previous_call_index = CALL_INDEX.with(|cell| cell.replace(0));
+        let previous_fail_at = FAIL_AT.with(|cell| cell.replace(Some(fail_at)));
+        Guard { previous_call_index, previous_fail_at }
+    }
+
+    pub(super) fn before_atomic_replace(path: &Path) -> Result<(), QKeyRegistryError> {
+        let call_index = CALL_INDEX.with(|cell| {
+            let next = cell.get().saturating_add(1);
+            cell.set(next);
+            next
+        });
+        let fail = FAIL_AT.with(|cell| cell.get() == Some(call_index));
+        if fail {
+            return Err(QKeyRegistryError::io(
+                "injected atomic replace",
+                path,
+                io::Error::other("injected registry write failure"),
+            ));
+        }
+        Ok(())
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CALL_INDEX.with(|cell| cell.set(self.previous_call_index));
+            FAIL_AT.with(|cell| cell.set(self.previous_fail_at));
+        }
     }
 }

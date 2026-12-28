@@ -7,10 +7,6 @@
 
 use qf_telemetry as telemetry;
 
-/// The active AMX arithmetic implementation is intentionally fail-closed until TODO-818 lands
-/// with verified instruction, tile-state, and parity evidence.
-pub const VERIFIED_BACKEND: bool = false;
-
 /// Configuration for optimization parameters passed from the CLI.
 #[derive(Clone, Copy)]
 pub struct OptimizeConfig {
@@ -39,24 +35,12 @@ impl OptimizeConfig {
     }
 }
 
-/// Count ASCII printable bytes (`0x20..=0x7E`) with the scalar implementation.
-#[inline(always)]
-pub fn count_ascii_printable(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|byte| matches!(byte, 0x20..=0x7E)).count()
-}
-
 /// Runtime-dispatched ASCII append and integer formatting.
 pub mod ascii;
 /// SIMD byte classification for compression preprocessing.
 pub mod compression;
-/// SIMD-accelerated iterator reductions.
-pub mod iter;
-/// Hardware-aware acceleration planner.
-pub mod planner;
 /// SIMD histograms and pattern search for compression heuristics.
 pub mod simd_compress;
-/// SIMD-aware sorting and argsort helpers.
-pub mod sort;
 /// Runtime-accelerated substring search.
 pub mod string;
 /// SIMD-accelerated transport aggregation and packet-number helpers.
@@ -203,12 +187,6 @@ pub struct CpuFeatures {
     pub avx512fp16: bool,
     /// x86_64: AVX Vector Neural Network Instructions (non-512).
     pub avx_vnni: bool,
-    /// x86_64: Advanced Matrix Extensions tile control.
-    pub amx_tile: bool,
-    /// x86_64: AMX INT8 matrix multiply.
-    pub amx_int8: bool,
-    /// x86_64: AMX BFloat16 matrix multiply.
-    pub amx_bf16: bool,
 
     /// x86_64: AES-NI hardware encryption.
     pub aesni: bool,
@@ -314,20 +292,8 @@ pub struct SimdFeatureMatrix {
     pub avx512_vbmi2: bool,
     /// AVX-512 vector population count.
     pub avx512_vpopcnt: bool,
-    /// SHA-256 VNNI path.
-    pub sha256_vnni: bool,
-    /// Single-block VAES path delegated to AES-NI.
-    pub vaes_aes: bool,
-    /// GF(2^16) VPCLMUL path.
-    pub gf16_vpclmul: bool,
     /// GF(2^16) PCLMUL path.
     pub gf16_pclmul: bool,
-    /// AVX-512 FMA neural path.
-    pub neural_avx512: bool,
-    /// AVX2 FMA neural path.
-    pub neural_avx2: bool,
-    /// AVX ChaCha path.
-    pub chacha_avx: bool,
     /// Runtime SVE2 availability.
     pub sve2: bool,
     /// Runtime NEON availability.
@@ -344,121 +310,11 @@ impl CpuFeatures {
             avx512_vbmi: self.avx512f && self.avx512vbmi,
             avx512_vbmi2: self.avx512f && self.avx512bw && self.avx512vbmi2,
             avx512_vpopcnt: self.avx512f && self.avx512cd && self.avx512vpopcntdq,
-            sha256_vnni: self.avx512f && self.avx512vl && self.avx512vnni,
-            vaes_aes: self.avx512f && self.vaes && self.aesni && self.sse2,
-            gf16_vpclmul: self.avx512f && self.vpclmulqdq && self.sse41,
             gf16_pclmul: self.pclmulqdq && self.sse41,
-            neural_avx512: self.avx512f && self.fma3,
-            neural_avx2: self.avx2 && self.fma3,
-            chacha_avx: self.avx && self.sse41 && self.ssse3,
             sve2: self.sve2,
             neon: self.neon,
         }
     }
-}
-
-/// Evidence collected for Intel AMX without enabling a product dispatch path.
-///
-/// CPU instruction support, OS tile-state permission, compiler target features,
-/// and product eligibility are intentionally separate. `None` for
-/// `os_tile_state_permitted` means that no platform-specific permission probe
-/// has established tile-state access. Product dispatch therefore remains
-/// fail-closed until a verified backend and permission proof exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AmxCapability {
-    /// CPU-reported AMX-TILE support from in-process feature detection.
-    pub cpu_tile: bool,
-    /// CPU-reported AMX-INT8 support from in-process feature detection.
-    pub cpu_int8: bool,
-    /// CPU-reported AMX-BF16 support from in-process feature detection.
-    pub cpu_bf16: bool,
-    /// OS tile-state permission: `Some(true)` proven, `Some(false)` denied,
-    /// or `None` not probed.
-    pub os_tile_state_permitted: Option<bool>,
-    /// Whether AMX-TILE was enabled in the compiler target features.
-    pub compiler_target_tile: bool,
-    /// Whether AMX-INT8 was enabled in the compiler target features.
-    pub compiler_target_int8: bool,
-    /// Whether AMX-BF16 was enabled in the compiler target features.
-    pub compiler_target_bf16: bool,
-    /// Whether the repository contains a verified AMX arithmetic backend.
-    pub verified_backend: bool,
-    /// Whether the product has a verified, eligible AMX dispatch path.
-    pub product_dispatch_eligible: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct AmxSignals {
-    cpu_tile: bool,
-    cpu_int8: bool,
-    cpu_bf16: bool,
-    os_tile_state_permitted: Option<bool>,
-    compiler_target_tile: bool,
-    compiler_target_int8: bool,
-    compiler_target_bf16: bool,
-    verified_backend: bool,
-}
-
-impl AmxCapability {
-    fn from_signals(signals: AmxSignals) -> Self {
-        let product_dispatch_eligible = signals.verified_backend
-            && signals.cpu_tile
-            && signals.cpu_int8
-            && signals.compiler_target_tile
-            && signals.compiler_target_int8
-            && signals.os_tile_state_permitted == Some(true);
-        Self {
-            cpu_tile: signals.cpu_tile,
-            cpu_int8: signals.cpu_int8,
-            cpu_bf16: signals.cpu_bf16,
-            os_tile_state_permitted: signals.os_tile_state_permitted,
-            compiler_target_tile: signals.compiler_target_tile,
-            compiler_target_int8: signals.compiler_target_int8,
-            compiler_target_bf16: signals.compiler_target_bf16,
-            verified_backend: signals.verified_backend,
-            product_dispatch_eligible,
-        }
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "amx-tile", target_feature = "amx-int8"))]
-fn amx_backend_verified() -> bool {
-    VERIFIED_BACKEND
-}
-
-#[cfg(not(all(target_arch = "x86_64", target_feature = "amx-tile", target_feature = "amx-int8")))]
-fn amx_backend_verified() -> bool {
-    false
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn probe_amx_os_tile_state(cpu_tile: bool, cpu_int8: bool) -> Option<bool> {
-    if !cpu_tile || !cpu_int8 {
-        return None;
-    }
-
-    // Linux grants AMX tile state to the current thread through arch_prctl.
-    // The request is idempotent and does not execute an AMX instruction.
-    const ARCH_REQ_XCOMP_PERM: libc::c_long = 0x1023;
-    const XFEATURE_XTILEDATA: libc::c_long = 18;
-    let result = unsafe {
-        libc::syscall(libc::SYS_arch_prctl as libc::c_long, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA)
-    };
-    Some(result == 0)
-}
-
-#[cfg(all(target_arch = "x86_64", not(target_os = "linux")))]
-fn probe_amx_os_tile_state(_cpu_tile: bool, _cpu_int8: bool) -> Option<bool> {
-    None
-}
-
-#[cfg(any(target_arch = "x86_64", test))]
-fn decode_amx_cpuid_leaf7(edx: u32) -> (bool, bool, bool) {
-    const AMX_BF16: u32 = 1 << 22;
-    const AMX_TILE: u32 = 1 << 24;
-    const AMX_INT8: u32 = 1 << 25;
-
-    (edx & AMX_TILE != 0, edx & AMX_INT8 != 0, edx & AMX_BF16 != 0)
 }
 
 #[cfg(any(test, all(target_arch = "x86_64", feature = "internal_avx10_preview")))]
@@ -513,51 +369,6 @@ fn detect_avx10_1_support() -> bool {
 #[cfg(all(target_arch = "x86_64", target_env = "sgx", feature = "internal_avx10_preview"))]
 fn detect_avx10_1_support() -> bool {
     false
-}
-
-#[cfg(all(target_arch = "x86_64", not(target_env = "sgx")))]
-fn detect_amx_cpu_support() -> (bool, bool, bool) {
-    use std::arch::x86_64::{__cpuid_count, __get_cpuid_max};
-
-    if __get_cpuid_max(0).0 < 7 {
-        return (false, false, false);
-    }
-
-    decode_amx_cpuid_leaf7(__cpuid_count(7, 0).edx)
-}
-
-#[cfg(all(target_arch = "x86_64", target_env = "sgx"))]
-fn detect_amx_cpu_support() -> (bool, bool, bool) {
-    (false, false, false)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detect_amx_capability() -> AmxCapability {
-    let (cpu_tile, cpu_int8, cpu_bf16) = detect_amx_cpu_support();
-    AmxCapability::from_signals(AmxSignals {
-        cpu_tile,
-        cpu_int8,
-        cpu_bf16,
-        os_tile_state_permitted: probe_amx_os_tile_state(cpu_tile, cpu_int8),
-        compiler_target_tile: cfg!(target_feature = "amx-tile"),
-        compiler_target_int8: cfg!(target_feature = "amx-int8"),
-        compiler_target_bf16: cfg!(target_feature = "amx-bf16"),
-        verified_backend: amx_backend_verified(),
-    })
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-fn detect_amx_capability() -> AmxCapability {
-    AmxCapability::from_signals(AmxSignals {
-        cpu_tile: false,
-        cpu_int8: false,
-        cpu_bf16: false,
-        os_tile_state_permitted: None,
-        compiler_target_tile: false,
-        compiler_target_int8: false,
-        compiler_target_bf16: false,
-        verified_backend: amx_backend_verified(),
-    })
 }
 
 /// CPU Performance Profile for optimized dispatch
@@ -685,12 +496,6 @@ pub enum CpuFeature {
     AVX10_1_512,
     /// AVX-VNNI (256-bit integer neural network).
     AVXVNNI,
-    /// AMX Tile (tile register infrastructure).
-    AMX_TILE,
-    /// AMX INT8 (8-bit integer tile multiply).
-    AMX_INT8,
-    /// AMX BF16 (bfloat16 tile multiply).
-    AMX_BF16,
 
     // -- ARM64 Basic Features --
     /// ARM NEON (128-bit SIMD, mandatory on AArch64).
@@ -774,7 +579,7 @@ pub(crate) use feature_detection::PROFILE_OVERRIDE;
 #[cfg(any(test, feature = "rust-tests"))]
 pub use feature_detection::{clear_profile_override_for_tests, set_profile_override_for_tests};
 mod simd_dispatch;
-pub use simd_dispatch::{CacheHierarchy, CacheLevel, SimdDispatch};
+pub use simd_dispatch::SimdDispatch;
 mod simd_policy;
 #[cfg(any(test, feature = "rust-tests"))]
 pub use simd_policy::__test_set_fec_kernel_override;
@@ -783,8 +588,7 @@ pub(crate) use simd_policy::TEST_FEC_KERNEL_OVERRIDE;
 #[cfg(test)]
 pub(crate) use simd_policy::{bitslice_policy_tag, with_override};
 pub use simd_policy::{
-    dispatch, dispatch_bitslice, Avx2, Avx512, Avx512Gfni, Avx512Vbmi2, Neon, NeonCrypto,
-    Pclmulqdq, Scalar, SimdPolicy, Sse2, Sve, Sve2,
+    dispatch_bitslice, Avx2, Avx512, Avx512Vbmi2, Neon, Scalar, SimdPolicy, Sse2, Sve2,
 };
 
 #[cfg(test)]

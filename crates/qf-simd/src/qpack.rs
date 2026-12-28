@@ -173,7 +173,7 @@ pub fn encode_huff_into(input: &[u8], output: &mut [u8]) -> usize {
         if full.simd_dispatch_matrix().avx2 {
             // SAFETY: AVX2 feature verified by runtime detection. Callee reads
             // `input` and writes up to `output.len()` bytes with bounds checks.
-            return unsafe { super::x86::qpack_encode_avx2(input, output) };
+            return unsafe { super::x86_extended::qpack_encode_avx2(input, output) };
         }
     }
     #[cfg(target_arch = "aarch64")]

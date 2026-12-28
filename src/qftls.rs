@@ -1433,5 +1433,3 @@ pub fn bench_standard_one_rtt_key_bundles(
     assert!(client.handshake_complete() && server.handshake_complete());
     (take_one_rtt_bundle(client_keys), take_one_rtt_bundle(server_keys))
 }
-
-// BoringSSL/RealTLS code was removed from src and centralized in archive/boringisland.rs.

@@ -117,6 +117,56 @@ impl AsRef<str> for SecretString {
     }
 }
 
+#[inline]
+pub fn observe_erasure(label: &'static str, bytes: &[u8]) {
+    #[cfg(any(test, feature = "rust-tests"))]
+    test_observation::notify(label, bytes);
+
+    #[cfg(not(any(test, feature = "rust-tests")))]
+    {
+        let _ = label;
+        let _ = bytes;
+    }
+}
+
+#[cfg(any(test, feature = "rust-tests"))]
+pub mod test_observation {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    type Observer = Arc<dyn Fn(&'static str, &[u8]) + Send + Sync>;
+
+    thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    pub struct ObserverGuard {
+        previous: Option<Observer>,
+    }
+
+    pub fn install(observer: Observer) -> ObserverGuard {
+        let previous = OBSERVER.with(|slot| slot.replace(Some(observer)));
+        ObserverGuard { previous }
+    }
+
+    pub(super) fn notify(label: &'static str, bytes: &[u8]) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow().as_ref() {
+                observer(label, bytes);
+            }
+        });
+    }
+
+    impl Drop for ObserverGuard {
+        fn drop(&mut self) {
+            let previous = self.previous.take();
+            OBSERVER.with(|slot| {
+                slot.replace(previous);
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SecretBytes, SecretString, SecretStringUtf8Error};
@@ -189,55 +239,5 @@ mod tests {
                 && bytes.len() == "päss".len()
                 && bytes.iter().all(|byte| *byte == 0)
         }));
-    }
-}
-
-#[inline]
-pub fn observe_erasure(label: &'static str, bytes: &[u8]) {
-    #[cfg(any(test, feature = "rust-tests"))]
-    test_observation::notify(label, bytes);
-
-    #[cfg(not(any(test, feature = "rust-tests")))]
-    {
-        let _ = label;
-        let _ = bytes;
-    }
-}
-
-#[cfg(any(test, feature = "rust-tests"))]
-pub mod test_observation {
-    use std::cell::RefCell;
-    use std::sync::Arc;
-
-    type Observer = Arc<dyn Fn(&'static str, &[u8]) + Send + Sync>;
-
-    thread_local! {
-        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
-    }
-
-    pub struct ObserverGuard {
-        previous: Option<Observer>,
-    }
-
-    pub fn install(observer: Observer) -> ObserverGuard {
-        let previous = OBSERVER.with(|slot| slot.replace(Some(observer)));
-        ObserverGuard { previous }
-    }
-
-    pub(super) fn notify(label: &'static str, bytes: &[u8]) {
-        OBSERVER.with(|slot| {
-            if let Some(observer) = slot.borrow().as_ref() {
-                observer(label, bytes);
-            }
-        });
-    }
-
-    impl Drop for ObserverGuard {
-        fn drop(&mut self) {
-            let previous = self.previous.take();
-            OBSERVER.with(|slot| {
-                slot.replace(previous);
-            });
-        }
     }
 }

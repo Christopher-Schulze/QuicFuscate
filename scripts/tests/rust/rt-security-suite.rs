@@ -12,7 +12,7 @@ use quicfuscate::crypto::select_data_aead;
 use quicfuscate::crypto::RingChaCha20Poly1305;
 use quicfuscate::error::ConnectionError;
 use quicfuscate::fec::{Encoder8, FecDecoder8, FecPacket};
-use quicfuscate::optimize::{ConstPacketPool, MemoryPool};
+use quicfuscate::optimize::MemoryPool;
 use quicfuscate::transport::frames::{from_bytes, to_bytes, wire_len};
 use quicfuscate::transport::varint::{
     read_varint, varint_len, write_varint, write_varint_with_len,
@@ -82,89 +82,6 @@ fn buffer_overflow_varint_encode_rejected() {
     let mut buf = vec![0u8; 2];
     let err = write_varint(0x4000, &mut buf).expect_err("buffer too short must fail");
     assert!(matches!(err, ConnectionError::BufferTooShort));
-}
-
-#[test]
-fn use_after_free_pool_clears_len() {
-    let mut pool: ConstPacketPool<2, 32> = ConstPacketPool::new();
-    let buf_ptr = {
-        let buf = pool.alloc().expect("alloc");
-        buf.write(b"payload");
-        assert_eq!(buf.as_slice(), b"payload");
-        buf as *const _
-    };
-    unsafe {
-        pool.free(&*buf_ptr);
-    }
-    let buf2 = pool.alloc().expect("re-alloc");
-    assert!(buf2.as_slice().is_empty());
-}
-
-#[test]
-fn double_free_guard_prevents_duplicate_allocation() {
-    let mut pool: ConstPacketPool<2, 32> = ConstPacketPool::new();
-    let buf_ptr = {
-        let buf = pool.alloc().expect("alloc");
-        buf as *const _
-    };
-    unsafe {
-        pool.free(&*buf_ptr);
-        // The second free must be rejected. Otherwise the slot would be handed out twice and the
-        // pool would appear to hold three buffers instead of two.
-        pool.free(&*buf_ptr);
-    }
-    assert!(pool.alloc().is_some(), "the freed slot is available again");
-    assert!(pool.alloc().is_some(), "the untouched second slot is still available");
-    assert!(pool.alloc().is_none(), "a double free must not create a third slot");
-}
-
-#[test]
-fn resource_exhaustion_prevents_overalloc() {
-    // A ConstPacketPool<N, _> yields exactly N buffers. The previous reserved-slot ring silently
-    // dropped the last index, so this pool used to hand out only two.
-    let mut pool: ConstPacketPool<3, 32> = ConstPacketPool::new();
-    assert!(pool.alloc().is_some(), "slot 1 of 3");
-    assert!(pool.alloc().is_some(), "slot 2 of 3");
-    assert!(pool.alloc().is_some(), "slot 3 of 3 must not be lost to a reserved ring slot");
-    assert!(pool.alloc().is_none(), "the fourth allocation must fail");
-}
-
-#[test]
-fn const_packet_pool_reports_its_full_declared_capacity() {
-    let mut single: ConstPacketPool<1, 16> = ConstPacketPool::new();
-    assert!(single.alloc().is_some(), "a pool of one must yield one buffer");
-    assert!(single.alloc().is_none());
-
-    let mut pair: ConstPacketPool<2, 16> = ConstPacketPool::new();
-    assert!(pair.alloc().is_some());
-    assert!(pair.alloc().is_some(), "a pool of two must yield two buffers");
-    assert!(pair.alloc().is_none());
-}
-
-#[test]
-fn zero_capacity_pool_is_representable_and_never_allocates() {
-    // The old ring computed `(tail + 1) % N` on push, so a zero-capacity pool was a modulo-zero
-    // hazard rather than a representable empty pool.
-    let mut empty: ConstPacketPool<0, 16> = ConstPacketPool::new();
-    assert!(empty.alloc().is_none(), "a zero-capacity pool can never allocate");
-    assert!(empty.alloc().is_none(), "and stays deterministic on repeat");
-}
-
-#[test]
-fn freed_buffers_return_to_the_pool_and_preserve_total_capacity() {
-    let mut pool: ConstPacketPool<2, 32> = ConstPacketPool::new();
-    let first = pool.alloc().expect("first") as *const _;
-    let second = pool.alloc().expect("second") as *const _;
-    assert!(pool.alloc().is_none(), "both slots are checked out");
-
-    unsafe {
-        pool.free(&*first);
-        pool.free(&*second);
-    }
-
-    assert!(pool.alloc().is_some(), "slot 1 returns");
-    assert!(pool.alloc().is_some(), "slot 2 returns");
-    assert!(pool.alloc().is_none(), "capacity is unchanged by a full cycle");
 }
 
 #[test]

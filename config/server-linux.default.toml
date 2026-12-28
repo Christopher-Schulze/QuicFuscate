@@ -41,7 +41,8 @@ remote = "0.0.0.0:4433"        # Server listen address
 # ==============================================================================
 
 [nat_traversal]
-# Optional STUN/TURN/ICE path discovery. Disabled by default because STUN/ICE
+# Optional STUN/TURN/ICE path discovery. The values are validated and stored,
+# but no runtime code starts discovery yet. Disabled by default because STUN/ICE
 # probes are observable and are only useful when direct UDP, roaming, or mesh
 # connectivity needs them.
 enabled = false
@@ -96,8 +97,16 @@ mode = "performance"
 # - manual:       operator picks each flag and the payload cipher.
 # dynamic_wire_image = "stealth"   # "stealth" (default) or "performance"; only for mode = "dynamic"
 
-# Manual mode settings (only used when mode = "manual"):
+# Hosts that receive probe traffic without a valid tunnel secret. Not limited to
+# manual mode: a non-empty list enables the fallback, "dynamic" enables it even
+# with an empty list. The quicfuscate server binary does not use this file value
+# today: pass --cover-target instead. The certificate relation is not checked.
 # reality_cover_targets = []      # cover hosts whose certificate this hop presents/relays
+
+# Per-feature settings. "dynamic" ignores the packet-shape keys, all other modes
+# use these values instead of their preset, also when a key is missing here.
+# "off" is rejected unless enable_http3_masquerading, use_qpack_headers and
+# enable_protocol_mimicry are false.
 # enable_http3_masquerading = true
 # use_tls_cover = true
 # use_qpack_headers = true
@@ -132,22 +141,22 @@ mode = "performance"
 
 # [fec]
 # mode = "auto"                # Options: "auto", "off"
-# window_excellent = 0         # No FEC when network is excellent
+# window_excellent = 0         # window_* values are validated but have no effect today
 # window_good = 10
 # window_fair = 30
 # window_poor = 50
-# enable_partial = true
-# enable_pid = true
+# enable_partial = true        # false is rejected
+# enable_pid = true            # false is rejected
 # enable_hysteresis = true
 # enable_kalman = true
-# stream_every = 5             # Streaming emission period (packets)
+# stream_every = 5             # Streaming emission period (packets), start value only
 
 # ==============================================================================
 # TRANSPORT
 # ==============================================================================
 
 # [transport]
-# cc_algorithm = "bbr3"        # Options: "reno", "bbr2", "bbr3"
+# cc_algorithm = "bbr3"        # Options: "reno", "cubic", "bbr2", "bbr3"
 # mtu = 1400
 # max_udp_payload = 1350
 # max_idle_timeout = 30000
@@ -169,8 +178,8 @@ mode = "performance"
 # ==============================================================================
 
 # [optimization]
-# memory_pool_size = 67108864  # 64MB
-# memory_pool_alignment = 64   # Cache line alignment
+# memory_pool_size = 67108864  # 64MB, allocated per connection
+# memory_pool_alignment = 64   # Influences the block size only (at least 64 KiB)
 # num_worker_threads = 0       # 0 = auto-detect
 
 # ==============================================================================
@@ -181,8 +190,8 @@ mode = "performance"
 # type = "tun"                 # The current runtime supports only "tun".
 # tun_name = "quicfuse0"
 # tun_mtu = 1500
-# enable_gso = true
-# enable_gro = true
+# enable_gso = true            # accepted, not read today
+# enable_gro = true            # accepted, not read today
 
 # ==============================================================================
 # TELEMETRY AND LOGGING

@@ -7,13 +7,8 @@ pub use qf_transport_types::{
 pub use qf_transport_version::{is_supported_version, PROTOCOL_VERSION, PROTOCOL_VERSION_V2};
 use std::collections::BTreeMap;
 
-// Explicit rust parity/test-only surface. Not part of the normal runtime API.
 /// 0-RTT anti-replay protection via strike register.
 pub mod anti_replay;
-/// Batch packet processing utilities (test-only).
-#[cfg(any(test, feature = "rust-tests"))]
-#[doc(hidden)]
-pub mod batch;
 /// Pluggable congestion control: Reno, BBR3, StealthShaper wrapper.
 pub mod cc;
 /// QUIC connection configuration and transport parameter setters.
@@ -36,12 +31,12 @@ pub mod path_scheduler;
 pub mod pn;
 /// Loss recovery and congestion control integration.
 pub mod recovery;
-/// High-performance UDP send/recv with GSO/GRO and batch I/O.
-pub mod udpfast;
+/// Branch hints used by the packet hot paths.
+pub(crate) mod udpfast {
+    pub(crate) use qf_transport_udp::{likely, unlikely};
+}
 /// QUIC version mapping, negotiation state, downgrade protection, and greasing.
 pub mod version;
-#[cfg(test)]
-mod xdp;
 
 pub use anti_replay::{AntiReplayConfig, StrikeRegister};
 pub use config::{
@@ -59,25 +54,11 @@ pub use connection::{
 pub use connection::{Connection, PathEvent};
 pub use nat::{IceAgent, NatPathDiscovery, StunClient, TurnClient};
 pub use pn::{cid, pnspace, rand, range_buf, ranges, varint};
-/// Best-effort socket capability setup shared across runtime hotpaths.
-#[doc(hidden)]
-pub fn init_socket_acceleration(socket: &std::net::UdpSocket) -> std::io::Result<()> {
-    let gso_enabled =
-        crate::optimize::udp::UdpGsoConfig::enable(socket).map(|cfg| cfg.enabled).unwrap_or(false);
-
-    log::info!("Network acceleration initialized:");
-    log::info!("  GSO: {}", gso_enabled);
-
-    Ok(())
-}
-
 /// Best-effort socket capability setup for callers that own only a raw socket fd.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub(crate) fn init_socket_acceleration_fd(socket_fd: std::os::fd::RawFd) -> std::io::Result<()> {
-    let gso_enabled = crate::optimize::udp::UdpGsoConfig::enable_fd(socket_fd)
-        .map(|cfg| cfg.enabled)
-        .unwrap_or(false);
+    let gso_enabled = qf_transport_udp::probe_udp_gso(socket_fd);
 
     log::info!("Network acceleration initialized:");
     log::info!("  GSO: {}", gso_enabled);
@@ -89,12 +70,6 @@ pub(crate) fn init_socket_acceleration_fd(socket_fd: std::os::fd::RawFd) -> std:
 // Transport configuration and types
 // ============================================================================
 
-/// Maximum batch size for sendmmsg/recvmmsg - process 64 packets at once!
-pub const MAX_BATCH_SIZE: usize = 64;
-
-/// Optimal packet batch size based on L2 cache
-pub const OPTIMAL_BATCH_SIZE: usize = 32;
-
 // Core Constants
 
 /// Maximum packet number encoding length in bytes (RFC 9000).
@@ -103,6 +78,60 @@ pub const MAX_PKT_NUM_LEN: usize = 4;
 // =========================================================================
 // Integration Hooks (no-op unless set)
 // =========================================================================
+
+/// Minimum size of a client Initial packet per RFC 9000 Section 14.1 (1200 bytes).
+pub const MIN_CLIENT_INITIAL_LEN: usize = 1200;
+
+/// Representative 1-RTT datagram payload size for data-plane AEAD backend selection.
+/// Slightly below typical path MTU (1500) minus IP/UDP/QUIC short-header overhead.
+pub const TYPICAL_1RTT_PAYLOAD_LEN: usize = 1400;
+
+/// Initial congestion window size in bytes.
+pub const INITIAL_WINDOW: usize = 14720;
+
+/// QUIC stream state including send/receive buffers, offsets, and flow control limits.
+#[derive(Debug)]
+pub struct Stream {
+    #[cfg(not(feature = "stream_ring_buffer"))]
+    send_buf: Vec<u8>,
+    #[cfg(not(feature = "stream_ring_buffer"))]
+    recv_buf: Vec<u8>,
+    #[cfg(feature = "stream_ring_buffer")]
+    send_ring: StreamRingBuffer,
+    #[cfg(feature = "stream_ring_buffer")]
+    recv_ring: StreamRingBuffer,
+    send_fin: bool,
+    recv_fin: bool,
+    send_off: u64,
+    /// Highest byte offset observed on the receive side (flow control accounting).
+    recv_off: u64,
+    /// Next contiguous byte offset available for the application to read.
+    recv_next: u64,
+    /// Final size of the stream once FIN is received (offset + data_len).
+    recv_final_size: Option<u64>,
+    /// Out-of-order fragments keyed by starting offset.
+    recv_frags: BTreeMap<u64, Vec<u8>>,
+    priority_urgency: u8,
+    #[cfg(any(test, feature = "rust-tests"))]
+    priority_incremental: bool,
+    // Receive-side flow control (what we allow peer to send to us)
+    max_stream_data_rx: u64,
+    // Send-side flow control (what peer allows us to send to them)
+    max_stream_data_tx: u64,
+}
+
+/// Maximum wire overhead for a CRYPTO frame header (type + offset + length varints).
+pub const MAX_CRYPTO_OVERHEAD: usize = 8;
+/// Maximum wire overhead for a DATAGRAM frame header.
+pub const MAX_DGRAM_OVERHEAD: usize = 2;
+/// Maximum wire overhead for a STREAM frame header (type + stream_id + offset + length varints).
+pub const MAX_STREAM_OVERHEAD: usize = 12;
+/// Maximum stream data offset/size per RFC 9000 (2^62).
+pub const MAX_STREAM_SIZE: u64 = 1 << 62;
+/// Maximum UDP datagrams emitted before yielding to receive-side work.
+pub const UDP_DATAGRAM_BURST_LIMIT: usize = 64;
+/// Requested kernel buffer per UDP direction for sustained tunnel traffic.
+pub const UDP_SOCKET_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -442,57 +471,3 @@ mod core_extra_tests {
         assert!(conn.dgram_send_queue_len() > 0);
     }
 }
-
-/// Minimum size of a client Initial packet per RFC 9000 Section 14.1 (1200 bytes).
-pub const MIN_CLIENT_INITIAL_LEN: usize = 1200;
-
-/// Representative 1-RTT datagram payload size for data-plane AEAD backend selection.
-/// Slightly below typical path MTU (1500) minus IP/UDP/QUIC short-header overhead.
-pub const TYPICAL_1RTT_PAYLOAD_LEN: usize = 1400;
-
-/// Initial congestion window size in bytes.
-pub const INITIAL_WINDOW: usize = 14720;
-
-/// QUIC stream state including send/receive buffers, offsets, and flow control limits.
-#[derive(Debug)]
-pub struct Stream {
-    #[cfg(not(feature = "stream_ring_buffer"))]
-    send_buf: Vec<u8>,
-    #[cfg(not(feature = "stream_ring_buffer"))]
-    recv_buf: Vec<u8>,
-    #[cfg(feature = "stream_ring_buffer")]
-    send_ring: StreamRingBuffer,
-    #[cfg(feature = "stream_ring_buffer")]
-    recv_ring: StreamRingBuffer,
-    send_fin: bool,
-    recv_fin: bool,
-    send_off: u64,
-    /// Highest byte offset observed on the receive side (flow control accounting).
-    recv_off: u64,
-    /// Next contiguous byte offset available for the application to read.
-    recv_next: u64,
-    /// Final size of the stream once FIN is received (offset + data_len).
-    recv_final_size: Option<u64>,
-    /// Out-of-order fragments keyed by starting offset.
-    recv_frags: BTreeMap<u64, Vec<u8>>,
-    priority_urgency: u8,
-    #[cfg(any(test, feature = "rust-tests"))]
-    priority_incremental: bool,
-    // Receive-side flow control (what we allow peer to send to us)
-    max_stream_data_rx: u64,
-    // Send-side flow control (what peer allows us to send to them)
-    max_stream_data_tx: u64,
-}
-
-/// Maximum wire overhead for a CRYPTO frame header (type + offset + length varints).
-pub const MAX_CRYPTO_OVERHEAD: usize = 8;
-/// Maximum wire overhead for a DATAGRAM frame header.
-pub const MAX_DGRAM_OVERHEAD: usize = 2;
-/// Maximum wire overhead for a STREAM frame header (type + stream_id + offset + length varints).
-pub const MAX_STREAM_OVERHEAD: usize = 12;
-/// Maximum stream data offset/size per RFC 9000 (2^62).
-pub const MAX_STREAM_SIZE: u64 = 1 << 62;
-/// Maximum UDP datagrams emitted before yielding to receive-side work.
-pub const UDP_DATAGRAM_BURST_LIMIT: usize = 64;
-/// Requested kernel buffer per UDP direction for sustained tunnel traffic.
-pub const UDP_SOCKET_BUFFER_BYTES: usize = 2 * 1024 * 1024;

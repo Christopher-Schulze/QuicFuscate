@@ -6,24 +6,6 @@
 
 /// Brain-driven adaptive optimization hints.
 pub mod brain;
-/// SIMD-accelerated compression helpers (histogram, entropy).
-pub mod compress;
-/// SIMD-accelerated cryptographic primitives (AES, ChaCha, GF).
-/// SIMD-accelerated iterator utilities (sum, reduce).
-pub mod iter;
-/// Memory management and cache-aware operations.
-#[cfg(any(test, feature = "rust-tests"))]
-pub mod memory;
-/// Random number generation and shuffle operations.
-#[cfg(any(test, feature = "rust-tests", feature = "benches"))]
-pub mod random;
-/// SIMD-accelerated sorting algorithms.
-#[cfg(any(test, feature = "rust-tests", feature = "benches"))]
-pub mod sort;
-/// Stealth traffic shaping optimization helpers.
-pub mod stealth;
-/// SIMD-accelerated string and pattern search.
-pub mod string;
 /// Runtime telemetry counters for optimization subsystems.
 pub mod telemetry;
 /// Transport-layer optimization helpers.
@@ -33,11 +15,8 @@ pub mod udp;
 #[cfg(all(target_os = "linux", feature = "io_uring"))]
 pub mod uring_batch;
 
-pub use aligned_box::AlignedBox;
-#[cfg(all(test, feature = "unsafe_rust"))]
-#[doc(hidden)]
-pub(crate) mod r#unsafe;
 use crate::env_utils::EnvSnapshot;
+pub use aligned_box::AlignedBox;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(any(test, feature = "rust-tests"))]
@@ -45,20 +24,8 @@ pub use qf_cpu::{
     __test_set_fec_kernel_override, clear_profile_override_for_tests,
     set_profile_override_for_tests,
 };
-pub use qf_cpu::{
-    dispatch, AmxCapability, Avx2, Avx512, Avx512Gfni, Avx512Vbmi2, CacheHierarchy, CacheLevel,
-    CpuFeature, CpuFeatures, CpuProfile, FeatureDetector, Neon, NeonCrypto, OptimizeConfig,
-    Pclmulqdq, Scalar, SimdDispatch, SimdFeatureMatrix, SimdPolicy, Sse2, Sve, Sve2,
-    VERIFIED_BACKEND,
-};
 pub(crate) use qf_cpu::{prefetch, PrefetchHint};
-
-#[cfg(any(test, feature = "rust-tests"))]
-impl<const N: usize> Default for ConstBuffer<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub use qf_cpu::{CpuFeature, CpuFeatures, CpuProfile, FeatureDetector, OptimizeConfig};
 
 // ============================================================================
 // MEMORY POOL
@@ -69,11 +36,9 @@ impl<const N: usize> Default for ConstBuffer<N> {
 pub use qf_memory_pool::LOCK_BLOCKS_TEST_MUTEX;
 pub use qf_memory_pool::{MemoryPool, MemoryPoolError, PooledBlock};
 #[cfg(any(unix, windows))]
-pub use qf_memory_pool::{
-    ZeroCopyBuffer, ZeroCopyError, ZeroCopyRecvBuffer, ZeroCopyResult, ZeroCopyTransfer,
-};
+pub use qf_memory_pool::{ZeroCopyBuffer, ZeroCopyRecvBuffer};
 
-/// Linux-only batched UDP I/O via the transport-owned sendmmsg/recvmmsg helpers.
+/// Linux-only batched UDP sends via the transport-owned sendmmsg helper.
 #[cfg(target_os = "linux")]
 pub mod zc_batch {
     use std::io;
@@ -82,11 +47,6 @@ pub mod zc_batch {
     /// Sends multiple UDP packets in a single syscall via sendmmsg.
     pub fn sendmmsg(fd: RawFd, packets: &[&[u8]]) -> io::Result<usize> {
         super::udp::send_batch_connected(fd, packets)
-    }
-
-    /// Receives multiple UDP packets in a single syscall via recvmmsg.
-    pub fn recvmmsg(fd: RawFd, bufs: &mut [&mut [u8]]) -> io::Result<usize> {
-        super::udp::recv_batch_connected(fd, bufs)
     }
 }
 
@@ -106,9 +66,7 @@ static GLOBAL_POOL: OnceLock<Arc<MemoryPool>> = OnceLock::new();
 ///
 /// This is the authoritative initialization path. The first call captures one [`EnvSnapshot`],
 /// builds the adaptive pool from it, and starts the process-global auto-tuner if the resolved
-/// runtime enables it. [`init_global_pool`] is the explicit alternative and produces the same
-/// worker behaviour; whichever runs first wins, and the pool stays published for the life of the
-/// process.
+/// runtime enables it. The pool stays published for the life of the process.
 ///
 /// Callers that must not create the pool as a side effect use [`global_pool_if_initialized`].
 pub fn global_pool() -> Arc<MemoryPool> {
@@ -134,28 +92,6 @@ pub fn global_pool() -> Arc<MemoryPool> {
         .clone()
 }
 
-/// Initializes the global pool with an explicit capacity and block-size contract.
-///
-/// Subsequent calls to [`global_pool`] return this instance. Returns `false` if an instance was
-/// already initialized, in which case nothing is changed and no worker is started.
-///
-/// # Lifecycle contract
-///
-/// This is the explicit counterpart to lazy initialization and produces the same worker behaviour:
-/// on success it starts the process-global auto-tuner exactly as [`global_pool`] does. Before this
-/// parity existed, a caller that initialized explicitly silently got no auto-tuner while a caller
-/// that initialized lazily got one, so identical workloads tuned differently depending only on
-/// which path ran first.
-pub fn init_global_pool(capacity: usize, block_size: usize) -> bool {
-    telemetry::install_resource_metrics_refresh_hook();
-    let pool = Arc::new(MemoryPool::new(capacity, block_size));
-    if GLOBAL_POOL.set(Arc::clone(&pool)).is_err() {
-        return false;
-    }
-    MemoryPool::start_auto_tuner(pool);
-    true
-}
-
 /// Return the process-global pool only if it already exists.
 ///
 /// Use this from observers such as metrics export, which must report on the pool without bringing
@@ -168,16 +104,6 @@ pub fn global_pool_if_initialized() -> Option<Arc<MemoryPool>> {
 mod manager;
 
 pub use manager::OptimizationManager;
-// ============================================================================
-// Memory Pool Implementation
-// ============================================================================
 
-/// SIMD-accelerated primitives organized by domain (core, galois, crypto, pattern, neural, compress).
-pub mod simd;
-
-#[path = "parts/cache_and_const.rs"]
-mod cache_and_const;
-
-pub use cache_and_const::global_cache_hierarchy;
-#[cfg(any(test, feature = "rust-tests"))]
-pub use cache_and_const::{ConstBuffer, ConstPacketPool};
+#[cfg(test)]
+mod tests;

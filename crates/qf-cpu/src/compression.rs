@@ -13,19 +13,6 @@ pub struct PayloadCounters {
     pub high_bytes: u32,
 }
 
-impl PayloadCounters {
-    #[inline(always)]
-    pub fn merge(&mut self, other: &Self) {
-        self.len += other.len;
-        self.ascii_printable += other.ascii_printable;
-        self.newline += other.newline;
-        self.carriage_return += other.carriage_return;
-        self.tab += other.tab;
-        self.nulls += other.nulls;
-        self.high_bytes += other.high_bytes;
-    }
-}
-
 #[inline(always)]
 pub fn classify(bytes: &[u8]) -> PayloadCounters {
     if bytes.is_empty() {
@@ -433,36 +420,6 @@ mod tests {
                 "byte {b:#04X}: classified into {primary_count} categories"
             );
         }
-    }
-
-    #[test]
-    fn test_merge_sums_fields() {
-        let mut a = PayloadCounters {
-            len: 10,
-            ascii_printable: 5,
-            newline: 2,
-            carriage_return: 1,
-            tab: 1,
-            nulls: 0,
-            high_bytes: 1,
-        };
-        let b = PayloadCounters {
-            len: 20,
-            ascii_printable: 8,
-            newline: 3,
-            carriage_return: 2,
-            tab: 4,
-            nulls: 1,
-            high_bytes: 2,
-        };
-        a.merge(&b);
-        assert_eq!(a.len, 30);
-        assert_eq!(a.ascii_printable, 13);
-        assert_eq!(a.newline, 5);
-        assert_eq!(a.carriage_return, 3);
-        assert_eq!(a.tab, 5);
-        assert_eq!(a.nulls, 1);
-        assert_eq!(a.high_bytes, 3);
     }
 
     #[test]

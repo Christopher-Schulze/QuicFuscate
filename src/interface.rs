@@ -25,8 +25,8 @@ use crate::simd::{CpuFeatures, CpuProfile};
 use crate::telemetry::TELEMETRY_ENABLED;
 pub(crate) use qf_transport_types::validate_tun_config;
 pub use qf_transport_types::{
-    FastpathMode, TunCapabilities, TunConfig, TunDevice, TunError, TunFactory, TunReadContract,
-    TUN_IPV6_MIN_MTU, TUN_MIN_MTU, TUN_PACKET_QUEUE_CAPACITY, TUN_READ_BURST,
+    TunCapabilities, TunConfig, TunDevice, TunError, TunFactory, TunReadContract, TUN_IPV6_MIN_MTU,
+    TUN_MIN_MTU, TUN_PACKET_QUEUE_CAPACITY, TUN_READ_BURST,
 };
 use std::io::{self};
 #[cfg(any(target_os = "linux", target_os = "macos"))]

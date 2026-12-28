@@ -1,2 +1,5 @@
+# Pinned so that an upstream release never changes the verdict of an unchanged commit.
 [toolchain]
-channel = "stable"
+channel = "1.99.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
