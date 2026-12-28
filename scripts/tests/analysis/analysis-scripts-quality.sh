@@ -76,9 +76,7 @@ while IFS= read -r f; do
   base="$(basename "$f")"
   is_lib=0
   [[ "$rel" == "scripts/tests/lib/lib-common.sh" ]] && is_lib=1
-  is_exception=0
-  [[ "$rel" == "scripts/tests/audits/verify-audit-completeness.sh" ]] && is_exception=1
-  if [[ "$is_lib" -eq 1 || "$is_exception" -eq 1 ]]; then
+  if [[ "$is_lib" -eq 1 ]]; then
     intentional_exceptions=$((intentional_exceptions + 1))
     echo "INTENTIONAL_EXCEPTION $rel generic-script-contract" >> "$REPORT"
     continue

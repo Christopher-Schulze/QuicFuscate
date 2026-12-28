@@ -609,6 +609,8 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |   |   |-- build-pgo-release.sh
 |   |   |-- build-server-bundle.sh
 |   |   `-- build-web-admin.sh
+|   |-- qf.js (single entry point for the JavaScript tooling)
+|   |-- tooling (modules and tests behind qf.js)
 |   |-- install
 |   |   |-- install-server-linux.sh
 |   |   `-- quicfuscate-server.service
@@ -623,8 +625,6 @@ This snapshot intentionally excludes gitignored paths and local generated direct
 |   |   |   |   `-- critical-allowlist.txt
 |   |   |   |-- audit-all-comprehensive.sh
 |   |   |   |-- audit-readiness-gates.sh
-|   |   |   |-- verify-audit-completeness.sh
-|   |   |   |-- test-verify-audit-completeness.sh
 |   |   |   `-- audit-runtime-guardrails.sh
 |   |   |-- build
 |   |   |   |-- build-check.sh

@@ -4389,8 +4389,14 @@ For the broader script inventory and repository-wide file index, use `docs/MAP.m
 - `audit-runtime-guardrails.sh` - Fast runtime/docs/structure anti-drift gate for reachability, contract, and shadow-path regressions
 - `audit-all-comprehensive.sh` - Consolidated audit (security/dependencies/quality/performance) with clear exit codes
 - `audit-readiness-gates.sh` - Readiness gate checks for release and CI quality thresholds
-- `verify-audit-completeness.sh` - Fail-closed TODO register, archive reconciliation, schema, dependency, and Git-scope coverage gate
-- `test-verify-audit-completeness.sh` - Positive and negative fixture coverage for the completeness validator
+
+#### Tooling entry point (`scripts/qf.js`)
+Portable developer tooling is plain JavaScript on Bun and runs the same way on macOS, Linux and Windows. It needs no install step and creates no `node_modules`. `bun scripts/qf.js help` lists all commands.
+- `check register` - Validates the private TODO register. A public clone has none, so the check reports a skip
+- `check docs` - Validates local links, anchors, TODO status claims and the supported version line in the public docs
+- `check paths` - Requires a known owner class for every tracked and ignored path, rejects stray files and keeps private files out of Git
+- `check types` - Strict JSDoc type check of the tooling. Pinned declarations are verified and kept once in `~/.cache/quicfuscate/types`
+- Tests live next to the modules: `bun test scripts/tooling`
 
 Guardrail remediation playbook:
 - `Critical` failure: treat as contract drift or structural regression. Fix code/docs first, then rerun `audit-runtime-guardrails.sh`.

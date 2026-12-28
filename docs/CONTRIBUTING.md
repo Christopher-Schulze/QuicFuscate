@@ -30,6 +30,7 @@ QuicFuscate is a Cargo workspace. The product runtime stays in the root `quicfus
 - Script workflow
   - Consolidated build/test/audit/bench scripts under `scripts/{build,benchmarks,tests,utils}/`
   - Audit entrypoints are under `scripts/tests/audits/`
+  - New portable tooling goes into `scripts/tooling/` as plain JavaScript and is run with `bun scripts/qf.js <command>`
 - Documentation (English only)
   - `docs/DOCUMENTATION.md` - single file of truth
   - `docs/todo.md` and `docs/todo/*.md` - local task and readiness truth, excluded from the public Git tree

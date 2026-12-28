@@ -12,6 +12,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tooling:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Check tooling, paths and documentation
+        run: |
+          bun scripts/qf.js check types
+          bun scripts/qf.js check paths
+          bun scripts/qf.js check docs
+          bun test scripts/tooling
+
   # Required push set only. Parked lanes were removed from this workflow so
   # GitHub does not count skipped jobs against the commit check rollup.
   build-test:
@@ -26,14 +44,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: false
-
-      - name: Keep the local TODO registry out of the public tree
-        shell: bash
-        run: |
-          if git ls-files -- docs/todo.md docs/todo/ | grep -q .; then
-            echo 'Internal TODO files must not be tracked.' >&2
-            exit 1
-          fi
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable

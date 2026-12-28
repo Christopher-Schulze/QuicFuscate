@@ -663,7 +663,7 @@ fi
 echo -e "\n> Checking canonical documentation truth..."
 DOC_TRUTH_LOG="$OUTPUT_DIR/documentation-truth.log"
 set +e
-"$SCRIPT_DIR/audit-documentation-truth.sh" >"$DOC_TRUTH_LOG" 2>&1
+bun "$SCRIPT_DIR/../../qf.js" check docs >"$DOC_TRUTH_LOG" 2>&1
 DOC_TRUTH_RC=$?
 set -e
 record_command_check "documentation_truth" "$DOC_TRUTH_RC" "artifact=$DOC_TRUTH_LOG"
