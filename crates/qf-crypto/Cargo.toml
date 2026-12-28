@@ -16,7 +16,6 @@ aggressive_inline = ["qf-cpu/aggressive_inline"]
 internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 
 [dependencies]
-log = "0.4"
 qf-common = { path = "../qf-common" }
 qf-cpu = { path = "../qf-cpu" }
 qf-error = { path = "../qf-error" }

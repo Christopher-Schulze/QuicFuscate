@@ -603,19 +603,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1137cd7e7fc0fb5d3c5a8678be38ec56e819125d8d7907411fe24ccb943faca8"
-dependencies = [
- "crossbeam-channel",
- "crossbeam-deque",
- "crossbeam-epoch",
- "crossbeam-queue",
- "crossbeam-utils",
-]
-
-[[package]]
 name = "crossbeam-channel"
 version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -820,7 +807,7 @@ dependencies = [
  "digest 0.11.3",
  "ff",
  "group",
- "hkdf 0.13.0",
+ "hkdf",
  "hybrid-array",
  "rand_core 0.10.1",
  "sec1",
@@ -1207,29 +1194,11 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hkdf"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
-dependencies = [
- "hmac 0.12.1",
-]
-
-[[package]]
-name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 dependencies = [
- "hmac 0.13.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
+ "hmac",
 ]
 
 [[package]]
@@ -1292,7 +1261,7 @@ dependencies = [
  "aes-gcm",
  "chacha20poly1305",
  "elliptic-curve",
- "hkdf 0.13.0",
+ "hkdf",
  "hpke-rs-crypto",
  "k256",
  "p256",
@@ -1980,12 +1949,11 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
 name = "maxminddb"
-version = "0.29.0"
+version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65e84ef32bcbf18a95548989e880db4af6fafd563463753afb4b9a149fb2782c"
+checksum = "719d3ddcd12b502ef7c2727abc032f91a63e15c07f24a0ddb17a122a5a6d7be8"
 dependencies = [
  "ipnetwork",
- "log",
  "memchr",
  "serde",
  "thiserror",
@@ -2476,7 +2444,6 @@ version = "0.6.1"
 dependencies = [
  "aegis",
  "hex",
- "log",
  "qf-common",
  "qf-cpu",
  "qf-error",
@@ -2747,7 +2714,6 @@ dependencies = [
 name = "qf-transport-crypto-stream"
 version = "0.6.1"
 dependencies = [
- "log",
  "qf-error",
 ]
 
@@ -2826,7 +2792,6 @@ dependencies = [
  "log",
  "qf-cpu",
  "smallvec",
- "socket2 0.5.10",
  "sysinfo",
 ]
 
@@ -2852,17 +2817,12 @@ dependencies = [
  "base64 0.21.7",
  "clap",
  "criterion",
- "crossbeam",
  "crossbeam-channel",
- "crossbeam-queue",
  "crossbeam-utils",
  "enum-map",
  "env_logger",
  "fastrand",
- "getrandom 0.2.17",
  "hex",
- "hkdf 0.12.4",
- "hmac 0.12.1",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2919,13 +2879,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sha2-asm",
  "smallvec",
  "socket2 0.5.10",
  "sysinfo",
- "time",
  "tokio",
- "tokio-rustls",
  "toml",
  "url",
  "webpki-roots 0.26.11",

@@ -30,7 +30,6 @@ allow = [
   "BSL-1.0",
   "CC0-1.0",
   "Unlicense",
-  "OpenSSL",
   "MIT-0",
 ]
 
@@ -42,24 +41,12 @@ skip = [
     { crate = "rand_core" },
     # Transitive dep version splits from mixed dependency tree (tokio, reqwest, rustls, etc.)
     { crate = "base64" },
-    { crate = "core-foundation" },
     { crate = "crypto-common" },
     { crate = "getrandom" },
     { crate = "socket2" },
     { crate = "webpki-roots" },
     { crate = "windows-link" },
-    { crate = "windows-result" },
-    { crate = "windows-strings" },
     { crate = "windows-sys" },
-    { crate = "windows-targets" },
-    { crate = "windows_aarch64_gnullvm" },
-    { crate = "windows_aarch64_msvc" },
-    { crate = "windows_i686_gnu" },
-    { crate = "windows_i686_gnullvm" },
-    { crate = "windows_i686_msvc" },
-    { crate = "windows_x86_64_gnu" },
-    { crate = "windows_x86_64_gnullvm" },
-    { crate = "windows_x86_64_msvc" },
     # hpke-rs 0.8 (qf-hpke) moved to the RustCrypto digest 0.11 generation and
     # rand 0.10, while the protocol core and maybenot stay on digest 0.10 and
     # rand 0.9. core-models 0.0.7 still pins hax-lib 0.3 next to libcrux's
@@ -70,8 +57,6 @@ skip = [
     { crate = "hax-lib" },
     { crate = "hax-lib-macros" },
     { crate = "hax-lib-macros-types" },
-    { crate = "hkdf" },
-    { crate = "hmac" },
     { crate = "rand" },
     { crate = "rand_chacha" },
     { crate = "sha2" },

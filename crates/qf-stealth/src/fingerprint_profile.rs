@@ -6,7 +6,7 @@ use qf_common::env_utils::EnvSnapshot;
 use qf_cpu::{CpuFeature, FeatureDetector};
 
 // Fingerprint catalog snapshot date (YYYY-MM). The freshness audit gate
-// (scripts/audits/verify-fingerprint-freshness.sh) fails when this marker is
+// (`bun scripts/qf.js check source`) fails when this marker is
 // older than 6 months - browser personas rot, see TODO-1009.
 #[doc(hidden)]
 pub const PROFILE_CATALOG_SNAPSHOT: &str = "2026-09";

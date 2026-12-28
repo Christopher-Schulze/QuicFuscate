@@ -881,7 +881,8 @@ impl Connection {
         let read_material = machine
             .derive_material(read_direction, epoch)
             .map_err(|error| crate::error::ConnectionError::CryptoError(error.to_string()))?;
-        dump_private_packet_install(PrivatePacketInstallDump {
+        #[cfg(feature = "wire-proof")]
+        super::wire_proof::record_private_install(&super::wire_proof::PrivatePacketInstall {
             is_server: self.is_server,
             epoch,
             family,
@@ -889,7 +890,7 @@ impl Connection {
             read_material: &read_material,
             write_boundary,
             read_boundary,
-            schedule: Some(&schedule),
+            schedule: &schedule,
         });
         {
             let mut crypto = self.crypto.write();
@@ -1507,62 +1508,5 @@ impl Connection {
         if let Some(scheduler) = self.traffic_analysis.as_mut() {
             scheduler.cancel();
         }
-    }
-}
-
-/// Opt-in diagnostic dump of the exact private packet material installed on
-/// the wire path (`QUICFUSCATE_PRIVATE_KEY_DUMP=<path>`), used by the
-/// packet-capture AEAD proof (TODO-1029). The file receives raw key material -
-/// a transient analysis artifact that must never be committed. No-op unless
-/// the env var names a path.
-struct PrivatePacketInstallDump<'a> {
-    is_server: bool,
-    epoch: u32,
-    family: qf_crypto::PrivateAeadFamily,
-    write_material: &'a crate::qftls::PrivateKeyMaterial,
-    read_material: &'a crate::qftls::PrivateKeyMaterial,
-    write_boundary: u64,
-    read_boundary: u64,
-    schedule: Option<&'a crate::qftls::PrivateEpochSchedule>,
-}
-
-fn dump_private_packet_install(dump: PrivatePacketInstallDump<'_>) {
-    let PrivatePacketInstallDump {
-        is_server,
-        epoch,
-        family,
-        write_material,
-        read_material,
-        write_boundary,
-        read_boundary,
-        schedule,
-    } = dump;
-    let Some(path) = std::env::var_os("QUICFUSCATE_PRIVATE_KEY_DUMP") else {
-        return;
-    };
-    let role = if is_server { "server" } else { "client" };
-    let (schedule_root, context_hash) = schedule
-        .map(|s| {
-            let (root, ctx) = s.wire_proof_material();
-            (hex::encode(root), hex::encode(ctx))
-        })
-        .unwrap_or_default();
-    let line = format!(
-        "role={role} epoch={epoch} family={family} write_key={} write_iv={} \
-         read_key={} read_iv={} write_boundary={write_boundary} read_boundary={read_boundary} \
-         schedule_root={schedule_root} context_hash={context_hash}\n",
-        hex::encode(write_material.key.as_slice()),
-        hex::encode(write_material.iv.as_slice()),
-        hex::encode(read_material.key.as_slice()),
-        hex::encode(read_material.iv.as_slice()),
-        family = family.as_str(),
-    );
-    let result =
-        std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut file| {
-            use std::io::Write;
-            file.write_all(line.as_bytes())
-        });
-    if let Err(error) = result {
-        log::warn!("private key dump to {} failed: {error}", path.to_string_lossy());
     }
 }

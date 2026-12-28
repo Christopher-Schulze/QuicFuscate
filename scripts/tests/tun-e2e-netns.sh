@@ -68,9 +68,9 @@ HANDSHAKE_CAPTURE_PID=""
 # independent vantage). TODO-1029 wants a capture on client and server.
 HANDSHAKE_CAPTURE_FILE_SERVER="${QF_E2E_HANDSHAKE_CAPTURE_FILE_SERVER:-}"
 HANDSHAKE_CAPTURE_SERVER_PID=""
-# TODO-1029 diagnostic passthroughs: NSS keylog for the rustls traffic secrets
-# and the private install dump for the negotiated owner/boundary. Both are
-# operator-local analysis material and never enter version control.
+# Key material for the packet-capture proof, one file per peer (`<path>.server` and
+# `<path>.client`). Needs a binary built with `--features wire-proof` and a private
+# directory. The caller deletes the files after the analysis.
 KEYLOG_FILE="${QF_E2E_KEYLOG_FILE:-}"
 PRIVATE_DUMP_FILE="${QF_E2E_PRIVATE_DUMP_FILE:-}"
 # TODO-1071: isolated per-run log directory. Unset keeps the historical
@@ -85,12 +85,15 @@ export QF_E2E_LOG_DIR
 NS_SRV_LOG="$QF_E2E_LOG_DIR/ns-srv.log"
 NS_SRV_RESTART_LOG="$QF_E2E_LOG_DIR/ns-srv-restart.log"
 NS_CLI_LOG="$QF_E2E_LOG_DIR/ns-cli.log"
-WIRE_ENV=()
+SERVER_WIRE_ENV=()
+CLIENT_WIRE_ENV=()
 if [ -n "$KEYLOG_FILE" ]; then
-  WIRE_ENV+=(SSLKEYLOGFILE="$KEYLOG_FILE")
+  SERVER_WIRE_ENV+=(SSLKEYLOGFILE="$KEYLOG_FILE.server")
+  CLIENT_WIRE_ENV+=(SSLKEYLOGFILE="$KEYLOG_FILE.client")
 fi
 if [ -n "$PRIVATE_DUMP_FILE" ]; then
-  WIRE_ENV+=(QUICFUSCATE_PRIVATE_KEY_DUMP="$PRIVATE_DUMP_FILE")
+  SERVER_WIRE_ENV+=(QUICFUSCATE_PRIVATE_KEY_DUMP="$PRIVATE_DUMP_FILE")
+  CLIENT_WIRE_ENV+=(QUICFUSCATE_PRIVATE_KEY_DUMP="$PRIVATE_DUMP_FILE")
 fi
 READY_HOOK="${QF_E2E_READY_HOOK:-}"
 INITIAL_IPV4_FORWARDING=""
@@ -326,6 +329,28 @@ if [ -e "$ROUTING_STATE_PATH" ]; then
   echo "FAIL: routing ownership state already exists; refusing to remove unowned path $ROUTING_STATE_PATH" >&2
   exit 2
 fi
+for secret_file in "$KEYLOG_FILE" "$PRIVATE_DUMP_FILE"; do
+  [ -n "$secret_file" ] || continue
+  if ! grep -q QUICFUSCATE_PRIVATE_KEY_DUMP "$B"; then
+    echo "FAIL: key export needs a binary built with --features wire-proof" >&2
+    exit 2
+  fi
+  secret_dir="$(dirname "$secret_file")"
+  if [ -L "$secret_dir" ] || [ "$(stat -c '%a %u' "$secret_dir" 2>/dev/null)" != "700 $(id -u)" ]; then
+    echo "FAIL: key material needs an existing directory with mode 0700 owned by the current user: $secret_dir" >&2
+    exit 2
+  fi
+  for role in server client; do
+    if [ -e "$secret_file.$role" ] || [ -L "$secret_file.$role" ]; then
+      echo "FAIL: key artifact already exists: $secret_file.$role" >&2
+      exit 2
+    fi
+  done
+done
+if [ -n "$KEYLOG_FILE" ]; then
+  # rustls appends to an existing file, so create both with private permissions first.
+  (umask 077 && set -o noclobber && : >"$KEYLOG_FILE.server" && : >"$KEYLOG_FILE.client")
+fi
 if [ -n "$HANDSHAKE_CAPTURE_FILE" ]; then
   if [ -e "$HANDSHAKE_CAPTURE_FILE" ] || [ -e "${HANDSHAKE_CAPTURE_FILE}.tcpdump.log" ]; then
     echo "FAIL: handshake capture artifact already exists; refusing to overwrite $HANDSHAKE_CAPTURE_FILE" >&2
@@ -436,7 +461,7 @@ start_server() {
   local admin_socket="$1"
   local log_path="$2"
   SERVER_LOG_PATH="$log_path"
-  ip netns exec ns-srv env "${WIRE_ENV[@]}" "$B" server --cert "$CERT" --key "$KEY" \
+  ip netns exec ns-srv env "${SERVER_WIRE_ENV[@]}" "$B" server --cert "$CERT" --key "$KEY" \
     --listen 10.10.0.1:4433 --admin-socket "$admin_socket" \
     --qkey-store "$QKEY_STORE" \
     --tun --tun-name qtun0 --tun-ip 10.0.1.1 --tun-netmask 255.255.255.0 \
@@ -548,7 +573,7 @@ if [ -n "$HANDSHAKE_CAPTURE_FILE_SERVER" ]; then
 fi
 
 # --- start client in ns-cli ---
-ip netns exec ns-cli env "${WIRE_ENV[@]}" "$B" client --remote 10.10.0.1:4433 --url https://10.10.0.1/ \
+ip netns exec ns-cli env "${CLIENT_WIRE_ENV[@]}" "$B" client --remote 10.10.0.1:4433 --url https://10.10.0.1/ \
   --qkey "$QKEY" --ca-file "$CA" --verify-peer --disable-doh \
   --tun --tun-name qtun0 --no-utls -v \
   "${CLIENT_CONFIG_ARGS[@]}" \

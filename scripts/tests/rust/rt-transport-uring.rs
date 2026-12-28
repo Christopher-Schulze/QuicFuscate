@@ -2,7 +2,7 @@
 //
 // Requires: Linux, kernel >= 5.1. io_uring is a default feature, so this
 // target builds on every platform: the file-level cfg keeps it an empty test
-// crate off Linux (test-transport.sh owns the explicit SKIP signal there).
+// crate off Linux.
 
 #![cfg(all(feature = "rust-tests", target_os = "linux"))]
 

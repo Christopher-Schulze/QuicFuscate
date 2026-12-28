@@ -36,8 +36,8 @@ fn main() {
         Ok(p) => p,
         Err(e) => fatal(&format!("pcap read: {e}")),
     };
-    let secrets = parse_keylog(&args.keylog);
-    let private = parse_private_dump(&args.privdump);
+    let secrets = parse_keylog(&read_all(&args.keylogs));
+    let private = parse_private_dump(&read_all(&args.privdumps)).unwrap_or_else(|e| fatal(&e));
 
     let mut state = State {
         secrets: &secrets,
@@ -59,8 +59,8 @@ fn main() {
 
 struct Args {
     pcap: String,
-    keylog: String,
-    privdump: String,
+    keylogs: Vec<String>,
+    privdumps: Vec<String>,
     port: u16,
     expect_standard: bool,
 }
@@ -68,16 +68,16 @@ struct Args {
 impl Args {
     fn parse() -> Self {
         let mut pcap = None;
-        let mut keylog = None;
-        let mut privdump = None;
+        let mut keylogs = Vec::new();
+        let mut privdumps = Vec::new();
         let mut port = 4433u16;
         let mut expect_standard = false;
         let mut it = env::args().skip(1);
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--pcap" => pcap = it.next(),
-                "--keylog" => keylog = it.next(),
-                "--privdump" => privdump = it.next(),
+                "--keylog" => keylogs.extend(it.next()),
+                "--privdump" => privdumps.extend(it.next()),
                 "--expect" => {
                     expect_standard = it.next().map(|v| v == "standard").unwrap_or(false);
                 }
@@ -86,8 +86,8 @@ impl Args {
                 }
                 "-h" | "--help" => {
                     eprintln!(
-                        "usage: qf-aead-wire-proof --pcap <file> --keylog <file> \
-                         [--privdump <file>] [--port N] [--expect private|standard]"
+                        "usage: qf-aead-wire-proof --pcap <file> --keylog <file>... \
+                         [--privdump <file>]... [--port N] [--expect private|standard]"
                     );
                     std::process::exit(2);
                 }
@@ -96,8 +96,8 @@ impl Args {
         }
         Self {
             pcap: pcap.unwrap_or_else(|| fatal("missing --pcap")),
-            keylog: keylog.unwrap_or_else(|| fatal("missing --keylog")),
-            privdump: privdump.unwrap_or_default(),
+            keylogs: if keylogs.is_empty() { fatal("missing --keylog") } else { keylogs },
+            privdumps,
             port,
             expect_standard,
         }
@@ -309,15 +309,23 @@ impl Secrets {
     }
 }
 
-fn parse_keylog(path: &str) -> Secrets {
+/// Read one file per peer. A missing file is an error because it would otherwise look like missing keys.
+fn read_all(paths: &[String]) -> String {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::read_to_string(path).unwrap_or_else(|e| fatal(&format!("read {path}: {e}")))
+        })
+        .collect()
+}
+
+fn parse_keylog(text: &str) -> Secrets {
     let mut map = HashMap::new();
-    if let Ok(text) = std::fs::read_to_string(path) {
-        for line in text.lines() {
-            let mut it = line.split_whitespace();
-            if let (Some(label), Some(_random), Some(secret)) = (it.next(), it.next(), it.next()) {
-                if let Some(bytes) = hex_decode(secret) {
-                    map.entry(label.to_string()).or_insert(bytes);
-                }
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        if let (Some(label), Some(_random), Some(secret)) = (it.next(), it.next(), it.next()) {
+            if let Some(bytes) = hex_decode(secret) {
+                map.entry(label.to_string()).or_insert(bytes);
             }
         }
     }
@@ -341,14 +349,9 @@ struct PrivateInstall {
     consistent: bool,
 }
 
-fn parse_private_dump(path: &str) -> PrivateInstall {
+fn parse_private_dump(text: &str) -> Result<PrivateInstall, String> {
     let mut inst = PrivateInstall { consistent: true, ..Default::default() };
-    if path.is_empty() {
-        return inst;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return inst;
-    };
+    let mut installs = std::collections::HashSet::new();
     // Cross-check material between peers: client.write must equal server.read
     // (same direction), client.read must equal server.write.
     let mut client_write: Option<(Vec<u8>, Vec<u8>, u64)> = None;
@@ -366,6 +369,16 @@ fn parse_private_dump(path: &str) -> PrivateInstall {
                     kv.insert(k, v);
                 }
             }
+        }
+        // A record that is cut off or repeated cannot prove which keys were installed.
+        if kv.get("format") != Some(&"2") || !text.ends_with('\n') || !kv.contains_key("context_hash") {
+            return Err("private dump: truncated or unsupported record".into());
+        }
+        if !matches!(role, "client" | "server") {
+            return Err("private dump: record without a known role".into());
+        }
+        if !installs.insert((role, kv.get("epoch").copied())) {
+            return Err(format!("private dump: repeated {role} install for one epoch"));
         }
         if let Some(f) = kv.get("family") {
             inst.family = match *f {
@@ -425,13 +438,50 @@ fn parse_private_dump(path: &str) -> PrivateInstall {
         inst.s2c_boundary = b;
     }
     // Consistency only provable when both peers dumped.
-    inst.consistent = match (&client_write, &server_read, &server_write, &client_read) {
+    inst.consistent &= match (&client_write, &server_read, &server_write, &client_read) {
         (Some(cw), Some(sr), Some(sw), Some(cr)) => {
             cw.0 == sr.0 && cw.1 == sr.1 && sw.0 == cr.0 && sw.1 == cr.1
         }
         _ => true,
     };
-    inst
+    Ok(inst)
+}
+
+#[cfg(test)]
+mod private_dump_tests {
+    use super::parse_private_dump;
+
+    fn record(role: &str, epoch: u32, keys: [&str; 2], root: &str) -> String {
+        format!(
+            "format=2 role={role} epoch={epoch} family=aegis write_key={} write_iv=01 read_key={} \
+             read_iv=01 write_boundary=5 read_boundary=6 schedule_root={root} context_hash=cc\n",
+            keys[0], keys[1]
+        )
+    }
+
+    #[test]
+    fn accepts_matching_peers() {
+        let text = record("client", 1, ["aa", "bb"], "0f") + &record("server", 1, ["bb", "aa"], "0f");
+        let install = parse_private_dump(&text).expect("valid");
+        assert!(install.consistent);
+        assert_eq!(install.c2s_key.as_deref(), Some(&[0xaa][..]));
+    }
+
+    #[test]
+    fn keeps_a_root_mismatch_visible_when_packet_keys_match() {
+        let text = record("client", 1, ["aa", "bb"], "0f") + &record("server", 1, ["bb", "aa"], "0e");
+        assert!(!parse_private_dump(&text).expect("parsed").consistent);
+    }
+
+    #[test]
+    fn rejects_truncated_repeated_and_anonymous_records() {
+        let one = record("client", 1, ["aa", "bb"], "0f");
+        assert!(parse_private_dump(one.trim_end()).is_err());
+        assert!(parse_private_dump(&(one.clone() + &one)).is_err());
+        assert!(parse_private_dump(&record("other", 1, ["aa", "bb"], "0f")).is_err());
+        assert!(parse_private_dump(&one.replace("format=2 ", "")).is_err());
+        assert!(parse_private_dump("").expect("no dump").c2s_key.is_none());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +491,6 @@ fn parse_private_dump(path: &str) -> PrivateInstall {
 struct DirectionKeys {
     open: RingAesGcm128,
     hp: RingAesHp,
-    hp_key: [u8; 16],
 }
 
 impl DirectionKeys {
@@ -453,7 +502,7 @@ impl DirectionKeys {
         let mut hp_arr = [0u8; 16];
         hp_arr.copy_from_slice(&hp_bytes);
         let hp = RingAesHp::from_key(&hp_arr).ok()?;
-        Some(Self { open, hp, hp_key: hp_arr })
+        Some(Self { open, hp })
     }
 }
 
@@ -1122,11 +1171,10 @@ fn analyze_short(packet: &[u8], c2s: bool, state: &mut State, report: &mut Repor
             packet.len()
         ),
         None => println!(
-            "  1rtt {dir_name} pn={pn} failed every available key (b0={b0:02x} kp={key_phase} pn_len={pn_len} pkt_len={} sample={} trunc={} hp={} ver={:08x})",
+            "  1rtt {dir_name} pn={pn} failed every available key (b0={b0:02x} kp={key_phase} pn_len={pn_len} pkt_len={} sample={} trunc={} ver={:08x})",
             packet.len(),
             hex::encode(sample),
             truncated_to_u64(&pn_bytes, pn_len),
-            hex::encode(std_keys.hp_key),
             version,
         ),
     }

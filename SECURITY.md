@@ -52,7 +52,7 @@ The following areas are in scope:
 
 QuicFuscate is a VPN/obfuscation tool. Security-critical design decisions are documented in `docs/DOCUMENTATION.md`. The codebase uses:
 
-- Packet protection: rustls AES-128-GCM for the handshake, Initial, header protection, and every stealth mode. Performance mode uses libaegis AEGIS-128L for the authenticated 1-RTT payload only. There is no MORUS owner and no CPU selector among AEGIS widths.
+- Packet protection: rustls AES-128-GCM protects the Initial and Handshake packets and the packet headers in every mode. The authenticated 1-RTT payload uses AES-128-GCM in `stealth`, `Stealth MAX` and `dynamic`, and libaegis AEGIS-128L in `off` and `performance`. `manual` lets the operator choose. There is no MORUS owner and no CPU selector among AEGIS widths.
 - Argon2id for admin password hashing
 - SHA-256 for QKey token verification
 - 0-RTT anti-replay via strike register (RFC 8446 Section 8)

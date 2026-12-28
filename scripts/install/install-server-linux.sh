@@ -412,7 +412,7 @@ main() {
   fi
   if [[ ! -f "$assets/index.html" ]]; then
     echo "error: admin web assets missing: $assets/index.html" >&2
-    echo "hint: run ./scripts/build/build-web-admin.sh first, or pass --assets PATH" >&2
+    echo "hint: run bun scripts/qf.js package admin first, or pass --assets PATH" >&2
     exit 1
   fi
   validate_account_state "quicfuscate" "quicfuscate"

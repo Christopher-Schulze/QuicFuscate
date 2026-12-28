@@ -913,6 +913,7 @@ impl RustlsProviderImpl {
         };
 
         let mut config = config;
+        #[cfg(feature = "wire-proof")]
         if std::env::var_os("SSLKEYLOGFILE").is_some() {
             config.key_log = Arc::new(rustls::KeyLogFile::new());
         }
@@ -970,6 +971,7 @@ impl RustlsProviderImpl {
                 .map_err(|e| ConnectionError::TlsError(format!("Cert error: {}", e)))?;
 
         let mut config = config;
+        #[cfg(feature = "wire-proof")]
         if std::env::var_os("SSLKEYLOGFILE").is_some() {
             config.key_log = Arc::new(rustls::KeyLogFile::new());
         }
@@ -1238,6 +1240,7 @@ impl RustlsProviderImpl {
                 .with_client_cert_resolver(no_client_certificate())
         };
         let mut cfg = cfg;
+        #[cfg(feature = "wire-proof")]
         if std::env::var_os("SSLKEYLOGFILE").is_some() {
             cfg.key_log = Arc::new(rustls::KeyLogFile::new());
         }

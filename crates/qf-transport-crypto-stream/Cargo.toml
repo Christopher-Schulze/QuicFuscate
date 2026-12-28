@@ -8,4 +8,3 @@ publish = false
 
 [dependencies]
 qf-error = { path = "../qf-error" }
-log = "0.4"

@@ -98,16 +98,13 @@ aligned_box = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "logging", "std"] }
 rustls-native-certs = "0.8"
 rcgen = { version = "0.13", optional = true }
-time = { version = "0.3", optional = true }
 webpki-roots = "0.26"
 rand = "0.9"
 fastrand = "2"
 log = "0.4"
 env_logger = "0.11.3"
 url = "2.5.0"
-crossbeam = "0.8"
 crossbeam-channel = "0.5"
-crossbeam-queue = "0.3"
 crossbeam-utils = "0.8"
 parking_lot = "0.12"
 arc-swap = "1"
@@ -118,11 +115,8 @@ http-body-util = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
-getrandom = "0.2"
 libc = "0.2"
 sha2 = "0.10"
-hmac = "0.12"
-hkdf = "0.12"
 toml = "0.8"
 sysinfo = "0.35"
 socket2 = "0.5"
@@ -136,16 +130,12 @@ zstd = "0.13"
 zstd-sys = { version = "2.0.16", optional = true }
 hex = "0.4"
 aegis = { version = "=0.9.18", optional = true }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-maxminddb = { version = "0.29", optional = true }
+maxminddb = { version = "0.35", optional = true }
 maybenot = "2.2.2"
 maybenot-simulator = { version = "2.2.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring = { version = "0.7", optional = true }
-
-[target.'cfg(not(windows))'.dependencies]
-sha2-asm = "0.6.4"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -190,7 +180,7 @@ default = ["client", "server", "rate_limiter", "io_uring"]
 
 # --- Role features ---
 client = []
-server = ["rcgen", "time", "maxminddb", "qf-pki/rcgen"]
+server = ["rcgen", "maxminddb", "qf-pki/rcgen"]
 
 # --- Runtime / transport features ---
 io_uring = ["dep:io-uring"]
@@ -207,7 +197,7 @@ unsafe_rust = []
 zero_copy_dgram = []
 
 # --- Dev / cert features ---
-dev-certs = ["rcgen", "time", "qf-pki/rcgen"]
+dev-certs = ["rcgen", "qf-pki/rcgen"]
 
 # --- Platform features ---
 tun-windows = []
@@ -230,6 +220,9 @@ aead-bakeoff = ["dep:aegis"]
 advanced-aead = []
 rustls-aws-lc = ["rustls/aws-lc-rs"]
 masque-tests = []
+# TLS and private packet key export for the packet-capture proof. Never part of
+# default, a meta feature or any packaged build.
+wire-proof = []
 tun-tests = []
 simd-selfcheck = []
 
@@ -269,6 +262,22 @@ path = "src/main.rs"
 [[bin]]
 name = "quicfuscate-ctl"
 path = "src/bin/quicfuscate-ctl.rs"
+
+# Developer binaries are declared so an ordinary build does not compile them.
+[[bin]]
+name = "harness"
+path = "src/bin/harness.rs"
+required-features = ["process-probes"]
+
+[[bin]]
+name = "qf-audit-probe"
+path = "src/bin/qf-audit-probe.rs"
+required-features = ["process-probes"]
+
+[[bin]]
+name = "qf-aead-wire-proof"
+path = "src/bin/qf-aead-wire-proof.rs"
+required-features = ["wire-proof"]
 
 [[bin]]
 name = "qf-privilege-probe"

@@ -1194,7 +1194,7 @@ struct SharedArgs {
     #[clap(long, value_enum, default_value = "bbr3")]
     cc_algorithm: CcAlgorithm,
 
-    /// Enable TUN bridging (experimental)
+    /// Carry VPN traffic through a TUN device. Without it a server only answers the handshake
     #[clap(long)]
     tun: bool,
 

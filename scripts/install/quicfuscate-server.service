@@ -17,7 +17,10 @@ EnvironmentFile=/etc/quicfuscate/quicfuscate.env
 # Every expansion is quoted. Unquoted ${VAR} in ExecStart is split on whitespace by systemd, so a
 # path containing a space would become two arguments and the unit would start with different
 # arguments than the installer reported. "${VAR}" always expands to exactly one argument.
+# `--tun` is what makes this a VPN server. Without it the process only answers the handshake and the
+# admin panel, and assigns no tunnel address. It needs /dev/net/tun and CAP_NET_ADMIN.
 ExecStart=/usr/local/bin/quicfuscate server \
+  --tun \
   --listen "${QUICFUSCATE_LISTEN}" \
   --cert "${QUICFUSCATE_CERT}" \
   --key "${QUICFUSCATE_KEY}" \

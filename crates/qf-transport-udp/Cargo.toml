@@ -20,4 +20,3 @@ sysinfo = "0.35"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 log = "0.4"
-socket2 = "0.5"

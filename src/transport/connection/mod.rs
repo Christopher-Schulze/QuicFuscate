@@ -34,6 +34,8 @@ mod pmtu;
 mod recv;
 mod send;
 mod state;
+#[cfg(feature = "wire-proof")]
+mod wire_proof;
 
 pub(crate) use pmtu::FecCallbackFeedback;
 use pmtu::{
