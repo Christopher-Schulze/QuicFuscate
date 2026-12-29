@@ -39,8 +39,9 @@ pub use qf_transport_cc::cc::Algorithm as CcAlgorithm;
 pub use qf_transport_version::QuicVersion;
 pub use qkey::{
     authenticated_transcript_hash_from_token_hex,
-    authenticated_transcript_hash_from_verifier_hash_hex, generate, id, parse, QKeyConfig,
-    QKeyError, QKeyToken, QKEY_PREFIX,
+    authenticated_transcript_hash_from_verifier_hash_hex, generate, id, initial_token,
+    is_hidden_id_of, parse, token_sha256_hex, QKeyConfig, QKeyError, QKeyToken, HIDDEN_ID_LEN,
+    QKEY_PREFIX,
 };
 
 /// Failure returned while loading, parsing, or validating the aggregate engine configuration.
@@ -651,6 +652,9 @@ pub struct ConnectionConfig {
     /// QKey id (public identifier, client mode only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qkey_id: Option<String>,
+    /// The QKey says that its server understands a hidden ID (client mode only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub qkey_hidden_id: bool,
     /// Connection idle timeout in milliseconds.
     pub idle_timeout_ms: u64,
     /// Enable 0-RTT early data.
@@ -691,6 +695,7 @@ impl Default for ConnectionConfig {
             sni: String::new(),
             qkey_token: None,
             qkey_id: None,
+            qkey_hidden_id: false,
             idle_timeout_ms: 30_000,
             enable_0rtt: false,
             max_streams_bidi: 100,

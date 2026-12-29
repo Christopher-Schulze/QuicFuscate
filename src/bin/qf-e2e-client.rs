@@ -443,10 +443,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("QKey bearer token must be exactly 64 hexadecimal characters")?;
     let token_hex = qkey::QKeyToken::new(token_hex.to_lowercase());
     let qkey_id = qkey::id(&qkey_value);
-    let initial_token = initial_token.as_deref().unwrap_or(&qkey_id).trim().to_ascii_lowercase();
-    if initial_token.len() != 12 || !initial_token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("QKey Initial token must be exactly 12 hexadecimal characters".into());
-    }
+    let initial_token = match initial_token.as_deref().map(str::trim) {
+        Some(id) if id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            id.to_ascii_lowercase().into_bytes()
+        }
+        Some(_) => {
+            return Err("QKey Initial token must be exactly 12 hexadecimal characters".into())
+        }
+        None => qkey::initial_token(
+            &qkey_id,
+            Some(token_hex.as_ref()),
+            qkey_cfg.hidden_id,
+            quicfuscate::transport::rand::rand_bytes,
+        ),
+    };
     let mut transport = Config::new_with_version(PROTOCOL_VERSION)
         .map_err(|e| format!("transport config init failed: {e:?}"))?;
     if let Some(path) = ca_file.as_deref() {
@@ -454,7 +464,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .load_verify_locations_from_file(path)
             .map_err(|error| format!("failed to load CA file {path}: {error}"))?;
     }
-    transport.set_initial_token(Some(initial_token.as_bytes().to_vec()));
+    transport.set_initial_token(Some(initial_token.clone()));
 
     let stealth_config = StealthConfig::performance();
     let fec_config = FecConfig::default();
@@ -556,7 +566,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .map_err(|e| format!("parse header failed: {e:?}"))?;
                         if hdr.ty == quicfuscate::transport::PacketType::Initial {
                             let got = hdr.token.unwrap_or_default();
-                            if got.as_slice() != initial_token.as_bytes() {
+                            if got != initial_token {
                                 return Err("initial token mismatch".into());
                             }
                             checked_token = true;

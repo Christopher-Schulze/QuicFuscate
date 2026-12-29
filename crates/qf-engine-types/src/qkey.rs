@@ -150,6 +150,10 @@ pub struct QKeyConfig {
     /// QKey authentication token (hex, optional).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<QKeyToken>,
+    /// The server understands a hidden QKey ID, see [`initial_token`]. Not part of the
+    /// checksum, because clients up to 0.6.1 would then refuse the key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_id: bool,
     /// Checksum string (`s256:<8-hex>` for newly generated keys).
     #[serde(rename = "m")]
     pub md5: String,
@@ -165,6 +169,7 @@ impl QKeyConfig {
             fec: None,
             extra: None,
             token: None,
+            hidden_id: false,
             md5: String::new(),
         };
         config.update_checksum();
@@ -210,6 +215,12 @@ impl QKeyConfig {
     pub fn with_extra(mut self, extra: &str) -> Self {
         self.extra = Some(extra.to_string());
         self.update_checksum();
+        self
+    }
+
+    /// State that the server understands a hidden QKey ID.
+    pub fn with_hidden_id(mut self) -> Self {
+        self.hidden_id = true;
         self
     }
 
@@ -293,6 +304,68 @@ pub fn id(qkey: &str) -> String {
     }
     let hex = format!("{:x}", hasher.finalize());
     hex.chars().take(12).collect()
+}
+
+/// Bytes of an Initial token that hides the QKey ID.
+pub const HIDDEN_ID_LEN: usize = 64;
+const HIDDEN_ID_PROOF_LEN: usize = 10;
+
+/// Token of the first packet, by which the server finds the QKey before the TLS
+/// handshake. Anyone on the path can read it.
+///
+/// A hidden ID is random except for a short proof that only the holder of the QKey can
+/// make, so it differs in every connection and says nothing to others. Servers up to
+/// 0.6.1 know only the plain ID, which is the same in every connection.
+pub fn initial_token(
+    id: &str,
+    token_hex: Option<&str>,
+    hidden_id: bool,
+    fill_random: impl FnOnce(&mut [u8]),
+) -> Vec<u8> {
+    let secret = token_hex.filter(|_| hidden_id).and_then(token_sha256_hex);
+    let Some(secret) = secret else {
+        return id.trim().as_bytes().to_vec();
+    };
+    let mut token = vec![0u8; HIDDEN_ID_LEN];
+    let (random, proof) = token.split_at_mut(HIDDEN_ID_LEN - HIDDEN_ID_PROOF_LEN);
+    fill_random(random);
+    proof.copy_from_slice(&hidden_id_proof(&secret, random));
+    token
+}
+
+/// Whether a hidden ID was made with the QKey whose token has this SHA-256 hash.
+pub fn is_hidden_id_of(token: &[u8], token_sha256_hex: &str) -> bool {
+    token.len() == HIDDEN_ID_LEN && {
+        let (random, proof) = token.split_at(HIDDEN_ID_LEN - HIDDEN_ID_PROOF_LEN);
+        proof == hidden_id_proof(token_sha256_hex, random)
+    }
+}
+
+fn hidden_id_proof(token_sha256_hex: &str, random: &[u8]) -> [u8; HIDDEN_ID_PROOF_LEN] {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::new()
+        .chain_update(b"quicfuscate hidden id")
+        .chain_update(token_sha256_hex.as_bytes())
+        .chain_update(random)
+        .finalize();
+    let mut proof = [0u8; HIDDEN_ID_PROOF_LEN];
+    proof.copy_from_slice(&hash[..HIDDEN_ID_PROOF_LEN]);
+    proof
+}
+
+/// SHA-256 over the 32 token bytes, as the server stores it. `None` for a malformed token.
+pub fn token_sha256_hex(token_hex: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let (pairs, rest) = token_hex.trim().as_bytes().as_chunks::<2>();
+    if pairs.len() != 32 || !rest.is_empty() {
+        return None;
+    }
+    let mut token = qf_common::secret::SecretBytes::zeroed(32, "qkey_decoded_token");
+    for (byte, pair) in token.as_mut_slice().iter_mut().zip(pairs) {
+        let digit = |value: u8| char::from(value).to_digit(16);
+        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+    }
+    Some(format!("{:x}", Sha256::digest(token.as_slice())))
 }
 
 /// Generate a compact QKey string from an already validated configuration value.

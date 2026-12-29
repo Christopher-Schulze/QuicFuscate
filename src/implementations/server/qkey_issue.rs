@@ -193,7 +193,8 @@ fn issue_qkey(
         .with_stealth(stealth)
         .with_fec(fec)
         .with_extra(&extra)
-        .with_owned_token(token);
+        .with_owned_token(token)
+        .with_hidden_id();
     let qkey_value = qkey::generate(&config);
     let token = config.token.take().ok_or_else(|| "Generated QKey missing token".to_string())?;
     let QKeyEntry { created_at, expires_at, .. } = registry

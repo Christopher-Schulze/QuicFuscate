@@ -136,6 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.connection.sni = qk.sni.clone();
     cfg.connection.qkey_token = qk.token.clone();
     cfg.connection.qkey_id = Some(qkey::id(&qkey_value));
+    cfg.connection.qkey_hidden_id = qk.hidden_id;
 
     if let Some(ref stealth) = qk.stealth {
         cfg.stealth.mode = map_stealth_mode(stealth);

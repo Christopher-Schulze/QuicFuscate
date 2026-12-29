@@ -475,3 +475,23 @@ fn a_qkey_of_an_old_release_keeps_its_stealth_level() {
     }
     assert!(StealthMode::from_qkey_name("turbo").unwrap_err().contains("'turbo'"));
 }
+
+#[test]
+fn a_hidden_qkey_id_needs_the_mark_of_the_server_and_old_clients_can_read_the_key() {
+    let token = "ab".repeat(32);
+    let plain = QKeyConfig::new("vpn.example.com:4433", "vpn.example.com").with_token(&token);
+    let marked = plain.clone().with_hidden_id();
+    assert_eq!(plain.md5, marked.md5, "clients up to 0.6.1 check only the old fields");
+    assert!(!parse(&generate(&plain)).unwrap().hidden_id);
+    assert!(parse(&generate(&marked)).unwrap().hidden_id);
+
+    let make =
+        |token, hidden| initial_token("0123456789ab", token, hidden, |random| random.fill(7));
+    assert_eq!(make(Some(&token), false), b"0123456789ab");
+    assert_eq!(make(None, true), b"0123456789ab", "nothing can be proven without a token");
+    let hidden = make(Some(&token), true);
+    let hash = token_sha256_hex(&token).unwrap();
+    assert!(is_hidden_id_of(&hidden, &hash));
+    assert!(!is_hidden_id_of(&hidden, &token_sha256_hex(&"cd".repeat(32)).unwrap()));
+    assert!(!is_hidden_id_of(&hidden[1..], &hash));
+}

@@ -422,18 +422,25 @@ impl QKeyRegistry {
         Ok(())
     }
 
-    /// Look up a record by Initial packet token value, which must be a 12-char
-    /// QKey identifier (case-insensitive hex).
+    /// Find the record that the token of an Initial packet names: by a hidden ID, or by
+    /// the plain 12-character ID of clients up to 0.6.1.
     pub fn lookup_initial_id_token(&mut self, token: &[u8]) -> Option<QKeyRecord> {
         #[cfg(any(test, feature = "rust-tests"))]
         {
             self.initial_lookup_count = self.initial_lookup_count.saturating_add(1);
         }
-        let id = normalize_initial_id_token(token)?;
+        let plain_id = normalize_initial_id_token(token);
+        if plain_id.is_none() && token.len() != qf_engine_types::HIDDEN_ID_LEN {
+            return None;
+        }
         let now = current_epoch_secs(&self.clock).ok()?;
         self.entries
             .iter()
-            .find(|entry| entry.id == id && !is_expired(entry.expires_at, now))
+            .filter(|entry| !is_expired(entry.expires_at, now))
+            .find(|entry| match &plain_id {
+                Some(id) => entry.id == *id,
+                None => qf_engine_types::is_hidden_id_of(token, &entry.token_sha256),
+            })
             .cloned()
     }
 
@@ -490,16 +497,7 @@ fn current_epoch_secs(clock: &crate::time_source::ProtocolClock) -> Result<u64, 
 
 /// Hash a 64-char hex token string by decoding to 32 binary bytes first, then SHA256.
 pub fn token_sha256_hex_from_token_hex(token_hex: &str) -> Option<String> {
-    let token_hex = token_hex.trim();
-    if token_hex.len() != 64 {
-        return None;
-    }
-    let mut binary = SecretBytes::zeroed(32, "qkey_decoded_token");
-    hex::decode_to_slice(token_hex, binary.as_mut_slice()).ok()?;
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(binary.as_slice());
-    Some(format!("{:x}", hasher.finalize()))
+    qf_engine_types::token_sha256_hex(token_hex)
 }
 
 /// Check if a token matches a stored hash.
@@ -696,6 +694,34 @@ mod tests {
 
         assert!(reg.lookup_initial_id_token(id.as_bytes()).is_none());
         assert!(reg.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hidden_id_finds_its_key_and_never_repeats() {
+        let mut registry = QKeyRegistry::new_in_memory(4, None);
+        let tokens = [mk_token_hex('a'), mk_token_hex('b')];
+        for token in &tokens {
+            registry
+                .insert(mk_qkey_with_token(token), token.clone().into(), None)
+                .expect("QKey insert");
+        }
+        for token in &tokens {
+            let id = qkey_id(&mk_qkey_with_token(token));
+            let make = |hidden| {
+                let random = crate::transport::rand::rand_bytes;
+                qf_engine_types::initial_token(&id, Some(token), hidden, random)
+            };
+            let (first, second) = (make(true), make(true));
+            assert_ne!(first, second);
+            for sent in [&first, &second, &make(false)] {
+                let found = registry.lookup_initial_id_token(sent).expect("known QKey");
+                assert_eq!(found.id, id);
+            }
+            let mut foreign = first;
+            foreign[0] ^= 1;
+            assert!(registry.lookup_initial_id_token(&foreign).is_none());
+        }
+        assert!(registry.lookup_initial_id_token(&[0u8; 64]).is_none());
     }
 
     #[test]

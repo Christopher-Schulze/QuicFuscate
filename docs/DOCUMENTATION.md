@@ -292,7 +292,7 @@ A QKey authenticates one client. The server creates it, and there is no supporte
 - Lifetime: `ttl_seconds` in the request, else `--qkey-ttl-secs`, else `QUICFUSCATE_QKEY_TTL_SECS`. The API maximum is 10 years. Expired entries are removed.
 - Capacity: 200 entries. Issuing more removes the oldest entry without a warning.
 - Revocation closes active sessions of that QKey. Revoked IDs are remembered for `QUICFUSCATE_REVOCATION_RETENTION_SECS`, default 90 days.
-- Order: the client sends the QKey ID as the QUIC Initial token and the secret token later in the encrypted HTTP/3 request. The token must arrive within 5 seconds after the handshake.
+- Order: the client names its QKey in the QUIC Initial token, see [QKey ID in the First Packet](#qkey-id-in-the-first-packet), and sends the secret token later in the encrypted HTTP/3 request. The token must arrive within 5 seconds after the handshake.
 
 Endpoint: every QKey contains the address that clients dial. The server takes it from `--public-address`, else from `[connection] public_address`, else from the listen address. A missing port means the listen port. A server that listens on a wildcard or loopback address refuses to issue a QKey until a public address is set. Clients reject QKeys with the endpoint `0.0.0.0` or `[::]` before they dial.
 
@@ -311,6 +311,16 @@ The key is configured only through environment variables, so it never appears in
 With a key, the registry uses an authenticated ChaCha20-Poly1305 envelope. A plaintext or older encrypted registry is migrated at startup. A wrong key, corrupt file, unsafe mode or I/O error stops startup or the change; there is no plaintext fallback. Without any key source the registry stays plaintext.
 
 Rotation: set the new key as current and the old key as previous, then restart. Startup rewrites the registry with the new key. Remove the previous key only after that restart and one successful registry change, then restart again.
+
+### QKey ID in the First Packet
+
+The server must know the QKey before the TLS handshake, and anyone on the path can read that first packet.
+
+- QKeys issued after 0.6.1 use a hidden ID: 64 bytes, of which 54 are random and 10 prove the QKey. It differs in every connection. Only the server can link it to a key.
+- Older QKeys, and clients up to 0.6.1, send the plain 12-character ID. It is the same in every connection, so an observer can link them. Issue a new QKey to change that.
+- The server accepts both. It checks a hidden ID against every key that is not expired, one hash each.
+
+A browser that never talked to a server sends no token at all. So the presence of a token remains visible, its content no longer says anything.
 
 ### Server Log File Setup
 
@@ -1820,7 +1830,7 @@ Blocklists, GeoIP and rate limits come first. Version negotiation is left to the
 
 Use a host that speaks HTTP/3 on UDP 443 and that you own or may relay to. The relay sends foreign packets from your server address and uses your bandwidth. The certificate that a prober sees is the one of the cover host, so clients should use a server name that fits it. That is not checked.
 
-Limits: a recorded Initial of a real client still names a valid QKey and is answered by this server. The QKey ID in the clear Initial is itself a marker (TODO-1094). How convincing the relay is against a real censor is not measured.
+Limits: a recorded Initial of a real client still names a valid QKey and is answered by this server. How convincing the relay is against a real censor is not measured.
 
 ## HTTP/3 and MASQUE Reference
 
@@ -1959,6 +1969,7 @@ A circuit sends the tunnel through one or more relays to an exit. Every hop is a
 | `sni` | none | Required, checked against the certificate |
 | `verify_peer`, `ca_file` | true, empty | As for a direct connection |
 | `qkey_id` | none | 12 hex characters |
+| `qkey_hidden_id` | `false` | Hide the QKey ID in the first packet. Only for QKeys of servers after 0.6.1; the desktop app and `--qkey` set it themselves |
 | `qkey_token_ref` | none | `env:NAME`, `file:PATH` or `keychain:service/account` (macOS) |
 | `role` | `exit` | `relay` for all hops except the last, which must be `exit` |
 | `connect_timeout_ms`, `idle_timeout_ms` | 10000, 30000 | Above 0 |
@@ -2347,7 +2358,7 @@ The server assigns addresses, DNS and MTU after it has authenticated the client.
 
 - The flow ID is the request stream ID divided by 4. A connection holds at most 10 flows per direction.
 - Each flow has one purpose: tunnel IP, next-hop UDP or control. Data on an unknown or unauthenticated flow is dropped.
-- The public QKey ID in the Initial selects the server record. The bearer is sent only after encryption, in the `x-qf-auth` header.
+- The Initial token selects the server record. The bearer is sent only after encryption, in the `x-qf-auth` header.
 - Each client may send only from its assigned addresses. Client-to-client unicast is denied by default.
 
 ### Framed HTTP/3 Fallback

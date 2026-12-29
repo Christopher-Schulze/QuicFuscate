@@ -11,7 +11,9 @@
 //! QKey-eyJyZW1vdGUiOiIxOTIuMTY4LjEuMTo0NDMzIiwic25pIjoiZXhhbXBsZS5jb20iLCJtZDUiOiJhM2YyYjhjOSJ9
 //! ```
 
-pub use qf_engine_types::{generate, id, parse, QKeyConfig, QKeyError, QKeyToken, QKEY_PREFIX};
+pub use qf_engine_types::{
+    generate, id, initial_token, parse, QKeyConfig, QKeyError, QKeyToken, QKEY_PREFIX,
+};
 
 #[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URLSAFE, Engine as _};

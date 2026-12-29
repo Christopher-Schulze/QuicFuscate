@@ -141,6 +141,7 @@ pub(super) fn outer_hop_fallback_config(
     fallback.connection.remote = legacy.remote;
     fallback.connection.sni = legacy.sni;
     fallback.connection.qkey_id = None;
+    fallback.connection.qkey_hidden_id = false;
     fallback.connection.qkey_token = None;
     fallback.connection.outer_hop = OuterHop::None;
     fallback.connection.outer_hop_relay = None;

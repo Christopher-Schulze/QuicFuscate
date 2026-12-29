@@ -155,10 +155,19 @@ impl ClientConnection {
             let sni = derive_sni(&config.connection.sni, remote_addr);
             let qkey_token =
                 config.connection.qkey_token.clone().filter(|token| !token.trim().is_empty());
-            let qkey_initial_token =
-                config.connection.qkey_id.as_ref().map(|id| id.as_bytes().to_vec()).or_else(|| {
-                    qkey_token.as_deref().map(|raw| qf_engine_types::id(raw.trim()).into_bytes())
-                });
+            let qkey_id = config
+                .connection
+                .qkey_id
+                .clone()
+                .or_else(|| qkey_token.as_deref().map(|raw| qf_engine_types::id(raw.trim())));
+            let qkey_initial_token = qkey_id.map(|id| {
+                qf_engine_types::initial_token(
+                    &id,
+                    qkey_token.as_deref(),
+                    config.connection.qkey_hidden_id,
+                    crate::transport::rand::rand_bytes,
+                )
+            });
             let connection = Self::build_core_connection(
                 config,
                 stealth_config,
@@ -280,6 +289,12 @@ impl ClientConnection {
             Some(token) => Some(token),
             None => resolve_qkey_token_reference(&hop.qkey_token_ref)?,
         };
+        let initial_token = qf_engine_types::initial_token(
+            &hop.qkey_id,
+            token.as_deref(),
+            hop.qkey_hidden_id,
+            crate::transport::rand::rand_bytes,
+        );
         let stealth_config =
             Self::apply_hop_stealth_policy(base_stealth_config, &hop.policy, index)?;
         let fec_config = Self::build_hop_fec_config(config, &hop.policy, index, hop_count)?;
@@ -298,7 +313,7 @@ impl ClientConnection {
             hop.idle_timeout_ms,
             hop_payload,
             token,
-            Some(hop.qkey_id.as_bytes().to_vec()),
+            Some(initial_token),
             // Nested circuits stack independent PTO owners per hop: bound the
             // backoff so a loss burst cannot compound into multi-second probe
             // gaps that stall tunneled flows (TODO-895 diagnosis).
@@ -561,13 +576,6 @@ impl ClientConnection {
         })
         .map_err(|e| EngineError::Config(format!("Migration policy invalid: {e}")))?;
 
-        if let Some(id) = config.connection.qkey_id.as_deref() {
-            let id = id.trim();
-            if !id.is_empty() {
-                tc.set_initial_token(Some(id.as_bytes().to_vec()));
-            }
-        }
-
         // CC algorithm
         match config.transport.cc_algorithm {
             qf_transport_cc::cc::Algorithm::Reno => {
@@ -722,6 +730,7 @@ pub(crate) fn legacy_circuit_config(
             verify_peer: config.connection.verify_peer,
             ca_file: config.connection.ca_file.clone(),
             qkey_id,
+            qkey_hidden_id: config.connection.qkey_hidden_id,
             qkey_token_ref: "runtime:legacy-connection".to_string(),
             qkey_token: Some(token),
             role: qf_engine_types::HopRole::Exit,

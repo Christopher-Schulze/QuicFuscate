@@ -377,17 +377,21 @@ pub(super) async fn run_client(
     );
     // Derive the QKey bearer token (x-qf-auth) from a supplied QKey string.
     // Servers that require a QKey reject clients without a valid token.
+    let mut hidden_id = false;
     let qkey_auth_token_hex = match qkey {
         Some(raw) if !raw.trim().is_empty() => match quicfuscate::engine::qkey::parse(raw.trim()) {
-            Ok(parsed) => match parsed.token.as_deref().map(str::trim) {
-                Some(tok) if !tok.is_empty() => {
-                    Some(quicfuscate::engine::qkey::QKeyToken::from(tok))
+            Ok(parsed) => {
+                hidden_id = parsed.hidden_id;
+                match parsed.token.as_deref().map(str::trim) {
+                    Some(tok) if !tok.is_empty() => {
+                        Some(quicfuscate::engine::qkey::QKeyToken::from(tok))
+                    }
+                    _ => {
+                        error!("supplied --qkey does not contain a token");
+                        return Err(std::io::Error::other("qkey missing token"));
+                    }
                 }
-                _ => {
-                    error!("supplied --qkey does not contain a token");
-                    return Err(std::io::Error::other("qkey missing token"));
-                }
-            },
+            }
             Err(e) => {
                 error!("failed to parse --qkey: {}", e);
                 return Err(std::io::Error::other("invalid qkey"));
@@ -395,9 +399,14 @@ pub(super) async fn run_client(
         },
         _ => None,
     };
-    // Compute the 12-char QKey ID for the QUIC Initial packet token.
-    let qkey_initial_token: Option<Vec<u8>> =
-        qkey.map(|raw| quicfuscate::engine::qkey::id(raw.trim()).into_bytes());
+    let qkey_initial_token = qkey.map(|raw| {
+        quicfuscate::engine::qkey::initial_token(
+            &quicfuscate::engine::qkey::id(raw.trim()),
+            qkey_auth_token_hex.as_deref(),
+            hidden_id,
+            quicfuscate::transport::rand::rand_bytes,
+        )
+    });
 
     let mut conn = match QuicFuscateConnection::new_client_with_runtime(
         host,

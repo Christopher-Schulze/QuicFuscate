@@ -1286,6 +1286,7 @@ fn build_client_engine_config_with_circuit(
     cfg.connection.sni = qk.server_name();
     cfg.connection.remote = qk.remote;
     cfg.connection.qkey_id = Some(qkey::id(qkey_trimmed));
+    cfg.connection.qkey_hidden_id = qk.hidden_id;
     let token_hex = qk
         .token
         .as_deref()
@@ -1344,6 +1345,7 @@ fn build_client_engine_config_with_circuit(
             hops.push(quicfuscate::engine::HopConfig {
                 label: hop.label.clone(),
                 sni: parsed.server_name(),
+                qkey_hidden_id: parsed.hidden_id,
                 endpoint: parsed.remote,
                 verify_peer: hop.verify_peer,
                 ca_file: hop.ca_file.clone(),
@@ -1379,6 +1381,7 @@ fn build_client_engine_config_with_circuit(
         cfg.connection.remote = legacy.remote;
         cfg.connection.sni = legacy.sni;
         cfg.connection.qkey_id = None;
+        cfg.connection.qkey_hidden_id = false;
         cfg.connection.qkey_token = None;
     }
     if let Some(alternate_circuit) = alternate_circuit {

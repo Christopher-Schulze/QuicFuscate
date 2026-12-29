@@ -119,6 +119,9 @@ pub struct HopConfig {
     pub ca_file: String,
     /// Public QKey identifier for this hop.
     pub qkey_id: String,
+    /// The QKey says that its server understands a hidden ID.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub qkey_hidden_id: bool,
     /// Opaque keychain, secret-store, or environment reference. Never the bearer token itself.
     pub qkey_token_ref: String,
     /// Runtime-injected token resolved by a trusted native secret owner. Never serialized.
@@ -153,6 +156,7 @@ impl Default for HopConfig {
             verify_peer: true,
             ca_file: String::new(),
             qkey_id: String::new(),
+            qkey_hidden_id: false,
             qkey_token_ref: String::new(),
             qkey_token: None,
             role: HopRole::Exit,
