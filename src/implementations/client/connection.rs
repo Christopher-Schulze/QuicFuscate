@@ -107,6 +107,7 @@ impl ClientConnection {
                 EngineError::Config("validated circuit has no entry hop".to_string())
             })?;
             let entry_addr = configured_hop_endpoint(entry_hop, 0)?;
+            let outer_payload = config.transport.mtu.min(config.transport.max_udp_payload);
             let entry = Self::build_configured_circuit_hop(
                 config,
                 &stealth_config,
@@ -117,6 +118,7 @@ impl ClientConnection {
                 entry_hop,
                 0,
                 hop_count,
+                outer_payload,
             )?;
             let pending_hops = topology
                 .hops
@@ -125,6 +127,7 @@ impl ClientConnection {
                 .enumerate()
                 .skip(1)
                 .map(|(index, hop)| {
+                    let hop_payload = topology.hop_datagram_budget(outer_payload, index);
                     let config = config.clone();
                     let stealth_config = stealth_config.clone();
                     let runtime_owner = runtime_owner.clone();
@@ -141,6 +144,7 @@ impl ClientConnection {
                             &hop,
                             index,
                             hop_count,
+                            hop_payload,
                         )
                     }) as HopFactory
                 })
@@ -262,6 +266,7 @@ impl ClientConnection {
         hop: &qf_engine_types::HopConfig,
         index: usize,
         hop_count: usize,
+        hop_payload: u16,
     ) -> Result<QuicFuscateConnection, EngineError> {
         let remote_addr = configured_hop_endpoint(hop, index)?;
         let local_addr = if index == 0 {
@@ -275,14 +280,6 @@ impl ClientConnection {
             Some(token) => Some(token),
             None => resolve_qkey_token_reference(&hop.qkey_token_ref)?,
         };
-        let outer_payload = config.transport.mtu.min(config.transport.max_udp_payload);
-        let encapsulation = u16::try_from(index)
-            .ok()
-            .and_then(|depth| qf_engine_types::NESTED_MASQUE_OVERHEAD.checked_mul(depth))
-            .ok_or_else(|| EngineError::Config("circuit datagram budget overflow".to_string()))?;
-        let hop_payload = outer_payload
-            .checked_sub(encapsulation)
-            .ok_or_else(|| EngineError::Config("circuit datagram budget underflow".to_string()))?;
         let stealth_config = Self::apply_hop_stealth_policy(base_stealth_config, &hop.policy)?;
         let fec_config = Self::build_hop_fec_config(config, &hop.policy, index, hop_count)?;
         Self::build_core_connection(

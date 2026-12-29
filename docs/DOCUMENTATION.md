@@ -2037,7 +2037,7 @@ A circuit sends the tunnel through one or more relays to an exit. Every hop is a
 
 ### Circuit MTU Budget
 
-Each relay layer costs 108 bytes: 57 for FEC, 41 for the QUIC header and tag, 10 for the HTTP Datagram. The deepest hop must keep at least 1200 bytes, otherwise validation fails. The start value is the smaller of `transport.mtu` and `transport.max_udp_payload`. With 1500 bytes, three hops fit, even if `max_hops` is higher. Four hops need 1530 bytes.
+Each relay layer costs 51 bytes: 41 for the QUIC header and tag, 10 for the HTTP Datagram. A relay with `policy.fec_mode = "auto"` costs 57 bytes more. The deepest hop must keep at least 1200 bytes, otherwise validation fails. The start value is the smaller of `transport.mtu` and `transport.max_udp_payload`. With 1500 bytes, six hops fit without FEC on the relays, and three with it.
 
 If a carrier rejects an inner packet as too large, the runtime treats it like an ICMP "packet too big". It lowers the MTU of the inner connection, drops the packet and lets QUIC send the data again. When the carrier budget grows, normal MTU probing starts again.
 

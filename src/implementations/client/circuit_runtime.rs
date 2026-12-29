@@ -699,16 +699,9 @@ impl ClientDataPlane {
                     let active = self.hops.get(index);
                     let datagram_budget = active.map_or_else(
                         || {
-                            let depth = u16::try_from(index).unwrap_or(u16::MAX);
-                            self.physical()
-                                .conn
-                                .max_send_udp_payload_size()
-                                .saturating_sub(
-                                    usize::from(qf_engine_types::NESTED_MASQUE_OVERHEAD)
-                                        .saturating_mul(usize::from(depth)),
-                                )
-                                .try_into()
-                                .unwrap_or(qf_engine_types::MIN_INNER_QUIC_DATAGRAM)
+                            let outer = self.physical().conn.max_send_udp_payload_size();
+                            let outer = u16::try_from(outer).unwrap_or(u16::MAX);
+                            topology.hop_datagram_budget(outer, index)
                         },
                         |hop| {
                             u16::try_from(

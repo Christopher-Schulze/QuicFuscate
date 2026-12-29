@@ -1025,9 +1025,14 @@ impl QuicFuscateConnection {
 
     /// Largest nested QUIC datagram this connection will accept as a
     /// MASQUE carrier payload toward the next hop. Keeps the QUIC minimum
-    /// datagram guarantee even when the live path budget sits lower.
+    /// datagram guarantee even when the live path budget sits lower. A datagram
+    /// that leaves no room for a repair travels unprotected.
     pub fn next_hop_masque_payload_limit(&self) -> usize {
-        self.effective_masque_mtu().max(crate::transport::MIN_CLIENT_INITIAL_LEN)
+        self.conn
+            .effective_path_mtu()
+            .min(self.conn.max_send_udp_payload_size())
+            .saturating_sub(usize::from(qf_engine_types::NESTED_CARRIER_OVERHEAD))
+            .max(crate::transport::MIN_CLIENT_INITIAL_LEN)
     }
 
     /// Sends one opaque inner QUIC datagram without IP normalization.

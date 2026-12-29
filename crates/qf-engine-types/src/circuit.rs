@@ -18,9 +18,10 @@ pub const NESTED_FEC_OVERHEAD: u16 = qf_fec::wire::SOURCE_PACKET_OVERHEAD as u16
 pub const NESTED_QUIC_OVERHEAD: u16 = 41;
 /// Maximum HTTP Datagram type plus quarter-stream Flow-ID varints.
 pub const NESTED_HTTP_DATAGRAM_OVERHEAD: u16 = 10;
-/// Exact worst-case carrier overhead subtracted for every recursive MASQUE layer.
-pub const NESTED_MASQUE_OVERHEAD: u16 =
-    NESTED_FEC_OVERHEAD + NESTED_QUIC_OVERHEAD + NESTED_HTTP_DATAGRAM_OVERHEAD;
+/// Carrier overhead of one MASQUE layer without FEC.
+pub const NESTED_CARRIER_OVERHEAD: u16 = NESTED_QUIC_OVERHEAD + NESTED_HTTP_DATAGRAM_OVERHEAD;
+/// Carrier overhead of one MASQUE layer that may protect its packets.
+pub const NESTED_MASQUE_OVERHEAD: u16 = NESTED_FEC_OVERHEAD + NESTED_CARRIER_OVERHEAD;
 /// IPv4 minimum that assignment and TUN construction already reject below.
 const MIN_IPV4_TUN_MTU: u16 = 576;
 /// IPv6 minimum link MTU; assignment rejects a smaller advertised TUN.
@@ -362,18 +363,25 @@ impl CircuitConfig {
         &self,
         outer_udp_payload: u16,
     ) -> Result<u16, CircuitConfigError> {
-        let relay_layers = self.hops.len().saturating_sub(1);
-        let overhead = usize::from(NESTED_MASQUE_OVERHEAD).saturating_mul(relay_layers);
-        let budget = usize::from(outer_udp_payload).checked_sub(overhead).ok_or_else(|| {
-            CircuitConfigError("circuit encapsulation overhead exceeds UDP payload".to_string())
-        })?;
-        if budget < usize::from(MIN_INNER_QUIC_DATAGRAM) {
+        let budget = self.hop_datagram_budget(outer_udp_payload, self.hops.len().saturating_sub(1));
+        if budget < MIN_INNER_QUIC_DATAGRAM {
             return Err(CircuitConfigError(format!(
                 "circuit leaves {budget} bytes for the deepest QUIC datagram; at least {MIN_INNER_QUIC_DATAGRAM} are required"
             )));
         }
-        u16::try_from(budget)
-            .map_err(|_| CircuitConfigError("circuit datagram budget overflow".to_string()))
+        Ok(budget)
+    }
+
+    /// Largest QUIC datagram of the hop at `index` after the relays before it.
+    /// A relay without FEC reserves nothing for repairs. Relays have FEC off
+    /// unless their policy turns it on.
+    pub fn hop_datagram_budget(&self, outer_udp_payload: u16, index: usize) -> u16 {
+        self.hops.iter().take(index).fold(outer_udp_payload, |budget, relay| {
+            budget.saturating_sub(match relay.policy.fec_mode {
+                Some(crate::FecMode::Auto) => NESTED_MASQUE_OVERHEAD,
+                Some(crate::FecMode::Off) | None => NESTED_CARRIER_OVERHEAD,
+            })
+        })
     }
 
     /// Build the explicit VPN-contained direct-to-exit fallback retained beside a multi-hop
@@ -564,14 +572,27 @@ mod tests {
         assert_eq!(follow_live_inner_mtu(1413, 1202, true), 1280);
         assert_eq!(follow_live_inner_mtu(1413, 1202, false), 1202);
 
-        let circuit = CircuitConfig {
+        let relay = |id: &str| hop(&format!("{id}.example.com:4433"), id, HopRole::Relay);
+        let mut circuit = CircuitConfig {
             hops: vec![
-                hop("relay.example.com:4433", "000000000001", HopRole::Relay),
-                hop("exit.example.com:4433", "000000000002", HopRole::Exit),
+                relay("000000000001"),
+                relay("000000000002"),
+                relay("000000000003"),
+                hop("exit.example.com:4433", "000000000004", HopRole::Exit),
             ],
             ..CircuitConfig::default()
         };
-        assert_eq!(circuit.effective_inner_datagram_budget(1500).unwrap(), 1392);
+        let budgets = |circuit: &CircuitConfig| {
+            [0, 1, 2, 3].map(|index| circuit.hop_datagram_budget(1500, index))
+        };
+        assert_eq!(budgets(&circuit), [1500, 1449, 1398, 1347]);
+        assert_eq!(circuit.effective_inner_datagram_budget(1500), Ok(1347));
+
+        // The exit carries no further hop, so its own policy does not matter here.
+        circuit.hops[1].policy.fec_mode = Some(crate::FecMode::Auto);
+        circuit.hops[3].policy.fec_mode = Some(crate::FecMode::Auto);
+        assert_eq!(budgets(&circuit), [1500, 1449, 1341, 1290]);
+        assert!(circuit.effective_inner_datagram_budget(1400).is_err());
     }
 
     #[test]

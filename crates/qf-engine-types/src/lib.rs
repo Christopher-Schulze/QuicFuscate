@@ -18,8 +18,8 @@ pub use circuit::{
     follow_live_inner_mtu, inner_tun_mtu, CircuitConfig, CircuitConfigError,
     CircuitDiversityPolicy, HopConfig, HopEndpoint, HopPersonaConfig, HopPolicyOverrides, HopRole,
     DEFAULT_PRODUCT_HOPS, MAX_CIRCUIT_HOPS, MAX_CIRCUIT_HOP_LABEL_CHARS, MIN_INNER_QUIC_DATAGRAM,
-    NESTED_FEC_OVERHEAD, NESTED_HTTP_DATAGRAM_OVERHEAD, NESTED_MASQUE_OVERHEAD,
-    NESTED_QUIC_OVERHEAD,
+    NESTED_CARRIER_OVERHEAD, NESTED_FEC_OVERHEAD, NESTED_HTTP_DATAGRAM_OVERHEAD,
+    NESTED_MASQUE_OVERHEAD, NESTED_QUIC_OVERHEAD,
 };
 pub use config::{
     EngineConfig, EngineConfigBuilder, StealthFlags, StealthSection, StealthSettings,
