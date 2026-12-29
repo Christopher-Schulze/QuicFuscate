@@ -410,11 +410,17 @@ impl RouteState {
             wanted.target = default;
         }
         if wanted != current {
-            self.uninstall_route(&current)?;
-            // Remember the goal first, so a failed installation is retried.
-            self.servers[index].route = Some(wanted.clone());
             log::info!("physical network changed; moving the route to server {wanted}");
-            return self.install_route(&wanted).map(|_| ());
+            // Both routes stay recorded until the outcome is certain. A failure
+            // keeps the old goal, and the next network event tries again.
+            self.journal.write(&JournalEntry::Add(wanted.clone()))?;
+            let created = retry(|| self.platform.replace_route(&current, &wanted))?;
+            self.journal.write(&JournalEntry::Drop(current))?;
+            if !created {
+                self.journal.write(&JournalEntry::Drop(wanted.clone()))?;
+            }
+            self.servers[index].route = Some(wanted);
+            return Ok(());
         }
         self.platform.add_route(&current).map(|_| ())
     }

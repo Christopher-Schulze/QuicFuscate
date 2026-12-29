@@ -204,6 +204,19 @@ pub const MAX_STREAM_OVERHEAD: usize = 12;
 pub const MAX_STREAM_SIZE: u64 = 1 << 62;
 /// Maximum UDP datagrams emitted before yielding to receive-side work.
 pub const UDP_DATAGRAM_BURST_LIMIT: usize = 64;
+
+/// Whether a UDP socket is unusable for good. Any other error concerns one
+/// datagram or a network that can come back: a packet above the MTU of a changed
+/// route, or no route while the host switches networks. That is packet loss, and
+/// QUIC repairs it.
+pub fn is_socket_gone(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let gone = matches!(error.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK));
+    #[cfg(windows)]
+    let gone = error.raw_os_error() == Some(windows_sys::Win32::Networking::WinSock::WSAENOTSOCK);
+    gone
+}
+
 /// Requested kernel buffer per UDP direction for sustained tunnel traffic.
 pub const UDP_SOCKET_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 

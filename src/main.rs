@@ -258,6 +258,26 @@ async fn recv_connected_datagram(
     }
 }
 
+/// Send one datagram of an established connection. A refused one counts as lost.
+async fn send_or_lose_datagram(
+    socket: &tokio::net::UdpSocket,
+    data: &[u8],
+) -> Result<(), quicfuscate::engine::DataPlaneFault> {
+    match send_connected_datagram(socket, data).await {
+        Err(error) if quicfuscate::transport::is_socket_gone(&error) => {
+            Err(quicfuscate::engine::DataPlaneFault::TransportSend {
+                component: "standalone client UDP socket".to_string(),
+                error: error.to_string(),
+            })
+        }
+        Err(error) => {
+            log::debug!("datagram of {} bytes refused by the socket: {error}", data.len());
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
 #[cfg(unix)]
 async fn send_connected_datagram(
     socket: &tokio::net::UdpSocket,
@@ -466,28 +486,16 @@ async fn flush_connected_outgoing(
         let tail: SmallVec<
             [(&[u8], std::net::SocketAddr); quicfuscate::transport::UDP_DATAGRAM_BURST_LIMIT],
         > = spans[index..].iter().map(|&(start, len)| (&flat[start..start + len], peer)).collect();
-        match qf_transport_udp::send_batch_fd(fd, &tail) {
-            Ok(completed) => {
-                index += completed;
-                if index >= spans.len() {
-                    break;
-                }
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(error) => {
-                return Err(quicfuscate::engine::DataPlaneFault::TransportSend {
-                    component: "standalone client UDP socket".to_string(),
-                    error: error.to_string(),
-                });
+        // On an error the per-packet path below waits for writability, drops a
+        // refused datagram or reports a broken socket.
+        if let Ok(completed) = qf_transport_udp::send_batch_fd(fd, &tail) {
+            index += completed;
+            if index >= spans.len() {
+                break;
             }
         }
         let (start, len) = spans[index];
-        send_connected_datagram(socket, &flat[start..start + len]).await.map_err(|error| {
-            quicfuscate::engine::DataPlaneFault::TransportSend {
-                component: "standalone client UDP socket".to_string(),
-                error: error.to_string(),
-            }
-        })?;
+        send_or_lose_datagram(socket, &flat[start..start + len]).await?;
         index += 1;
     }
     Ok(())
@@ -509,12 +517,7 @@ async fn flush_connected_outgoing(
                 if let Some(diagnostics) = diagnostics.as_deref_mut() {
                     diagnostics.record_send_datagram(len);
                 }
-                send_connected_datagram(socket, &out[..len]).await.map_err(|error| {
-                    quicfuscate::engine::DataPlaneFault::TransportSend {
-                        component: "standalone client UDP socket".to_string(),
-                        error: error.to_string(),
-                    }
-                })?;
+                send_or_lose_datagram(socket, &out[..len]).await?;
                 telemetry!(quicfuscate::telemetry::BYTES_SENT.inc_by(len as u64));
             }
             Ok(_) => {

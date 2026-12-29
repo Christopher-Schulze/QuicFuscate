@@ -745,12 +745,7 @@ pub(super) fn contain_datagram_error(
     error: &std::io::Error,
     metrics: &Metrics,
 ) -> Result<(), DataPlaneFault> {
-    #[cfg(unix)]
-    let socket_gone = matches!(error.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK));
-    #[cfg(windows)]
-    let socket_gone =
-        error.raw_os_error() == Some(windows_sys::Win32::Networking::WinSock::WSAENOTSOCK);
-    if socket_gone {
+    if crate::transport::is_socket_gone(error) {
         return Err(DataPlaneFault::TransportSend {
             component: "server UDP socket".to_string(),
             error: error.to_string(),

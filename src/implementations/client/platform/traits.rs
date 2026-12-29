@@ -107,6 +107,15 @@ pub trait PlatformBackend: Send + Sync {
     /// is not an error and is left alone.
     fn remove_route(&self, route: &RouteConfig) -> Result<(), PlatformError>;
 
+    /// Give the destination of `old` the target of `new`. Platforms that can do it
+    /// in one step override this: in a gap, packets to the server would follow the
+    /// tunnel routes into the tunnel itself. Returns `false` like
+    /// [`Self::add_route`].
+    fn replace_route(&self, old: &RouteConfig, new: &RouteConfig) -> Result<bool, PlatformError> {
+        self.remove_route(old)?;
+        self.add_route(new)
+    }
+
     /// Current next hop for one address.
     ///
     /// `None` means the address needs no host route: it is delivered locally,

@@ -462,6 +462,16 @@ impl PlatformBackend for LinuxPlatform {
         }
     }
 
+    fn replace_route(&self, _old: &RouteConfig, new: &RouteConfig) -> Result<bool, PlatformError> {
+        let args = commands::route_args("replace", new);
+        let output = self.ip(&args)?;
+        if output.status.success() {
+            Ok(true)
+        } else {
+            Err(Self::ip_failure(&args, &output))
+        }
+    }
+
     fn route_to(&self, destination: IpAddr) -> Result<Option<RouteTarget>, PlatformError> {
         let args = ["route", "get", &destination.to_string()].map(str::to_string);
         let output = self.ip(&args)?;

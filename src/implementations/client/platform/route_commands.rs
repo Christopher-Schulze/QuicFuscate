@@ -33,7 +33,7 @@ pub(super) mod linux {
                 // The gateway comes from a route that already uses this link.
                 // Cloud hosts often reach it only through that link, not
                 // through a connected prefix.
-                if verb == "add" && !super::is_link_local(address) {
+                if verb != "del" && !super::is_link_local(address) {
                     args.push("onlink".to_string());
                 }
             }
@@ -337,6 +337,8 @@ mod tests {
         for (route, add, delete) in cases {
             assert_eq!(linux::route_args("add", &route).join(" "), add);
             assert_eq!(linux::route_args("del", &route).join(" "), delete);
+            let replace = add.replacen("route add", "route replace", 1);
+            assert_eq!(linux::route_args("replace", &route).join(" "), replace);
         }
     }
 

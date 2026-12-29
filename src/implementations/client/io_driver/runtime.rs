@@ -136,6 +136,26 @@ impl IoDriver {
         })
     }
 
+    /// Send one datagram. A refused one counts as lost, see
+    /// [`crate::transport::is_socket_gone`].
+    async fn send_or_lose(
+        &self,
+        socket: &UdpSocket,
+        data: &[u8],
+        component: &str,
+    ) -> Result<(), EngineError> {
+        match socket.send(data).await {
+            Err(error) if crate::transport::is_socket_gone(&error) => {
+                Err(self.transport_send_error(component, error))
+            }
+            Err(error) => {
+                log::debug!("{component}: datagram of {} bytes refused: {error}", data.len());
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+        }
+    }
+
     fn transport_receive_error(
         &self,
         component: &str,
@@ -341,10 +361,7 @@ impl IoDriver {
                 }
                 for &(start, len) in &scratch.spans[sent_prefix..] {
                     let payload = &scratch.flat[start..start + len];
-                    if let Err(e) = socket.send(payload).await {
-                        log::warn!("UDP send error during outbound flush: {}", e);
-                        return Err(self.transport_send_error("client inbound UDP flush", e));
-                    }
+                    self.send_or_lose(socket, payload, "client inbound UDP flush").await?;
                     flush_bytes += len as u64;
                     flush_packets += 1;
                 }
@@ -385,10 +402,7 @@ impl IoDriver {
                 }
             };
 
-            if let Err(e) = socket.send(&out[..written]).await {
-                log::warn!("UDP send error during outbound flush: {}", e);
-                return Err(self.transport_send_error("client inbound UDP flush", e));
-            }
+            self.send_or_lose(socket, &out[..written], "client inbound UDP flush").await?;
 
             self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
             let global = crate::instrumentation::global();
@@ -948,18 +962,7 @@ impl IoDriver {
                             continue;
                         }
                         let payload = &batch_flat[start..start + len];
-                        if let Err(e) = socket.send(payload).await {
-                            log::warn!("UDP send error: {}", e);
-                            if flush_packets > 0 {
-                                self.stats
-                                    .udp_packets_sent
-                                    .fetch_add(flush_packets, Ordering::Relaxed);
-                                let global = crate::instrumentation::global();
-                                global.transport.record_bytes_out(flush_bytes);
-                                global.transport.record_packets_out(flush_packets);
-                            }
-                            return Err(self.transport_send_error("client TUN UDP send", e));
-                        }
+                        self.send_or_lose(&socket, payload, "client TUN UDP send").await?;
                         flush_bytes += payload.len() as u64;
                         flush_packets += 1;
                     }
@@ -982,10 +985,12 @@ impl IoDriver {
                     // so short-lived and no-tun clients can complete connection setup.
                     if let Some(written) = self.poll_connection_send(&conn, &mut send_buf)? {
                         if written > 0 {
-                            if let Err(e) = socket.send(&send_buf[..written]).await {
-                                log::warn!("UDP send error (idle flush): {}", e);
-                                return Err(self.transport_send_error("client idle UDP flush", e));
-                            }
+                            self.send_or_lose(
+                                &socket,
+                                &send_buf[..written],
+                                "client idle UDP flush",
+                            )
+                            .await?;
                             self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
                             let global = crate::instrumentation::global();
                             global.transport.record_bytes_out(written as u64);
@@ -1009,18 +1014,17 @@ impl IoDriver {
                     // A nonblocking or interrupted read is a retryable idle state.
                     if let Some(written) = self.poll_connection_send(&conn, &mut send_buf)? {
                         if written > 0 {
-                            if let Err(e) = socket.send(&send_buf[..written]).await {
-                                log::warn!("UDP send error (error-path flush): {}", e);
-                                return Err(
-                                    self.transport_send_error("client read-error UDP flush", e)
-                                );
-                            } else {
-                                self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
-                                let global = crate::instrumentation::global();
-                                global.transport.record_bytes_out(written as u64);
-                                global.transport.record_packet_out();
-                                continue;
-                            }
+                            self.send_or_lose(
+                                &socket,
+                                &send_buf[..written],
+                                "client read-error UDP flush",
+                            )
+                            .await?;
+                            self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
+                            let global = crate::instrumentation::global();
+                            global.transport.record_bytes_out(written as u64);
+                            global.transport.record_packet_out();
+                            continue;
                         }
                     }
                     self.wait_tun_idle(&conn, Duration::from_millis(1), &tun_readable).await;
@@ -1099,7 +1103,7 @@ impl IoDriver {
             match recv {
                 Err(_) => {}
                 Ok(Err(e)) => {
-                    if e.kind() != std::io::ErrorKind::WouldBlock {
+                    if crate::transport::is_socket_gone(&e) {
                         log::warn!("UDP recv error: {}", e);
                         return Err(self.transport_receive_error("client UDP receive", e));
                     }
@@ -1121,7 +1125,7 @@ impl IoDriver {
                                 slots_used += 1;
                             }
                             Ok(_) => break,
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) if !crate::transport::is_socket_gone(&e) => break,
                             Err(e) => {
                                 log::debug!("UDP try_recv batch stop: {}", e);
                                 return Err(
@@ -1719,6 +1723,23 @@ mod assignment_close_tests {
             connection.lock().physical().conn.local_error(),
             Some(&crate::error::ConnectionError::CryptoBufferExceeded)
         );
+    }
+
+    /// The MTU shrinks when the route changes. That used to end the whole tunnel.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_datagram_is_lost_and_the_next_one_arrives() {
+        let sender = UdpSocket::bind("127.0.0.1:0").await.expect("sender");
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.expect("receiver");
+        sender.connect(receiver.local_addr().expect("address")).await.expect("connect");
+        let oversized = vec![0; 65_535];
+        assert!(sender.send(&oversized).await.is_err(), "larger than any UDP payload");
+
+        let driver = IoDriver::new(IoDriverConfig::default());
+        driver.send_or_lose(&sender, &oversized, "test").await.expect("counts as lost");
+        driver.send_or_lose(&sender, b"next", "test").await.expect("sent");
+        let mut received = [0; 16];
+        let length = receiver.recv(&mut received).await.expect("receive");
+        assert_eq!(&received[..length], b"next");
     }
 
     #[tokio::test(flavor = "current_thread")]
