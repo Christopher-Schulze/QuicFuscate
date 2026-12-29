@@ -1,4 +1,4 @@
-//! Pool lock, prefetch facade, auto-tuner and telemetry-refresh contracts.
+//! Pool lock, auto-tuner and telemetry-refresh contracts.
 
 use super::*;
 
@@ -40,49 +40,6 @@ fn test_pool_alloc_with_lock_blocks_disabled() {
     let block = pool.alloc();
     assert_eq!(block.len(), 4096);
     pool.free(block);
-}
-
-/// The facade is a hint, not a load. These inputs are exactly the classes the shared callers
-/// pass: an interior pointer, an empty-slice pointer, and a one-past-the-end pointer. None of
-/// them may fault, and none of them dereferences anything here.
-///
-/// This is a positive contract test. No invalid or dangling address is fabricated, so the
-/// test relies on no undefined behaviour.
-#[test]
-fn prefetch_accepts_every_shared_caller_pointer_class() {
-    for hint in [PrefetchHint::T0, PrefetchHint::T1] {
-        // Null is filtered before any architecture lane runs.
-        prefetch(std::ptr::null(), hint);
-
-        let buffer = [0u8; 128];
-        prefetch(buffer.as_ptr(), hint);
-        prefetch(buffer[64..].as_ptr(), hint);
-
-        // One past the end is a valid pointer to form and a legal prefetch target.
-        prefetch(unsafe { buffer.as_ptr().add(buffer.len()) }, hint);
-
-        // An empty slice yields a non-null, non-readable pointer. The old AArch64 lane read a
-        // byte through it; the current lanes must only hint.
-        let empty: &[u8] = &[];
-        prefetch(empty.as_ptr(), hint);
-
-        // A zero-length slice at the end of a live allocation is the UDP packet-start shape.
-        let tail: &[u8] = &buffer[buffer.len()..];
-        prefetch(tail.as_ptr(), hint);
-    }
-}
-
-/// Both hints must be accepted on every architecture. On x86_64 the locality strategy is a
-/// const generic, so a runtime hint value fails to compile; this exercises both arms of the
-/// match that resolves it.
-#[test]
-fn prefetch_hint_variants_are_both_dispatchable() {
-    let buffer = [7u8; 64];
-    prefetch(buffer.as_ptr(), PrefetchHint::T0);
-    prefetch(buffer.as_ptr(), PrefetchHint::T1);
-
-    let hints = [PrefetchHint::T0, PrefetchHint::T1];
-    assert_eq!(hints.len(), 2, "both locality tiers stay reachable through the facade");
 }
 
 /// Auto-tuner lifecycle. The worker is process-global, so these assertions run under the same

@@ -15,8 +15,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::optimize::{prefetch, PrefetchHint};
-
 const PATH_VALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_STREAM_RETRANSMIT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_ORIGINAL_TRANSMISSIONS: usize = 16 * 1024;
@@ -39,17 +37,11 @@ mod wire_proof;
 
 pub(crate) use pmtu::FecCallbackFeedback;
 use pmtu::{
-    prefetch_frame_parse_window, prefetch_recv_packet_buffer, trace_send_packet,
-    PathValidationOrigin, PendingPathFrame, PendingPathValidation, StreamTransmission,
-    MAX_PEER_MAX_DATA,
+    trace_send_packet, PathValidationOrigin, PendingPathFrame, PendingPathValidation,
+    StreamTransmission, MAX_PEER_MAX_DATA,
 };
 pub use state::Connection;
-#[cfg(feature = "zero_copy_dgram")]
-use state::DatagramBuffer;
-pub(crate) use state::DatagramEntry;
 use state::DatagramSendEntry;
-#[cfg(feature = "stream_ring_buffer")]
-pub use state::StreamRingBuffer;
 
 #[cfg(any(test, feature = "benches"))]
 pub use bench::{

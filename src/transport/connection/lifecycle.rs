@@ -256,12 +256,8 @@ impl Connection {
             queued_fec_frames: 0,
             fec_recv_queue: VecDeque::new(),
             received_fec_tag: None,
-            #[cfg(not(feature = "zero_copy_dgram"))]
             dgram_recv_freelist: Vec::new(),
-            #[cfg(not(feature = "zero_copy_dgram"))]
             dgram_send_freelist: Vec::new(),
-            #[cfg(feature = "zero_copy_dgram")]
-            dgram_pool: crate::optimize::global_pool(),
             dgram_send_max_size,
             timeout_count: 0,
             rtt: Duration::from_millis(0),
@@ -303,8 +299,6 @@ impl Connection {
             environment,
             conn_bytes_sent: 0,
             pending_control: VecDeque::new(),
-            #[cfg(feature = "stream_ring_buffer")]
-            stream_tx_scratch: Vec::new(),
             crypto: Arc::new(parking_lot::RwLock::new(packet::CryptoContext::default())),
             crypto_1rtt: arc_swap::ArcSwapOption::new(None),
             short_header_tag_reserve: 0,
@@ -425,10 +419,7 @@ impl Connection {
             let Some(stream) = self.streams.get(stream_id) else {
                 return false;
             };
-            #[cfg(not(feature = "stream_ring_buffer"))]
             let has_data = !stream.send_buf.is_empty();
-            #[cfg(feature = "stream_ring_buffer")]
-            let has_data = !stream.send_ring.is_empty();
             if has_data {
                 self.stream_ledger_has_capacity(1)
             } else {
@@ -594,10 +585,7 @@ impl Connection {
                     let stream =
                         self.streams.get(stream_id).ok_or(ConnectionError::InvalidState)?;
                     let cursor = Self::staged_stream_cursor(&mut fresh_cursors, *stream_id)?;
-                    #[cfg(not(feature = "stream_ring_buffer"))]
                     let available = stream.send_buf.len();
-                    #[cfg(feature = "stream_ring_buffer")]
-                    let available = stream.send_ring.len();
                     if cursor.2
                         || *offset != stream.send_off.saturating_add(cursor.1 as u64)
                         || data.len() > available.saturating_sub(cursor.1)
@@ -674,26 +662,12 @@ impl Connection {
                     let stream =
                         self.streams.get_mut(stream_id).ok_or(ConnectionError::InvalidState)?;
                     stream.send_off = stream.send_off.saturating_add(data.len() as u64);
-                    #[cfg(not(feature = "stream_ring_buffer"))]
                     stream.send_buf.drain(..data.len());
-                    #[cfg(feature = "stream_ring_buffer")]
-                    if !stream.send_ring.discard(data.len()) {
-                        return Err(ConnectionError::InvalidState);
-                    }
                     self.send_buffered_bytes = self.send_buffered_bytes.saturating_sub(data.len());
                     self.conn_bytes_sent = self.conn_bytes_sent.saturating_add(data.len() as u64);
                     self.stats.stream_sent_bytes =
                         self.stats.stream_sent_bytes.saturating_add(data.len() as u64);
-                    let emptied = {
-                        #[cfg(not(feature = "stream_ring_buffer"))]
-                        {
-                            stream.send_buf.is_empty()
-                        }
-                        #[cfg(feature = "stream_ring_buffer")]
-                        {
-                            stream.send_ring.is_empty()
-                        }
-                    };
+                    let emptied = stream.send_buf.is_empty();
                     if emptied {
                         self.remove_front_writable_stream(*stream_id);
                     }

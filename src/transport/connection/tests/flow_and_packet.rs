@@ -796,7 +796,6 @@ fn dgram_send_recv_roundtrip() {
     assert_eq!(c.dgram_send_queue_byte_size(), 10);
 }
 
-#[cfg(not(feature = "zero_copy_dgram"))]
 #[test]
 fn owned_datagram_insufficient_output_preserves_queue() {
     let mut c = make_conn();
@@ -831,145 +830,12 @@ fn zero_copy_dgram_byte_equivalence_for_accepted_payload() {
 
     c.dgram_send(&payload).expect("accepted DATAGRAM must enqueue");
     assert_eq!(c.dgram_send_queue_byte_size(), payload.len());
-    #[cfg(not(feature = "zero_copy_dgram"))]
     assert_eq!(c.dgram_send_queue.front().unwrap().data.as_slice(), payload.as_slice());
-    #[cfg(feature = "zero_copy_dgram")]
-    {
-        let front = c.dgram_send_queue.front().unwrap();
-        assert_eq!(&front.data[..front.len], payload.as_slice());
-    }
 
     c.enqueue_received_datagram(std::borrow::Cow::Borrowed(&payload));
     let mut received = vec![0u8; payload.len()];
     assert_eq!(c.dgram_recv(&mut received).unwrap(), payload.len());
     assert_eq!(received, payload);
-}
-
-#[cfg(feature = "zero_copy_dgram")]
-#[test]
-fn zero_copy_dgram_returns_pool_blocks_at_queue_boundaries() {
-    let mut c = make_conn();
-    c.enable_datagrams(16, 16);
-    let pool = Arc::new(crate::optimize::MemoryPool::new(2, 64));
-    c.dgram_pool = Arc::clone(&pool);
-    let before = pool.accounting_snapshot();
-
-    c.dgram_send(&[0xA5; 32]).expect("DATAGRAM enqueue must allocate one block");
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    c.dgram_purge_outgoing(|data| data[0] == 0xA5);
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    c.dgram_send(&[0x5A; 32]).expect("second DATAGRAM enqueue must allocate one block");
-    let mut output = [0u8; 128];
-    let (written, staged_class) =
-        c.maybe_stage_one_datagram_frame(&mut output, 0).expect("DATAGRAM serialization");
-    assert!(written > 0);
-    assert!(staged_class.is_some());
-    c.commit_staged_datagram_frame().expect("DATAGRAM commit");
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    c.dgram_send(&[0x3C; 32]).expect("teardown DATAGRAM enqueue");
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    drop(c);
-    assert_eq!(pool.accounting_snapshot(), before);
-}
-
-#[cfg(feature = "zero_copy_dgram")]
-#[test]
-fn zero_copy_dgram_receive_pop_vec_and_rejection_return_pool_blocks() {
-    let mut c = make_conn();
-    c.enable_datagrams(16, 16);
-    let pool = Arc::new(crate::optimize::MemoryPool::new(2, 64));
-    c.dgram_pool = Arc::clone(&pool);
-    let before = pool.accounting_snapshot();
-
-    let mut limited_send = make_conn();
-    limited_send.enable_datagrams(16, 1);
-    limited_send.dgram_pool = Arc::clone(&pool);
-    limited_send.dgram_send(&[0xC1; 8]).expect("first send queue slot");
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    assert!(matches!(limited_send.dgram_send(&[0xC2; 8]), Err(ConnectionError::DgramQueueFull)));
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    drop(limited_send);
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    c.enqueue_received_datagram(std::borrow::Cow::Borrowed(b"pop"));
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    let mut received = [0u8; 3];
-    assert_eq!(c.dgram_recv(&mut received).unwrap(), 3);
-    assert_eq!(&received, b"pop");
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    c.enqueue_received_datagram(std::borrow::Cow::Borrowed(b"vec"));
-    assert_eq!(c.dgram_recv_vec().unwrap(), b"vec");
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    let oversized = vec![0xF0; pool.block_size() + 1];
-    c.enqueue_received_datagram(std::borrow::Cow::Borrowed(&oversized));
-    assert_eq!(c.dgram_recv_queue_len(), 0);
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    drop(c);
-    assert_eq!(pool.accounting_snapshot(), before);
-
-    let mut limited_receive = make_conn();
-    limited_receive.enable_datagrams(1, 16);
-    limited_receive.dgram_pool = Arc::clone(&pool);
-    limited_receive.enqueue_received_datagram(std::borrow::Cow::Borrowed(b"one"));
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    limited_receive.enqueue_received_datagram(std::borrow::Cow::Borrowed(b"two"));
-    assert_eq!(limited_receive.dgram_recv_queue_len(), 1);
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-    drop(limited_receive);
-    assert_eq!(pool.accounting_snapshot(), before);
-}
-
-#[cfg(feature = "zero_copy_dgram")]
-#[test]
-fn zero_copy_dgram_rejects_payload_larger_than_pool_without_truncation() {
-    let mut c = make_conn();
-    c.enable_datagrams(16, 16);
-    let pool = Arc::new(crate::optimize::MemoryPool::new(2, 64));
-    c.dgram_pool = Arc::clone(&pool);
-    c.dgram_send_max_size = pool.block_size() + 1;
-    let oversized = vec![0xD7; pool.block_size() + 1];
-    let before = pool.accounting_snapshot();
-
-    assert!(matches!(c.dgram_send(&oversized), Err(ConnectionError::InvalidState)));
-    assert_eq!(c.dgram_send_queue_len(), 0);
-    assert_eq!(c.dgram_send_queue_byte_size(), 0);
-    assert_eq!(pool.accounting_snapshot(), before);
-}
-
-#[cfg(feature = "zero_copy_dgram")]
-#[test]
-fn zero_copy_dgram_insufficient_output_preserves_pool_owned_buffer() {
-    let mut c = make_conn();
-    c.enable_datagrams(16, 16);
-    let pool = Arc::new(crate::optimize::MemoryPool::new(2, 16_384));
-    c.dgram_pool = Arc::clone(&pool);
-    c.dgram_send_max_size = 16_384;
-    let payload_len = 16_384;
-    let before = pool.accounting_snapshot();
-    let mut data = crate::optimize::PooledBlock::new(Arc::clone(&pool));
-    data[..payload_len].fill(0xAB);
-    c.dgram_send_queue.push_back(DatagramSendEntry {
-        data,
-        len: payload_len,
-        class: DatagramClass::Protected,
-    });
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-
-    let mut output = vec![0u8; 1 + 2 + payload_len];
-    assert_eq!(
-        c.maybe_stage_one_datagram_frame(&mut output, 0).expect("insufficient output is a no-op"),
-        (0, None)
-    );
-    assert_eq!(c.dgram_send_queue_len(), 1);
-    assert_eq!(pool.accounting_snapshot().1, before.1 + 1);
-
-    c.dgram_purge_outgoing(|_| true);
-    assert_eq!(pool.accounting_snapshot(), before);
 }
 
 #[test]
@@ -996,10 +862,6 @@ fn datagram_frame_reservation_matches_four_byte_length_varint() {
     let mut c = make_conn();
     c.enable_datagrams(16, 16);
     c.dgram_send_max_size = 65_536;
-    #[cfg(feature = "zero_copy_dgram")]
-    {
-        c.dgram_pool = Arc::new(crate::optimize::MemoryPool::new(2, 16_384));
-    }
     let payload = vec![0xD4; 16_384];
     c.dgram_send(&payload).expect("boundary DATAGRAM enqueue");
 
@@ -1287,7 +1149,6 @@ fn pmtu_probe_clamps_to_negotiated_payload_instead_of_stalling() {
     assert!(pair.client.pmtu_probe_pn.is_some());
 }
 
-#[cfg(not(feature = "zero_copy_dgram"))]
 #[test]
 fn oversized_queued_datagram_is_dropped_not_wedged() {
     // An entry that can never fit the negotiated payload bound must be dropped
@@ -1540,12 +1401,6 @@ fn masque_wire_datagram(flow_id: u64, payload: &[u8]) -> Vec<u8> {
 fn masque_recv_take_dispatches_fifo_payload_with_writable_headroom() {
     let mut conn = make_conn();
     conn.enable_datagrams(16, 16);
-    #[cfg(feature = "zero_copy_dgram")]
-    let pool = {
-        let pool = Arc::new(crate::optimize::MemoryPool::new(4, 128));
-        conn.dgram_pool = Arc::clone(&pool);
-        pool
-    };
     let h3cfg = crate::transport::h3::Config::new().expect("h3 config");
     let mut h3 =
         crate::transport::h3::Connection::with_transport(&mut conn, &h3cfg).expect("h3 connection");
@@ -1576,14 +1431,7 @@ fn masque_recv_take_dispatches_fifo_payload_with_writable_headroom() {
 
     // Empty-queue take hands the last live entry back before reporting Done.
     assert!(h3.try_recv_masque_datagram(&mut conn).is_none());
-    #[cfg(not(feature = "zero_copy_dgram"))]
     assert!(conn.dgram_recv_freelist.len() >= 2, "both taken entries must return to the freelist");
-    #[cfg(feature = "zero_copy_dgram")]
-    assert_eq!(
-        pool.accounting_snapshot().1,
-        0,
-        "pooled blocks must be fully recycled once the queue drains"
-    );
 }
 
 #[test]
@@ -1670,15 +1518,7 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     let before_conn_bytes_sent = pair.client.conn_bytes_sent;
     let before_send_buffered_bytes = pair.client.send_buffered_bytes;
     let before_send_off = pair.client.streams.get(&0).unwrap().send_off;
-    #[cfg(not(feature = "stream_ring_buffer"))]
     let before_source = pair.client.streams.get(&0).unwrap().send_buf.clone();
-    #[cfg(feature = "stream_ring_buffer")]
-    let before_source = {
-        let ring = &pair.client.streams.get(&0).unwrap().send_ring;
-        let mut bytes = vec![0; ring.len()];
-        assert_eq!(ring.peek_from(0, &mut bytes), bytes.len());
-        bytes
-    };
     let before_stream_queue = pair.client.stream_retransmit_queue.clone();
     let before_writable_queue = pair.client.writable_streams.clone();
     let before_budget = pair.client.wire_ledger_mut().unwrap().remaining(now);
@@ -1699,15 +1539,7 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     assert_eq!(pair.client.conn_bytes_sent, before_conn_bytes_sent);
     assert_eq!(pair.client.send_buffered_bytes, before_send_buffered_bytes);
     assert_eq!(pair.client.streams.get(&0).unwrap().send_off, before_send_off);
-    #[cfg(not(feature = "stream_ring_buffer"))]
     assert_eq!(pair.client.streams.get(&0).unwrap().send_buf, before_source);
-    #[cfg(feature = "stream_ring_buffer")]
-    {
-        let ring = &pair.client.streams.get(&0).unwrap().send_ring;
-        let mut bytes = vec![0; ring.len()];
-        assert_eq!(ring.peek_from(0, &mut bytes), bytes.len());
-        assert_eq!(bytes, before_source);
-    }
     assert_eq!(pair.client.stream_retransmit_queue, before_stream_queue);
     assert_eq!(pair.client.writable_streams, before_writable_queue);
     assert_eq!(pair.client.pad_short_header_to, Some(900));

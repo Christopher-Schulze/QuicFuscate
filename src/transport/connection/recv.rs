@@ -41,7 +41,6 @@ impl Connection {
 
         let mut off = 0usize;
         while off < payload.len() {
-            prefetch_frame_parse_window(payload, off);
             let (frame, used) = frames::from_bytes(&payload[off..], pkt_ty)?;
             // Acknowledging packets that were never sent would make every later one
             // look lost (RFC 9000 section 13.1).
@@ -199,9 +198,6 @@ impl Connection {
         if unlikely(buf.is_empty()) {
             return Err(Self::buffer_too_short());
         }
-
-        // Prefetch packet input for the recv hotpath.
-        prefetch_recv_packet_buffer(buf);
 
         // Pre-parse header to determine space and largest PN hint.
         // For short headers, DCID length is the local SCID length (the peer routes to our CID).
@@ -443,8 +439,6 @@ impl Connection {
         self.observe_incoming_path(info.to, info.from, end);
         let mut ack_eliciting = false;
         while off < end {
-            // Prefetch the next frame parse window for the recv hotpath.
-            prefetch_frame_parse_window(&buf[..end], off);
             match frames::from_bytes(&buf[off..end], pkt_ty) {
                 Ok((frame, used)) => {
                     if used == 0 {
@@ -486,14 +480,7 @@ impl Connection {
                                     }
                                 } else if start == s.recv_next && s.recv_frags.is_empty() {
                                     // In-order fast path: copy directly to recv buffer, skip recv_frags.
-                                    #[cfg(not(feature = "stream_ring_buffer"))]
-                                    {
-                                        s.recv_buf.extend_from_slice(&data);
-                                    }
-                                    #[cfg(feature = "stream_ring_buffer")]
-                                    {
-                                        s.recv_ring.write(&data);
-                                    }
+                                    s.recv_buf.extend_from_slice(&data);
                                     s.recv_next += data.len() as u64;
                                 } else {
                                     s.recv_frags.insert(start, data.into_owned());
@@ -528,21 +515,8 @@ impl Connection {
                                     break;
                                 };
 
-                                #[cfg(not(feature = "stream_ring_buffer"))]
-                                {
-                                    s.recv_buf.extend_from_slice(&frag);
-                                    s.recv_next = s.recv_next.saturating_add(frag.len() as u64);
-                                }
-                                #[cfg(feature = "stream_ring_buffer")]
-                                {
-                                    let written = s.recv_ring.write(&frag);
-                                    s.recv_next = s.recv_next.saturating_add(written as u64);
-                                    if written < frag.len() {
-                                        // Keep remainder for later to avoid truncation.
-                                        s.recv_frags.insert(s.recv_next, frag[written..].to_vec());
-                                        break;
-                                    }
-                                }
+                                s.recv_buf.extend_from_slice(&frag);
+                                s.recv_next = s.recv_next.saturating_add(frag.len() as u64);
                             }
 
                             if let Some(final_size) = s.recv_final_size {
@@ -1076,10 +1050,7 @@ impl Connection {
             let fin_staged = self.admitted_batch_frames.iter().any(|frame| {
                 matches!(&frame.staged_stream, Some(StagedStreamFrame::Fresh { stream_id: id, fin: true, .. }) if *id == stream_id)
             });
-            #[cfg(not(feature = "stream_ring_buffer"))]
             let available = stream.send_buf.len().saturating_sub(consumed);
-            #[cfg(feature = "stream_ring_buffer")]
-            let available = stream.send_ring.len().saturating_sub(consumed);
             if available == 0 && (!stream.send_fin || fin_staged) {
                 continue;
             }
@@ -1137,17 +1108,7 @@ impl Connection {
                 return Ok((off, None));
             }
             let fin = stream.send_fin && body_len == available && !fin_staged;
-            #[cfg(not(feature = "stream_ring_buffer"))]
             let data = Arc::<[u8]>::from(&stream.send_buf[consumed..consumed + body_len]);
-            #[cfg(feature = "stream_ring_buffer")]
-            let data = {
-                if self.stream_tx_scratch.len() < body_len {
-                    self.stream_tx_scratch.resize(body_len, 0);
-                }
-                let read =
-                    stream.send_ring.peek_from(consumed, &mut self.stream_tx_scratch[..body_len]);
-                Arc::<[u8]>::from(&self.stream_tx_scratch[..read])
-            };
             let written =
                 frames::write_stream_frame(stream_id, offset, data.as_ref(), fin, &mut out[off..])?;
             return Ok((
@@ -1161,10 +1122,7 @@ impl Connection {
     #[inline(always)]
     pub(super) fn pending_datagram_frame_reserve(&self) -> Option<usize> {
         let entry = self.dgram_send_queue.get(self.admitted_batch_dgram_skip)?;
-        #[cfg(not(feature = "zero_copy_dgram"))]
         let payload_len = entry.data.len();
-        #[cfg(feature = "zero_copy_dgram")]
-        let payload_len = entry.len;
         let payload_len_u64 = u64::try_from(payload_len).ok()?;
         // FEC frames have a two-byte frame type.
         1usize
@@ -1199,7 +1157,6 @@ impl Connection {
         if entry.class == DatagramClass::Fec {
             self.queued_fec_frames = self.queued_fec_frames.saturating_sub(1);
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
         Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
     }
 
@@ -1231,10 +1188,7 @@ impl Connection {
                 let Some(front) = self.dgram_send_queue.get(self.admitted_batch_dgram_skip) else {
                     return Ok((off, None));
                 };
-                #[cfg(not(feature = "zero_copy_dgram"))]
                 let data = Cow::Borrowed(front.data.as_slice());
-                #[cfg(feature = "zero_copy_dgram")]
-                let data = Cow::Borrowed(&front.data[..front.len]);
                 let class = front.class;
                 let frame = if class == DatagramClass::Fec {
                     Frame::Fec { data }
@@ -1262,7 +1216,6 @@ impl Connection {
         if entry.class == DatagramClass::Fec {
             self.queued_fec_frames = self.queued_fec_frames.saturating_sub(1);
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
         Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
         self.stats.dgram_sent = self.stats.dgram_sent.saturating_add(1);
         Ok(())

@@ -43,8 +43,6 @@ pub use config::{
     Config, MigrationPolicy, MigrationProbeTarget, NatDiscoveryReason, NatTraversalConfig,
     NatTraversalMode, PmtuPolicy,
 };
-#[cfg(feature = "stream_ring_buffer")]
-pub use connection::StreamRingBuffer;
 #[cfg(feature = "benches")]
 pub use connection::{
     bench_paired_1rtt_connections, bench_paired_1rtt_connections_stealth,
@@ -92,14 +90,8 @@ pub const INITIAL_WINDOW: usize = 14720;
 /// QUIC stream state including send/receive buffers, offsets, and flow control limits.
 #[derive(Debug)]
 pub struct Stream {
-    #[cfg(not(feature = "stream_ring_buffer"))]
     send_buf: Vec<u8>,
-    #[cfg(not(feature = "stream_ring_buffer"))]
     recv_buf: Vec<u8>,
-    #[cfg(feature = "stream_ring_buffer")]
-    send_ring: StreamRingBuffer,
-    #[cfg(feature = "stream_ring_buffer")]
-    recv_ring: StreamRingBuffer,
     send_fin: bool,
     recv_fin: bool,
     send_off: u64,
@@ -129,14 +121,8 @@ pub struct Stream {
 impl Stream {
     fn new(max_stream_data_rx: u64, max_stream_data_tx: u64) -> Self {
         Self {
-            #[cfg(not(feature = "stream_ring_buffer"))]
             send_buf: Vec::new(),
-            #[cfg(not(feature = "stream_ring_buffer"))]
             recv_buf: Vec::new(),
-            #[cfg(feature = "stream_ring_buffer")]
-            send_ring: StreamRingBuffer::new(),
-            #[cfg(feature = "stream_ring_buffer")]
-            recv_ring: StreamRingBuffer::new(),
             send_fin: false,
             recv_fin: false,
             send_off: 0,
@@ -156,10 +142,7 @@ impl Stream {
     }
 
     fn unsent_len(&self) -> usize {
-        #[cfg(not(feature = "stream_ring_buffer"))]
-        return self.send_buf.len();
-        #[cfg(feature = "stream_ring_buffer")]
-        return self.send_ring.len();
+        self.send_buf.len()
     }
 
     /// Whether either side has used the stream. A higher stream opens all lower ones.
@@ -170,12 +153,7 @@ impl Stream {
     /// End the send half and return the number of dropped bytes.
     fn discard_unsent(&mut self) -> usize {
         let discarded = self.unsent_len();
-        #[cfg(not(feature = "stream_ring_buffer"))]
         self.send_buf.clear();
-        #[cfg(feature = "stream_ring_buffer")]
-        {
-            self.send_ring = StreamRingBuffer::new();
-        }
         self.send_fin = true;
         self.send_done = true;
         discarded
@@ -183,12 +161,7 @@ impl Stream {
 
     /// End the receive half and drop everything that was not read.
     fn discard_received(&mut self) {
-        #[cfg(not(feature = "stream_ring_buffer"))]
         self.recv_buf.clear();
-        #[cfg(feature = "stream_ring_buffer")]
-        {
-            self.recv_ring = StreamRingBuffer::new();
-        }
         self.recv_frags.clear();
         self.recv_done = true;
     }

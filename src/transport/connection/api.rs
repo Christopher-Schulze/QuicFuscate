@@ -121,23 +121,11 @@ impl Connection {
             .get_mut(&stream_id)
             .ok_or(crate::error::ConnectionError::InvalidStreamState(stream_id))?;
 
-        let len: usize;
-        #[cfg(not(feature = "stream_ring_buffer"))]
-        {
-            let l = std::cmp::min(buf.len(), stream.recv_buf.len());
-            buf[..l].copy_from_slice(&stream.recv_buf[..l]);
-            stream.recv_buf.drain(..l);
-            len = l;
-        }
-        #[cfg(feature = "stream_ring_buffer")]
-        {
-            len = stream.recv_ring.read(buf);
-        }
+        let len = buf.len().min(stream.recv_buf.len());
+        buf[..len].copy_from_slice(&stream.recv_buf[..len]);
+        stream.recv_buf.drain(..len);
 
-        #[cfg(not(feature = "stream_ring_buffer"))]
         let fin = stream.recv_fin && stream.recv_buf.is_empty();
-        #[cfg(feature = "stream_ring_buffer")]
-        let fin = stream.recv_fin && stream.recv_ring.is_empty();
         if fin {
             self.finish_receiving(stream_id);
         }
@@ -199,15 +187,8 @@ impl Connection {
     ) -> Result<usize, crate::error::ConnectionError> {
         self.zero_rtt_streams.remove(&stream_id);
         self.stream_send_impl(stream_id, buf.len(), fin, |stream| {
-            #[cfg(not(feature = "stream_ring_buffer"))]
-            {
-                stream.send_buf.extend_from_slice(buf);
-                buf.len()
-            }
-            #[cfg(feature = "stream_ring_buffer")]
-            {
-                stream.send_ring.write(buf)
-            }
+            stream.send_buf.extend_from_slice(buf);
+            buf.len()
         })
     }
 
@@ -254,20 +235,9 @@ impl Connection {
             );
             return Err(crate::error::ConnectionError::FlowControl);
         }
-        #[cfg(feature = "stream_ring_buffer")]
-        if buf.len() > super::state::STREAM_RING_BUFFER_CAPACITY {
-            return Err(crate::error::ConnectionError::BufferTooShort);
-        }
         let written = self.stream_send_impl(stream_id, buf.len(), true, |stream| {
-            #[cfg(not(feature = "stream_ring_buffer"))]
-            {
-                stream.send_buf.extend_from_slice(buf);
-                buf.len()
-            }
-            #[cfg(feature = "stream_ring_buffer")]
-            {
-                stream.send_ring.write(buf)
-            }
+            stream.send_buf.extend_from_slice(buf);
+            buf.len()
         })?;
         self.zero_rtt_streams.insert(stream_id);
         Ok(written)
@@ -287,19 +257,8 @@ impl Connection {
         self.stream_send_impl(stream_id, payload_len, fin, |stream| {
             let mut written = 0usize;
             for part in parts {
-                #[cfg(not(feature = "stream_ring_buffer"))]
-                {
-                    stream.send_buf.extend_from_slice(part);
-                    written += part.len();
-                }
-                #[cfg(feature = "stream_ring_buffer")]
-                {
-                    let n = stream.send_ring.write(part);
-                    written += n;
-                    if n < part.len() {
-                        break;
-                    }
-                }
+                stream.send_buf.extend_from_slice(part);
+                written += part.len();
             }
             written
         })
@@ -334,20 +293,10 @@ impl Connection {
 
         // Sender-side flow control checks (per-stream)
         let pending_stream_after = {
-            #[cfg(not(feature = "stream_ring_buffer"))]
-            {
-                stream
-                    .send_off
-                    .saturating_add(stream.send_buf.len() as u64)
-                    .saturating_add(payload_len as u64)
-            }
-            #[cfg(feature = "stream_ring_buffer")]
-            {
-                stream
-                    .send_off
-                    .saturating_add(stream.send_ring.len() as u64)
-                    .saturating_add(payload_len as u64)
-            }
+            stream
+                .send_off
+                .saturating_add(stream.send_buf.len() as u64)
+                .saturating_add(payload_len as u64)
         };
         if pending_stream_after > stream.max_stream_data_tx {
             Self::queue_control_frame(
@@ -377,49 +326,24 @@ impl Connection {
         if self.is_dgram_recv_queue_full() {
             return;
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            let mut entry = Self::take_dgram_freelist(&mut self.dgram_recv_freelist);
-            entry.extend_from_slice(data.as_ref());
-            self.dgram_recv_queue.push_back(entry);
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            let payload = data.as_ref();
-            if payload.len() > self.dgram_pool.block_size() {
-                return;
-            }
-            let mut buffer = crate::optimize::PooledBlock::new(Arc::clone(&self.dgram_pool));
-            buffer[..payload.len()].copy_from_slice(payload);
-            self.dgram_recv_queue.push_back(DatagramBuffer { data: buffer, len: payload.len() });
-        }
+        let mut entry = Self::take_dgram_freelist(&mut self.dgram_recv_freelist);
+        entry.extend_from_slice(data.as_ref());
+        self.dgram_recv_queue.push_back(entry);
     }
 
     /// Pops the front received DATAGRAM as an owned queue entry so callers can
     /// dispatch it without copying. Hand it back via `dgram_recv_return` -
     /// its allocation is reused (freelist) or recycled (pooled block).
-    #[cfg(not(feature = "zero_copy_dgram"))]
     #[inline(always)]
     pub(crate) fn dgram_recv_take(&mut self) -> Option<Vec<u8>> {
         self.dgram_recv_queue.pop_front()
     }
-    #[cfg(feature = "zero_copy_dgram")]
-    #[inline(always)]
-    pub(crate) fn dgram_recv_take(&mut self) -> Option<DatagramBuffer> {
-        self.dgram_recv_queue.pop_front()
-    }
 
     /// Returns an entry from `dgram_recv_take` for reuse.
-    #[cfg(not(feature = "zero_copy_dgram"))]
     #[inline(always)]
     pub(crate) fn dgram_recv_return(&mut self, entry: Vec<u8>) {
         Self::return_dgram_freelist(&mut self.dgram_recv_freelist, entry);
     }
-    /// The pooled block recycles itself on drop; taking the parameter keeps
-    /// the call shape symmetric with the freelist variant.
-    #[cfg(feature = "zero_copy_dgram")]
-    #[inline(always)]
-    pub(crate) fn dgram_recv_return(&mut self, _entry: DatagramBuffer) {}
 
     /// Dequeues one received DATAGRAM frame into the caller's buffer.
     #[inline(always)]
@@ -427,23 +351,11 @@ impl Connection {
         if self.dgram_recv_queue.is_empty() {
             return Err(crate::error::ConnectionError::Done);
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            let dgram =
-                self.dgram_recv_queue.pop_front().ok_or(crate::error::ConnectionError::Done)?;
-            let len = std::cmp::min(buf.len(), dgram.len());
-            buf[..len].copy_from_slice(&dgram[..len]);
-            Self::return_dgram_freelist(&mut self.dgram_recv_freelist, dgram);
-            Ok(len)
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            let dgram =
-                self.dgram_recv_queue.pop_front().ok_or(crate::error::ConnectionError::Done)?;
-            let len = std::cmp::min(buf.len(), dgram.len);
-            buf[..len].copy_from_slice(&dgram.data[..len]);
-            Ok(len)
-        }
+        let dgram = self.dgram_recv_queue.pop_front().ok_or(crate::error::ConnectionError::Done)?;
+        let len = std::cmp::min(buf.len(), dgram.len());
+        buf[..len].copy_from_slice(&dgram[..len]);
+        Self::return_dgram_freelist(&mut self.dgram_recv_freelist, dgram);
+        Ok(len)
     }
 
     /// Enqueues a DATAGRAM frame for transmission on the next send call.
@@ -473,23 +385,11 @@ impl Connection {
         if !self.can_queue_fec_frame() {
             return false;
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
         let entry = {
             let mut data = Self::take_dgram_freelist(&mut self.dgram_send_freelist);
             data.extend_from_slice(header);
             data.extend_from_slice(body);
             DatagramSendEntry { data, class: DatagramClass::Fec }
-        };
-        #[cfg(feature = "zero_copy_dgram")]
-        let entry = {
-            let len = header.len() + body.len();
-            if len > self.dgram_pool.block_size() {
-                return false;
-            }
-            let mut data = crate::optimize::PooledBlock::new(Arc::clone(&self.dgram_pool));
-            data[..header.len()].copy_from_slice(header);
-            data[header.len()..len].copy_from_slice(body);
-            DatagramSendEntry { data, len, class: DatagramClass::Fec }
         };
         self.dgram_send_queue.insert(position, entry);
         self.queued_fec_frames += 1;
@@ -558,23 +458,10 @@ impl Connection {
         if self.is_dgram_send_queue_full() {
             return Err(crate::error::ConnectionError::DgramQueueFull);
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            let mut entry = Self::take_dgram_freelist(&mut self.dgram_send_freelist);
-            entry.extend_from_slice(prefix);
-            entry.extend_from_slice(payload);
-            self.dgram_send_queue.push_back(DatagramSendEntry { data: entry, class });
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            if total > self.dgram_pool.block_size() {
-                return Err(crate::error::ConnectionError::InvalidState);
-            }
-            let mut data = crate::optimize::PooledBlock::new(Arc::clone(&self.dgram_pool));
-            data[..prefix.len()].copy_from_slice(prefix);
-            data[prefix.len()..total].copy_from_slice(payload);
-            self.dgram_send_queue.push_back(DatagramSendEntry { data, len: total, class });
-        }
+        let mut entry = Self::take_dgram_freelist(&mut self.dgram_send_freelist);
+        entry.extend_from_slice(prefix);
+        entry.extend_from_slice(payload);
+        self.dgram_send_queue.push_back(DatagramSendEntry { data: entry, class });
         Ok(())
     }
 
@@ -584,22 +471,10 @@ impl Connection {
         if self.dgram_recv_queue.is_empty() {
             return Err(crate::error::ConnectionError::Done);
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            if let Some(v) = self.dgram_recv_queue.pop_front() {
-                Ok(v)
-            } else {
-                Err(crate::error::ConnectionError::Done)
-            }
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            let Some(dgram) = self.dgram_recv_queue.pop_front() else {
-                return Err(crate::error::ConnectionError::Done);
-            };
-            let mut vec = vec![0u8; dgram.len];
-            vec.copy_from_slice(&dgram.data[..dgram.len]);
-            Ok(vec)
+        if let Some(v) = self.dgram_recv_queue.pop_front() {
+            Ok(v)
+        } else {
+            Err(crate::error::ConnectionError::Done)
         }
     }
 
@@ -613,29 +488,16 @@ impl Connection {
         if self.dgram_recv_queue.is_empty() {
             return Err(crate::error::ConnectionError::Done);
         }
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            let front = &self.dgram_recv_queue[0];
-            let n = std::cmp::min(len, std::cmp::min(buf.len(), front.len()));
-            buf[..n].copy_from_slice(&front[..n]);
-            Ok(n)
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            let front = &self.dgram_recv_queue[0];
-            let n = std::cmp::min(len, std::cmp::min(buf.len(), front.len));
-            buf[..n].copy_from_slice(&front.data[..n]);
-            Ok(n)
-        }
+        let front = &self.dgram_recv_queue[0];
+        let n = std::cmp::min(len, std::cmp::min(buf.len(), front.len()));
+        buf[..n].copy_from_slice(&front[..n]);
+        Ok(n)
     }
 
     /// Returns the byte length of the front received DATAGRAM, if any.
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn dgram_recv_front_len(&self) -> Option<usize> {
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        return self.dgram_recv_queue.front().map(|v| v.len());
-        #[cfg(feature = "zero_copy_dgram")]
-        return self.dgram_recv_queue.front().map(|v| v.len);
+        self.dgram_recv_queue.front().map(|v| v.len())
     }
 
     /// Number of DATAGRAMs currently in the receive queue.
@@ -646,10 +508,7 @@ impl Connection {
     /// Total bytes across all DATAGRAMs in the receive queue.
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn dgram_recv_queue_byte_size(&self) -> usize {
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        return self.dgram_recv_queue.iter().map(|v| v.len()).sum();
-        #[cfg(feature = "zero_copy_dgram")]
-        return self.dgram_recv_queue.iter().map(|v| v.len).sum();
+        self.dgram_recv_queue.iter().map(|v| v.len()).sum()
     }
     /// Number of DATAGRAMs currently in the send queue.
     pub fn dgram_send_queue_len(&self) -> usize {
@@ -658,25 +517,19 @@ impl Connection {
     /// Total bytes across all DATAGRAMs in the send queue.
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn dgram_send_queue_byte_size(&self) -> usize {
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        return self.dgram_send_queue.iter().map(|v| v.data.len()).sum();
-        #[cfg(feature = "zero_copy_dgram")]
-        return self.dgram_send_queue.iter().map(|v| v.len).sum();
+        self.dgram_send_queue.iter().map(|v| v.data.len()).sum()
     }
     fn is_dgram_send_queue_full(&self) -> bool {
         let lim = self.config.dgram_send_max_queue_len;
         lim > 0 && self.dgram_send_queue.len() - self.queued_fec_frames >= lim
     }
-    #[cfg(not(feature = "zero_copy_dgram"))]
     /// Bounded spare-buffer list size per direction; larger backlogs drain
     /// through the queue itself, extra buffers are dropped.
     const DGRAM_FREELIST_MAX: usize = 64;
-    #[cfg(not(feature = "zero_copy_dgram"))]
     /// Reuse a drained queue buffer (capacity retained) instead of allocating.
     pub(super) fn take_dgram_freelist(freelist: &mut Vec<Vec<u8>>) -> Vec<u8> {
         freelist.pop().unwrap_or_default()
     }
-    #[cfg(not(feature = "zero_copy_dgram"))]
     /// Return a drained queue buffer for reuse; cleared so the next enqueue
     /// can extend it directly.
     pub(super) fn return_dgram_freelist(freelist: &mut Vec<Vec<u8>>, mut buf: Vec<u8>) {
@@ -701,14 +554,7 @@ impl Connection {
     /// Removes outgoing DATAGRAMs matching the predicate.
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn dgram_purge_outgoing<FN: Fn(&[u8]) -> bool>(&mut self, f: FN) {
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            self.dgram_send_queue.retain(|d| !f(&d.data));
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            self.dgram_send_queue.retain(|d| !f(&d.data[..d.len]));
-        }
+        self.dgram_send_queue.retain(|d| !f(&d.data));
     }
     /// Returns the maximum DATAGRAM payload size, or `None` if the send queue is full.
     #[cfg(any(test, feature = "rust-tests"))]
@@ -1476,16 +1322,7 @@ impl Connection {
 
         // Retransmit lost packets
         for stream in self.streams.values_mut() {
-            let has_pending = {
-                #[cfg(not(feature = "stream_ring_buffer"))]
-                {
-                    !stream.send_buf.is_empty()
-                }
-                #[cfg(feature = "stream_ring_buffer")]
-                {
-                    !stream.send_ring.is_empty()
-                }
-            };
+            let has_pending = !stream.send_buf.is_empty();
             if has_pending {
                 // Mark for retransmission
                 self.stats.lost += 1;

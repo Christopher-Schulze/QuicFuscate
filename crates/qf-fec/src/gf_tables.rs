@@ -1,7 +1,5 @@
 use log::warn;
 use qf_cpu::FeatureDetector;
-#[cfg(target_arch = "x86_64")]
-use qf_cpu::PrefetchHint;
 use std::sync::OnceLock;
 
 // GF(2^8) constants
@@ -40,36 +38,6 @@ fn log_table() -> &'static [u8; 256] {
 #[inline(always)]
 fn exp_table() -> &'static [u8; 512] {
     &tables().1
-}
-
-#[inline(always)]
-#[doc(hidden)]
-pub fn prefetch_gf_log_lookup(idx: usize) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        unsafe {
-            qf_cpu::prefetch(log_table().as_ptr().add(idx.min(255)), PrefetchHint::T0);
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let _ = idx; // no-op on stable aarch64
-    }
-}
-
-// Removed prefetch_exp (not used).
-
-#[inline(always)]
-#[doc(hidden)]
-pub fn prefetch_fec_slice(ptr: *const u8) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        qf_cpu::prefetch(ptr, PrefetchHint::T0);
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let _ = ptr; // no-op on stable aarch64
-    }
 }
 
 #[inline(always)]
@@ -133,28 +101,10 @@ unsafe fn gf_mul_scalar_slice_sve2(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
         let mask0f = svdup_n_u8(0x0f);
         let mut offset = 0usize;
         let vl = svcntb() as usize;
-        let pf_dist: usize = if len >= 4096 {
-            256
-        } else if len >= 1024 {
-            192
-        } else if len >= 512 {
-            128
-        } else {
-            0
-        };
-
         while offset < len {
             let pg = svwhilelt_b8(offset as u64, len as u64);
             if !svptest_any(svptrue_b8(), pg) {
                 break;
-            }
-
-            if pf_dist != 0 {
-                let pf_idx = offset + pf_dist;
-                if pf_idx < len {
-                    prefetch_fec_slice(src.as_ptr().add(pf_idx));
-                    prefetch_fec_slice(out_xor.as_ptr().add(pf_idx));
-                }
             }
 
             let src_vec = svld1_u8(pg, src.as_ptr().add(offset));
@@ -209,10 +159,6 @@ pub fn gf_mul_scalar_slice(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
         let mut i = 0;
         // Process 64 bytes at a time for maximum cache efficiency
         while i + 64 <= len {
-            #[cfg(target_arch = "x86_64")]
-            unsafe {
-                qf_cpu::prefetch(src.as_ptr().add(i + 64), PrefetchHint::T0);
-            }
             // 64-byte unrolled XOR for maximum ILP (Instruction Level Parallelism)
             for j in 0..64 {
                 out_xor[i + j] ^= src[i + j];
@@ -278,7 +224,6 @@ pub fn gf_mul_scalar_slice(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
     CACHED_LUT.with(|cell| {
         let mut cached = cell.borrow_mut();
         if cached.0 != Some(coeff) {
-            prefetch_gf_log_lookup(coeff as usize);
             let lut = &mut cached.1;
             let mut x = 0;
             while x + 4 <= 256 {
@@ -296,29 +241,9 @@ pub fn gf_mul_scalar_slice(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
         }
         let lut = &cached.1;
 
-        // Compute prefetch distance heuristic
-        let pf_dist: usize = if len >= 4096 {
-            256
-        } else if len >= 1024 {
-            192
-        } else if len >= 512 {
-            128
-        } else {
-            0
-        };
-
         let mut i = 0usize;
         // **CACHE-ALIGNED UNROLLED LOOP** - 64-byte alignment friendly
         while i + 64 <= len {
-            if pf_dist != 0 {
-                unsafe {
-                    let pf_i = i + pf_dist;
-                    if pf_i < len {
-                        prefetch_fec_slice(src.as_ptr().add(pf_i));
-                        prefetch_fec_slice(out_xor.as_ptr().add(pf_i));
-                    }
-                }
-            }
             for j in 0..64 {
                 out_xor[i + j] ^= lut[src[i + j] as usize];
             }
@@ -367,27 +292,9 @@ unsafe fn gf_mul_scalar_slice_avx2(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
     let tbl1 = _mm256_broadcastsi128_si256(tbl1_128);
     let mask0f = _mm256_set1_epi8(0x0f_i8);
 
-    // Heuristic prefetch distance based on total length
-    let pf_dist: usize = if len >= 4096 {
-        256
-    } else if len >= 1024 {
-        192
-    } else if len >= 512 {
-        128
-    } else {
-        0
-    };
-
     let mut i = 0usize;
     // Unroll by 2: process 64 bytes per iteration when possible
     while i + 64 <= len {
-        if pf_dist != 0 {
-            let pf_i = i + pf_dist;
-            if pf_i < len {
-                prefetch_fec_slice(src.as_ptr().add(pf_i));
-                prefetch_fec_slice(out_xor.as_ptr().add(pf_i));
-            }
-        }
         // First 32B chunk
         let x0 = _mm256_loadu_si256(src.as_ptr().add(i) as *const __m256i);
         let lo0 = _mm256_and_si256(x0, mask0f);
@@ -413,13 +320,6 @@ unsafe fn gf_mul_scalar_slice_avx2(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
         i += 64;
     }
     while i + 32 <= len {
-        if pf_dist != 0 {
-            let pf_i = i + pf_dist;
-            if pf_i < len {
-                prefetch_fec_slice(src.as_ptr().add(pf_i));
-                prefetch_fec_slice(out_xor.as_ptr().add(pf_i));
-            }
-        }
         let x = _mm256_loadu_si256(src.as_ptr().add(i) as *const __m256i);
         let lo = _mm256_and_si256(x, mask0f);
         let hi = _mm256_and_si256(_mm256_srli_epi16(x, 4), mask0f);
@@ -463,26 +363,9 @@ unsafe fn gf_mul_scalar_slice_neon(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
     let t1 = vld1q_u8(t1_arr.as_ptr());
     let mask0f = vdupq_n_u8(0x0f);
 
-    // Heuristic prefetch distance for NEON
-    let pf_dist: usize = if len >= 4096 {
-        192
-    } else if len >= 1024 {
-        160
-    } else if len >= 512 {
-        128
-    } else {
-        0
-    };
-
     let mut i = 0usize;
     // Unroll by 2: 32 bytes per iteration
     while i + 32 <= len {
-        if pf_dist != 0 {
-            let pf_i = i + pf_dist;
-            if pf_i < len {
-                prefetch_fec_slice(src.as_ptr().add(pf_i));
-            }
-        }
         // First 16B
         let x0 = vld1q_u8(src.as_ptr().add(i));
         let lo0 = vandq_u8(x0, mask0f);
@@ -508,12 +391,6 @@ unsafe fn gf_mul_scalar_slice_neon(coeff: u8, src: &[u8], out_xor: &mut [u8]) {
         i += 32;
     }
     while i + 16 <= len {
-        if pf_dist != 0 {
-            let pf_i = i + pf_dist;
-            if pf_i < len {
-                prefetch_fec_slice(src.as_ptr().add(pf_i));
-            }
-        }
         let x = vld1q_u8(src.as_ptr().add(i));
         let lo = vandq_u8(x, mask0f);
         let hi = vandq_u8(vshrq_n_u8(x, 4), mask0f);

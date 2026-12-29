@@ -3,7 +3,6 @@
 //
 
 use qf_common::env_utils::EnvSnapshot;
-use qf_cpu::{prefetch, PrefetchHint};
 use qf_telemetry as telemetry;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -887,8 +886,6 @@ impl MemoryPool {
                 && self.ownership.checkout(b.as_ptr(), PoolBlockLocation::Tls)
             {
                 telemetry::MEM_POOL_HITS_TLS.inc();
-                // Warm cache for caller
-                prefetch(b.as_ptr(), PrefetchHint::T0);
                 return Ok(b);
             } else {
                 let _ = self.ownership.discard_available(b.as_ptr(), PoolBlockLocation::Tls);
@@ -935,8 +932,6 @@ impl MemoryPool {
                 self.update_metrics();
                 self.check_invariants();
                 // telemetry!(telemetry::update_memory_usage());
-                // Prefetch freshly popped memory to warm cache for the caller
-                prefetch(b.as_ptr(), PrefetchHint::T0);
                 return Ok(b);
             }
         }
@@ -949,7 +944,6 @@ impl MemoryPool {
                         // Treat as regular queue hit
                         self.update_metrics();
                         self.check_invariants();
-                        prefetch(b.as_ptr(), PrefetchHint::T0);
                         return Ok(b);
                     }
                 }
@@ -973,7 +967,6 @@ impl MemoryPool {
                     telemetry::MEM_POOL_ALLOC_GROW.inc();
                     self.update_metrics();
                     self.check_invariants();
-                    prefetch(b.as_ptr(), PrefetchHint::T0);
                     return Ok(b);
                 }
             }
@@ -1000,7 +993,6 @@ impl MemoryPool {
             self.ownership.release_block(block, &self.lock_ledger);
             return Err(MemoryPoolError::OwnershipRejected);
         }
-        prefetch(block.as_ptr(), PrefetchHint::T0);
         Ok(block)
     }
 

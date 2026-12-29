@@ -24,7 +24,6 @@ pub use qf_cpu::{
     __test_set_fec_kernel_override, clear_profile_override_for_tests,
     set_profile_override_for_tests,
 };
-pub(crate) use qf_cpu::{prefetch, PrefetchHint};
 pub use qf_cpu::{CpuFeature, CpuFeatures, CpuProfile, FeatureDetector, OptimizeConfig};
 
 // ============================================================================

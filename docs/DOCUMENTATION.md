@@ -3093,11 +3093,7 @@ Cargo features that change low-level code:
 
 | Feature | Default | Effect |
 | --- | --- | --- |
-| `prefetch` | off | Turns cache prefetch hints on. Without it `prefetch()` compiles to nothing. |
-| `aggressive_inline` | off | Forces inlining of small hot helpers |
-| `throughput` | off | Bundle of `stream_ring_buffer`, `prefetch` and `aggressive_inline` |
 | `internal_avx10_preview` | off | AVX10.1 detection |
-| `zero_copy_dgram` | off | Keeps queued DATAGRAM payloads in pool blocks |
 | `io_uring` | on | Linux only, see "io_uring Behavior and Switches" |
 
 ### Runtime-Owned Helpers
@@ -3137,7 +3133,6 @@ SIMD usage is visible in the telemetry export as `quicfuscate_simd_usage_*`, `qu
 - Do not combine `#[inline(always)]` with `#[target_feature]`. Stable Rust rejects it.
 - Validate lengths and dimensions in release builds, before the first pointer offset. Debug assertions are not enough.
 - Read packet words with `std::ptr::read_unaligned`. Packet slices have no alignment guarantee.
-- `prefetch()` is a hint, not a load. It may receive a dangling, empty or one-past-the-end pointer. The caller must still form that pointer legally.
 - Check pointer provenance and lifetime at the owner. The pool ledger, not the caller, decides whether a block belongs to a pool.
 - Under Miri the histogram code uses the scalar path, because Miri cannot run the NEON intrinsics.
 
@@ -3237,8 +3232,6 @@ The huge page hint uses `MADV_HUGEPAGE` for single blocks of at least 1 MiB. Def
 - Buffer counts are checked against `IOV_MAX` on Unix. Counts and lengths are checked against `u32::MAX` on Windows.
 - `ZeroCopyTransfer` reports requested and transferred bytes. Errors are typed and are never encoded as a byte count.
 - The wrapper does not retry. Datagram senders turn a partial send into a `WriteZero` error.
-
-With the `zero_copy_dgram` feature, queued DATAGRAM payloads stay in pool blocks. A payload larger than the block is rejected before any copy.
 
 ### Process-Wide Atomic State
 
@@ -3527,8 +3520,6 @@ Default: `client`, `server`, `rate_limiter`, `io_uring`.
 | Role | `client`, `server` | `client` is a name only. `server` adds certificate generation and the MaxMind reader. |
 | Runtime | `rate_limiter` | Per-source limits, load admission, GeoIP and blacklist |
 | Runtime | `io_uring` | Linux ring I/O. The kernel is probed at run time and falls back. No effect elsewhere. |
-| Runtime | `zero_copy_dgram`, `stream_ring_buffer`, `prefetch`, `aggressive_inline` | Optional hot-path variants |
-| Meta | `throughput` | `stream_ring_buffer`, `prefetch`, `aggressive_inline` |
 | Platform | `tun-windows` | Native Wintun device |
 | Certificates | `dev-certs` | Self-signed development certificates |
 | Desktop IPC | `specta` | TypeScript type generation |

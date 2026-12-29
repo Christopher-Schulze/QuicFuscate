@@ -4,27 +4,6 @@ use super::*;
 /// A malicious peer sending MAX_DATA(u64::MAX) would effectively disable flow control.
 pub(super) const MAX_PEER_MAX_DATA: u64 = 1_073_741_824;
 
-#[inline(always)]
-pub(super) fn prefetch_recv_packet_buffer(buf: &[u8]) {
-    // SAFETY: the first pointer comes from the borrowed buffer. The second pointer is
-    // formed only when its cache-line offset remains within that same allocation.
-    unsafe {
-        prefetch(buf.as_ptr(), PrefetchHint::T0);
-        if buf.len() > 64 {
-            prefetch(buf.as_ptr().add(64), PrefetchHint::T0);
-        }
-    }
-}
-
-#[inline(always)]
-pub(super) fn prefetch_frame_parse_window(buf: &[u8], off: usize) {
-    let Some(last) = buf.len().checked_sub(1) else {
-        return;
-    };
-    let ahead = off.min(last).saturating_add(64).min(last);
-    qf_fec::prefetch_decode_window(buf.as_ptr().wrapping_add(ahead));
-}
-
 pub(super) fn trace_send_packet(
     is_server: bool,
     pkt_ty: PacketType,
@@ -95,23 +74,5 @@ pub(super) struct StreamTransmission {
 impl PendingPathValidation {
     pub(super) fn matches_path(&self, local_addr: SocketAddr, peer_addr: SocketAddr) -> bool {
         self.local_addr == local_addr && self.peer_addr == peer_addr
-    }
-}
-
-#[cfg(test)]
-mod pmtu_tests {
-    use super::*;
-
-    #[test]
-    fn prefetch_helpers_accept_empty_exact_and_over_bound_windows() {
-        let empty = [];
-        let bytes = [0u8; 128];
-
-        prefetch_recv_packet_buffer(&empty);
-        prefetch_recv_packet_buffer(&bytes[..64]);
-        prefetch_recv_packet_buffer(&bytes[..65]);
-        prefetch_frame_parse_window(&empty, 0);
-        prefetch_frame_parse_window(&bytes[..64], 64);
-        prefetch_frame_parse_window(&bytes[..64], usize::MAX);
     }
 }

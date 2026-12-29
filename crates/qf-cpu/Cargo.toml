@@ -9,8 +9,6 @@ publish = false
 [features]
 default = []
 rust-tests = ["qf-common/rust-tests"]
-prefetch = []
-aggressive_inline = []
 internal_avx10_preview = []
 
 [dependencies]

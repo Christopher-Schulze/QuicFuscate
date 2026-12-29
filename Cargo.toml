@@ -170,13 +170,7 @@ server = ["rcgen", "maxminddb", "qf-pki/rcgen"]
 
 # --- Runtime / transport features ---
 io_uring = ["dep:io-uring"]
-aggressive_inline = ["qf-cpu/aggressive_inline"]
-prefetch = ["qf-cpu/prefetch"]
 rate_limiter = []
-stream_ring_buffer = []
-# Throughput-oriented transport profile (ring-buffer streams, prefetch hints).
-throughput = ["stream_ring_buffer", "prefetch", "aggressive_inline"]
-zero_copy_dgram = []
 
 # --- Dev / cert features ---
 dev-certs = ["rcgen", "qf-pki/rcgen"]

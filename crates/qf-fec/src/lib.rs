@@ -112,7 +112,7 @@ pub use runtime_plan::{
     wire_safe_encoder_params, FecAmbientInputs, FecComputeProfile, FecRuntimePlan,
 };
 #[doc(hidden)]
-pub use seed::{derive_fountain_seed, prefetch_decode_window};
+pub use seed::derive_fountain_seed;
 #[doc(hidden)]
 pub use state::{ActiveFecPolicyChange, FecPolicyChange, FecTelemetrySnapshot};
 #[doc(hidden)]

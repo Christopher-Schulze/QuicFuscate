@@ -65,14 +65,7 @@ impl Connection {
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn stream_finished(&self, _stream_id: u64) -> bool {
         if let Some(s) = self.streams.get(&_stream_id) {
-            #[cfg(not(feature = "stream_ring_buffer"))]
-            {
-                s.send_fin && s.send_buf.is_empty()
-            }
-            #[cfg(feature = "stream_ring_buffer")]
-            {
-                s.send_fin && s.send_ring.is_empty()
-            }
+            s.send_fin && s.send_buf.is_empty()
         } else {
             false
         }

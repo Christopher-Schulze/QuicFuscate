@@ -718,17 +718,17 @@ impl Connection {
             conn.dgram_recv_return(prev);
         }
         let mut entry = conn.dgram_recv_take()?;
-        let datagram_len = masque_entry_len(&entry);
+        let datagram_len = entry.len();
         if datagram_len == 0 || datagram_len > self.masque_recv_capacity {
             conn.dgram_recv_return(entry);
             return None;
         }
-        let Ok((flow_id, used)) = Self::decode_varint(masque_entry_slice(&entry, datagram_len))
-        else {
+        let Ok((flow_id, used)) = Self::decode_varint(&entry) else {
             conn.dgram_recv_return(entry);
             return None;
         };
-        masque_entry_expose_tail(&mut entry, datagram_len + MASQUE_RECV_HEADROOM);
+        // The buffer keeps its capacity across reuse, so this rarely allocates.
+        entry.resize(datagram_len + MASQUE_RECV_HEADROOM, 0);
         self.masque_recv_entry = Some(entry);
         Some((flow_id, used, datagram_len - used))
     }
@@ -741,7 +741,7 @@ impl Connection {
             .masque_recv_entry
             .as_mut()
             .expect("masque_recv_region requires a live try_recv_masque_datagram entry");
-        masque_entry_mut(entry, offset)
+        &mut entry[offset..]
     }
 
     /// Return the Flow-ID bound to one active CONNECT-UDP stream.
@@ -803,63 +803,4 @@ impl Connection {
     pub fn masque_flow_active(&self) -> bool {
         !self.masque_flow.is_empty()
     }
-}
-
-/// Length of the datagram payload inside a taken receive-queue entry.
-#[cfg(not(feature = "zero_copy_dgram"))]
-#[inline(always)]
-fn masque_entry_len(entry: &crate::transport::connection::DatagramEntry) -> usize {
-    entry.len()
-}
-#[cfg(feature = "zero_copy_dgram")]
-#[inline(always)]
-fn masque_entry_len(entry: &crate::transport::connection::DatagramEntry) -> usize {
-    entry.len
-}
-
-/// Immutable view of the first `len` datagram bytes.
-#[cfg(not(feature = "zero_copy_dgram"))]
-#[inline(always)]
-fn masque_entry_slice(entry: &crate::transport::connection::DatagramEntry, len: usize) -> &[u8] {
-    &entry[..len]
-}
-#[cfg(feature = "zero_copy_dgram")]
-#[inline(always)]
-fn masque_entry_slice(entry: &crate::transport::connection::DatagramEntry, len: usize) -> &[u8] {
-    &entry.data[..len]
-}
-
-/// Extends the writable region to `total` bytes so the tail past the payload
-/// serves as normalization headroom. Freelist `Vec`s keep capacity across
-/// reuse, so the resize amortizes to a len bump after warmup.
-#[cfg(not(feature = "zero_copy_dgram"))]
-#[inline(always)]
-fn masque_entry_expose_tail(entry: &mut crate::transport::connection::DatagramEntry, total: usize) {
-    entry.resize(total, 0);
-}
-/// Pooled blocks expose their whole fixed-size allocation; no work needed.
-#[cfg(feature = "zero_copy_dgram")]
-#[inline(always)]
-fn masque_entry_expose_tail(
-    _entry: &mut crate::transport::connection::DatagramEntry,
-    _total: usize,
-) {
-}
-
-/// Mutable region starting at `offset`; spans the payload plus tail headroom.
-#[cfg(not(feature = "zero_copy_dgram"))]
-#[inline(always)]
-fn masque_entry_mut(
-    entry: &mut crate::transport::connection::DatagramEntry,
-    offset: usize,
-) -> &mut [u8] {
-    &mut entry[offset..]
-}
-#[cfg(feature = "zero_copy_dgram")]
-#[inline(always)]
-fn masque_entry_mut(
-    entry: &mut crate::transport::connection::DatagramEntry,
-    offset: usize,
-) -> &mut [u8] {
-    &mut entry.data[offset..]
 }

@@ -185,8 +185,6 @@ impl Default for Counter {
 pub static SIMD_GF_OPS: Counter = Counter::new();
 /// SIMD XOR operations performed.
 pub static SIMD_XOR_OPS: Counter = Counter::new();
-/// SIMD prefetch operations issued.
-pub static SIMD_PREFETCH_OPS: Counter = Counter::new();
 
 /// IoSlice scatter/gather operations performed.
 pub static IOSLICE_OPERATIONS: Counter = Counter::new();

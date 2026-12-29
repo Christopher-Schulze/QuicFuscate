@@ -66,7 +66,7 @@ pub struct Connection {
     /// Owned datagram entry taken from the transport recv queue; its backing
     /// allocation doubles as the in-place normalization region. Returned to
     /// the transport on the next take or on drop.
-    masque_recv_entry: Option<crate::transport::connection::DatagramEntry>,
+    masque_recv_entry: Option<Vec<u8>>,
     /// Largest datagram payload accepted for MASQUE dispatch; bigger entries
     /// are dropped instead of truncated.
     masque_recv_capacity: usize,
