@@ -642,7 +642,7 @@ impl IoDriver {
             let timeout = self.recv_timeout(&conn);
             match tokio::time::timeout(timeout, socket.recv(&mut recv_buf)).await {
                 Err(_) => {}
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Ok(Err(error)) if !crate::transport::is_socket_gone(&error) => {}
                 Ok(Err(error)) => {
                     return Err(self.transport_receive_error("client standby UDP receive", error));
                 }

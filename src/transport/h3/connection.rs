@@ -33,8 +33,6 @@ const MAX_PENDING_WEBTRANSPORT_STREAMS: usize = 16;
 const WEBTRANSPORT_INITIAL_MAX_STREAMS_UNI: u64 = 4;
 const WEBTRANSPORT_INITIAL_MAX_STREAMS_BIDI: u64 = 4;
 const WEBTRANSPORT_INITIAL_MAX_DATA: u64 = 1024 * 1024;
-const H3_STREAM_CREATION_ERROR: u64 = 0x103;
-const H3_ID_ERROR: u64 = 0x108;
 
 /// HTTP/3 connection with enhanced stream state management
 pub struct Connection {
@@ -637,44 +635,72 @@ impl Connection {
         Ok(len)
     }
 
+    /// Process everything the peer sent: resets, then readable streams.
+    fn process_peer_input(&mut self, conn: &mut super::super::Connection) -> Result<(), Error> {
+        self.process_peer_stream_resets(conn)?;
+        self.flush_qpack_decoder_instructions(conn)?;
+
+        // The transport marks streams readable when STREAM frames deliver data.
+        while let Some(stream_id) = conn.stream_readable_next() {
+            self.process_readable_stream(conn, stream_id)?;
+        }
+        loop {
+            let ready = self.decoder.take_unblocked_streams();
+            if ready.is_empty() {
+                return Ok(());
+            }
+            for stream_id in ready {
+                self.process_readable_stream(conn, stream_id)?;
+            }
+        }
+    }
+
+    fn process_readable_stream(
+        &mut self,
+        conn: &mut super::super::Connection,
+        stream_id: u64,
+    ) -> Result<(), Error> {
+        let mut recv_buffer = std::mem::take(&mut self.stream_recv_buffer);
+        let result = self.process_stream(conn, stream_id, &mut recv_buffer);
+        self.stream_recv_buffer = recv_buffer;
+        result
+    }
+
+    /// Connection error code (RFC 9114 section 8.1, RFC 9204 section 6) for a rule
+    /// the peer broke. `None` if the peer is not to blame.
+    fn peer_error_code(error: &Error) -> Option<u64> {
+        Some(match error {
+            Error::StreamCreationError => 0x103,
+            Error::ClosedCriticalStream => 0x104,
+            Error::FrameUnexpected => 0x105,
+            Error::FrameError => 0x106,
+            Error::ExcessiveLoad => 0x107,
+            Error::IdError => 0x108,
+            Error::SettingsError => 0x109,
+            Error::MissingSettings => 0x10a,
+            Error::QpackDecompressionFailed => 0x200,
+            Error::QpackEncoderStreamError => 0x201,
+            Error::QpackDecoderStreamError => 0x202,
+            Error::Done
+            | Error::BufferTooShort
+            | Error::InternalError
+            | Error::DgramQueueFull
+            | Error::TransportError(_) => return None,
+        })
+    }
+
     /// Process HTTP/3 frames and generate events
     pub fn poll(
         &mut self,
         conn: &mut super::super::Connection,
     ) -> Result<Option<(u64, Event)>, Error> {
         self.init_control_stream(conn)?;
-        self.process_peer_stream_resets(conn)?;
-        self.flush_qpack_decoder_instructions(conn)?;
-
-        // Process incoming readable streams (requests, responses, MASQUE, etc).
-        // The transport marks streams readable when STREAM frames deliver data.
-        while let Some(stream_id) = conn.stream_readable_next() {
-            let mut recv_buffer = std::mem::take(&mut self.stream_recv_buffer);
-            let result = self.process_stream(conn, stream_id, &mut recv_buffer);
-            self.stream_recv_buffer = recv_buffer;
-            if let Err(error) = result {
-                let close_code = match error {
-                    Error::StreamCreationError => Some(H3_STREAM_CREATION_ERROR),
-                    Error::IdError => Some(H3_ID_ERROR),
-                    _ => None,
-                };
-                if let Some(code) = close_code {
-                    conn.close(true, code, &[]).map_err(|_| Error::InternalError)?;
-                }
-                return Err(error);
+        if let Err(error) = self.process_peer_input(conn) {
+            // Close at once: after a connection error no stream can be trusted.
+            if let Some(code) = Self::peer_error_code(&error) {
+                conn.close(true, code, &[]).map_err(|_| Error::InternalError)?;
             }
-        }
-        loop {
-            let ready = self.decoder.take_unblocked_streams();
-            if ready.is_empty() {
-                break;
-            }
-            for stream_id in ready {
-                let mut recv_buffer = std::mem::take(&mut self.stream_recv_buffer);
-                let result = self.process_stream(conn, stream_id, &mut recv_buffer);
-                self.stream_recv_buffer = recv_buffer;
-                result?;
-            }
+            return Err(error);
         }
         self.flush_qpack_decoder_instructions(conn)?;
         self.publish_ready_webtransport_streams();

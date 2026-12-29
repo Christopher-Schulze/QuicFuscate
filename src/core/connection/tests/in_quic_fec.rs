@@ -547,3 +547,16 @@ fn thousands_of_losses_do_not_silence_the_acknowledgements() {
         }
     }
 }
+
+/// A repair that finds the queue full must not cost budget that others could use.
+#[test]
+fn a_full_repair_queue_costs_no_budget() {
+    let mut pair = stealth_pair();
+    let ledger = pair.client.stealth_manager.build_wire_ledger(pair.client.clock.now());
+    pair.client.conn.set_wire_ledger(ledger);
+    while pair.client.conn.queue_fec_frame(&[], &[0; 8]) {}
+    let before = pair.client.conn.affordable_wire_repairs(1);
+    assert!(before > 1_000 && before < usize::MAX, "the budget must be limited: {before}");
+    assert!(!pair.client.queue_budgeted_fec_frame(&[], &[0; 500]));
+    assert_eq!(pair.client.conn.affordable_wire_repairs(1), before);
+}

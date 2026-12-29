@@ -400,7 +400,13 @@ impl QuicFuscateConnection {
                     }
                     Ok(None) => break,
                     Err(crate::transport::h3::Error::Done) => break,
-                    Err(e) => return Err(e.into()),
+                    // The peer broke HTTP/3. The queued close tells it why and is
+                    // sent like every other close.
+                    Err(error) if self.conn.is_closed() => {
+                        log::warn!("closing the connection after an HTTP/3 error: {error}");
+                        break;
+                    }
+                    Err(error) => return Err(error.into()),
                 }
                 Self::drain_masque_datagrams(
                     h3,

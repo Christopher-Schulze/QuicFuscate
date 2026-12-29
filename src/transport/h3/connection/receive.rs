@@ -48,23 +48,17 @@ impl Connection {
         let mut offset = 0usize;
         let mut seen = HashSet::new();
         let mut settings = PeerSettings::default();
+        // A payload that ends inside a field is a frame error (RFC 9114 section 7.1).
+        let decode = |offset: usize| {
+            Self::decode_varint(&payload[offset..]).map_err(|error| match error {
+                Error::BufferTooShort => Error::FrameError,
+                other => other,
+            })
+        };
         while offset < payload.len() {
-            let (setting, setting_len) =
-                Self::decode_varint(&payload[offset..]).map_err(|error| {
-                    if error == Error::BufferTooShort {
-                        Error::SettingsError
-                    } else {
-                        error
-                    }
-                })?;
+            let (setting, setting_len) = decode(offset)?;
             offset = offset.checked_add(setting_len).ok_or(Error::FrameError)?;
-            let (value, value_len) = Self::decode_varint(&payload[offset..]).map_err(|error| {
-                if error == Error::BufferTooShort {
-                    Error::SettingsError
-                } else {
-                    error
-                }
-            })?;
+            let (value, value_len) = decode(offset)?;
             offset = offset.checked_add(value_len).ok_or(Error::FrameError)?;
             if !seen.insert(setting) {
                 return Err(Error::SettingsError);
@@ -155,7 +149,7 @@ impl Connection {
         match stream_type {
             StreamType::Control => {
                 if !settings_received {
-                    return if frame_type == 0x04 { Ok(()) } else { Err(Error::FrameUnexpected) };
+                    return if frame_type == 0x04 { Ok(()) } else { Err(Error::MissingSettings) };
                 }
                 if frame_type == 0x04 {
                     return Err(Error::FrameUnexpected);

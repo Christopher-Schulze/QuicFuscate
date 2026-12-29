@@ -185,6 +185,8 @@ pub enum Error {
     FrameUnexpected,
     FrameError,
     SettingsError,
+    /// The peer's control stream does not start with SETTINGS.
+    MissingSettings,
     QpackDecompressionFailed,
     QpackEncoderStreamError,
     QpackDecoderStreamError,

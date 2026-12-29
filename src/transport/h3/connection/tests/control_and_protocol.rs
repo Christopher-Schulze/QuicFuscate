@@ -98,7 +98,7 @@ fn settings_reject_reserved_and_duplicate_identifiers() {
     }
     assert!(matches!(Connection::parse_settings_payload(&duplicate), Err(Error::SettingsError)));
 
-    assert!(matches!(Connection::parse_settings_payload(&[0x01]), Err(Error::SettingsError)));
+    assert!(matches!(Connection::parse_settings_payload(&[0x01]), Err(Error::FrameError)));
 }
 
 #[test]
@@ -415,6 +415,63 @@ fn paired_qpack_capacity_violation_maps_to_encoder_stream_error() {
     assert!(matches!(server_h3.poll(&mut server), Err(Error::QpackEncoderStreamError)));
 }
 
+/// Whatever rule the peer breaks, it learns the reason. A fragment that is not
+/// wrong yet changes nothing.
+#[test]
+fn every_peer_violation_closes_once_with_its_code() {
+    // The client speaks raw HTTP/3 here. Stream 2 is its control stream.
+    const SETTINGS: &[u8] = &[0x00, 0x04, 0x00];
+    type Step = (u64, &'static [u8], bool);
+    let cases: &[(&str, &[Step], u64)] = &[
+        ("second control stream", &[(2, SETTINGS, false), (6, &[0x00], false)], 0x103),
+        ("closed control stream", &[(2, SETTINGS, false), (2, &[], true)], 0x104),
+        ("DATA on the control stream", &[(2, SETTINGS, false), (2, &[0x00, 0x00], false)], 0x105),
+        ("second SETTINGS", &[(2, SETTINGS, false), (2, &[0x04, 0x00], false)], 0x105),
+        ("truncated setting", &[(2, &[0x00, 0x04, 0x01], false), (2, &[0x40], false)], 0x106),
+        ("huge frame", &[(0, &[0x01, 0xbf, 0xff, 0xff, 0xff], false)], 0x107),
+        ("setting of HTTP/2", &[(2, &[0x00, 0x04, 0x02, 0x02, 0x01], false)], 0x109),
+        ("no SETTINGS first", &[(2, &[0x00, 0x07, 0x01, 0x00], false)], 0x10a),
+        (
+            "broken field section",
+            &[(0, &[0x01, 0x03, 0x00], false), (0, &[0x00, 0xff], false)],
+            0x200,
+        ),
+        ("QPACK insert without a table", &[(6, &[0x02], false), (6, &[0x21], false)], 0x201),
+        ("QPACK increment by zero", &[(6, &[0x03], false), (6, &[0x00], false)], 0x202),
+    ];
+    for &(name, steps, code) in cases {
+        let crate::transport::connection::BenchConnectionPair { mut client, mut server, recv_info } =
+            crate::transport::connection::bench_paired_1rtt_connections();
+        let config = must_succeed(Config::new());
+        let mut server_h3 = must_succeed(Connection::with_transport(&mut server, &config));
+        let mut packet = [0u8; 2048];
+        for (index, &(stream_id, bytes, fin)) in steps.iter().enumerate() {
+            must_succeed(client.stream_send(stream_id, bytes, fin));
+            assert!(pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet));
+            let result = server_h3.poll(&mut server);
+            if index + 1 < steps.len() {
+                assert!(matches!(result, Err(Error::Done)), "{name}: {result:?}");
+                assert!(!server.is_closed(), "{name}");
+            } else {
+                assert!(!matches!(result, Ok(_) | Err(Error::Done)), "{name}: {result:?}");
+            }
+        }
+        let _ = server_h3.poll(&mut server);
+        let reverse =
+            crate::transport::RecvInfo { from: recv_info.to, to: recv_info.from, ecn: None };
+        assert_eq!(
+            server.local_error(),
+            Some(&crate::error::ConnectionError::LocalApplicationClosed {
+                error_code: code,
+                reason: Vec::new()
+            }),
+            "{name}"
+        );
+        assert_application_close_wire(&mut server, &mut client, &reverse, code);
+        assert!(server.send(&mut packet).is_err(), "{name}: closed once");
+    }
+}
+
 #[test]
 fn peer_push_streams_are_rejected() {
     // The client never advertises MAX_PUSH_ID (RFC 9114 §4.6 → H3_ID_ERROR).
@@ -424,7 +481,7 @@ fn peer_push_streams_are_rejected() {
     server.stream_send(7, &[0x01, 0x00], false).expect("push stream");
     assert!(pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet));
     assert!(matches!(client_h3.poll(&mut client), Err(Error::IdError)));
-    assert_application_close_wire(&mut client, &mut server, &recv_info, H3_ID_ERROR);
+    assert_application_close_wire(&mut client, &mut server, &recv_info, 0x108);
 }
 
 #[test]
@@ -436,7 +493,7 @@ fn server_rejects_client_initiated_push_stream_with_stream_creation_error() {
     assert!(pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet));
     assert!(matches!(server_h3.poll(&mut server), Err(Error::StreamCreationError)));
     let reverse = crate::transport::RecvInfo { from: recv_info.to, to: recv_info.from, ecn: None };
-    assert_application_close_wire(&mut server, &mut client, &reverse, H3_STREAM_CREATION_ERROR);
+    assert_application_close_wire(&mut server, &mut client, &reverse, 0x103);
 }
 
 #[test]
@@ -471,7 +528,7 @@ fn push_promise_without_max_push_id_is_rejected() {
     server.stream_send(request_stream_id, &frame, false).expect("PUSH_PROMISE frame");
     assert!(pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet));
     assert!(matches!(client_h3.poll(&mut client), Err(Error::IdError)));
-    assert_application_close_wire(&mut client, &mut server, &recv_info, H3_ID_ERROR);
+    assert_application_close_wire(&mut client, &mut server, &recv_info, 0x108);
 }
 
 #[test]

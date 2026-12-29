@@ -2004,6 +2004,7 @@ QPACK follows RFC 9204:
 
 - The control stream must start with SETTINGS. Duplicate settings, reserved identifiers, reserved HTTP/2 frame types, wrong frame order and duplicate critical streams are errors.
 - Unknown unidirectional stream types are ignored.
+- If the peer breaks HTTP/3 or QPACK rules, the connection closes once with the matching code of RFC 9114 or RFC 9204, for example `H3_FRAME_UNEXPECTED` (`0x105`) for DATA on the control stream.
 - Server Push does not exist. A push stream closes the connection with `H3_ID_ERROR` (`0x108`) on the client and `H3_STREAM_CREATION_ERROR` (`0x103`) on the server.
 - Known limit: other protocol errors return an error locally but do not send a coded close to the peer (TODO-1117).
 - Known limit: `SETTINGS_ENABLE_CONNECT_PROTOCOL` and `SETTINGS_H3_DATAGRAM` are advertised only when WebTransport cover is on. MASQUE works between QuicFuscate peers without them. Interoperability with other MASQUE implementations is not claimed.

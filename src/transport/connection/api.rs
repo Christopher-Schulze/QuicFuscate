@@ -461,11 +461,16 @@ impl Connection {
     /// they are expendable, application data is not.
     pub(crate) const MAX_QUEUED_FEC_FRAMES: usize = 256;
 
+    /// Whether [`Self::queue_fec_frame`] still accepts a frame.
+    pub(crate) fn can_queue_fec_frame(&self) -> bool {
+        self.queued_fec_frames < Self::MAX_QUEUED_FEC_FRAMES
+    }
+
     /// Queue one FEC frame ahead of all application DATAGRAMs, behind earlier
     /// FEC frames. Returns `false` when the frame was dropped.
     pub(crate) fn queue_fec_frame(&mut self, header: &[u8], body: &[u8]) -> bool {
         let position = self.queued_fec_frames;
-        if position >= Self::MAX_QUEUED_FEC_FRAMES {
+        if !self.can_queue_fec_frame() {
             return false;
         }
         #[cfg(not(feature = "zero_copy_dgram"))]
