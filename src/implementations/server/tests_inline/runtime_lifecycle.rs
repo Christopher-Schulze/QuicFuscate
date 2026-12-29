@@ -204,18 +204,6 @@ fn test_server_runtime_traffic_snapshot_aggregates_session_stats() {
 }
 
 #[test]
-fn test_server_runtime_reaps_expired_sessions() {
-    let engine_config = EngineConfig::default();
-    let server_config = ServerConfig { client_timeout_secs: 1, ..ServerConfig::default() };
-    let runtime = ServerRuntime::new(engine_config, server_config).unwrap();
-    runtime.accept_client("127.0.0.1:54322".parse().unwrap()).unwrap();
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(runtime.session_count(), 1);
-    assert_eq!(runtime.reap_expired_sessions(), 1);
-    assert_eq!(runtime.session_count(), 0);
-}
-
-#[test]
 fn test_live_server_domain_resolves_session_identity_to_remote_addr() {
     let remote_addr = "127.0.0.1:54322".parse().unwrap();
     let domain = LiveServerDomain::try_new(&ServerConfig::default())
@@ -374,29 +362,159 @@ fn test_live_server_domain_remove_remote_clears_packet_rate_limit_ip_state() {
     assert!(admission_allowed(&domain, remote_addr, &packet));
 }
 
+/// One authenticated client on an unsharded server or on shard 1 of 2, driven
+/// by a manual clock.
+struct TimedSession {
+    source: Arc<crate::time_source::test_support::ManualTimeSource>,
+    state: LiveServerState,
+    remote: SocketAddr,
+    session_id: SessionId,
+    socket: UdpSocket,
+    accept_loop: AcceptLoop,
+    metrics: Metrics,
+}
+
+/// Wall-clock start of the timed session tests.
+const SESSION_TEST_EPOCH: u64 = 1_800_000_000;
+
+impl TimedSession {
+    async fn start(sharded: bool, idle_timeout_ms: u64, expires_at: Option<u64>) -> Self {
+        let wall_clock =
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(SESSION_TEST_EPOCH);
+        Self::start_at(wall_clock, sharded, idle_timeout_ms, expires_at).await
+    }
+
+    async fn start_at(
+        wall_clock: std::time::SystemTime,
+        sharded: bool,
+        idle_timeout_ms: u64,
+        expires_at: Option<u64>,
+    ) -> Self {
+        use crate::implementations::server::sharding::{shard_channels, ShardRouter};
+
+        let source =
+            crate::time_source::test_support::ManualTimeSource::new(Instant::now(), wall_clock);
+        let clock = crate::time_source::ProtocolClock::from_source(source.clone());
+        let mut state = LiveServerState::try_new_with_clock(ServerConfig::default(), clock.clone())
+            .unwrap_or_else(|error| panic!("live server state construction failed: {error}"));
+        let router = sharded.then(|| ShardRouter::new(shard_channels(2, 4).0));
+        if let Some(router) = &router {
+            state = state.shard_clone(1, Arc::clone(router));
+        }
+        let remote: SocketAddr = "127.0.0.1:54324".parse().unwrap();
+        let (session_id, _, _) = state.domain.accept(remote).expect("session accepted");
+        let mut transport =
+            crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
+        transport.set_max_idle_timeout(idle_timeout_ms);
+        let connection = create_live_server_connection_with_runtime_and_clock(
+            "127.0.0.1:4433".parse().unwrap(),
+            remote,
+            &mut transport,
+            StealthConfig::default(),
+            FecConfig::default(),
+            OptimizeConfig::default(),
+            &crate::transport::ConnectionId::from_ref(b"timed-session"),
+            None,
+            clock,
+        )
+        .expect("live server connection must be creatable");
+        let conn_id = *connection.conn.source_id();
+        if let Some(router) = &router {
+            router.register(remote, conn_id, 1, OsFingerprintProfile::default());
+        }
+        state.clients.insert(remote, connection);
+        state.qkey_auth.insert(
+            conn_id,
+            QKeyAuthState {
+                key_id: "timed-key".to_string(),
+                expected_token_sha256: "deadbeef".to_string(),
+                bandwidth_policy: None,
+                traffic_analysis_policy: None,
+                expires_at,
+                authed: true,
+                post_handshake_started_at: None,
+                auth_attempt: None,
+            },
+        );
+        state.qkey_tracker.associate(session_id.as_u64(), "timed-key");
+        Self {
+            source,
+            state,
+            remote,
+            session_id,
+            socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            accept_loop: AcceptLoop::new(AcceptConfig::default()),
+            metrics: Metrics::new(),
+        }
+    }
+
+    async fn tick_after(&mut self, elapsed: Duration) {
+        self.source.advance(elapsed);
+        let mut out = [0; 1460];
+        self.state
+            .run_housekeeping_tick(&self.socket, &mut out, &self.metrics, &self.accept_loop)
+            .await
+            .expect("housekeeping");
+    }
+
+    fn assert_alive(&self) {
+        assert_eq!(self.state.domain.session_id_by_remote(self.remote), Some(self.session_id));
+        assert!(!self.state.clients[&self.remote].conn.is_closed());
+        assert_eq!(self.state.qkey_tracker.connections_for_key("timed-key").len(), 1);
+    }
+
+    fn assert_released(&self) {
+        assert!(self.state.clients.is_empty() && self.state.qkey_auth.is_empty());
+        assert_eq!(self.state.domain.active_session_count(), 0);
+        let shared = &self.state.domain.shared;
+        assert_eq!(shared.ip_pool.lock().allocated_count(), 0);
+        assert_eq!(shared.ipv6_pool.as_ref().expect("dual stack").lock().allocated_count(), 0);
+        assert_eq!(shared.connection_limiter.lock().count(self.remote.ip()), 0);
+        assert!(self.state.qkey_tracker.connections_for_key("timed-key").is_empty());
+        assert_eq!(self.metrics.clients_active.load(Ordering::Relaxed), 0);
+    }
+}
+
 #[tokio::test]
-async fn test_housekeeping_tick_reaps_expired_sessions_from_runtime_lifecycle() {
-    let server_config = ServerConfig { client_timeout_secs: 1, ..ServerConfig::default() };
-    let mut live_state = LiveServerState::try_new(server_config)
-        .unwrap_or_else(|error| panic!("live server state construction failed: {error}"));
-    let remote_addr = "127.0.0.1:54324".parse().unwrap();
-    let (session_id, _, _) = live_state.domain.accept(remote_addr).unwrap();
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let accept_loop = AcceptLoop::new(AcceptConfig::default());
-    let metrics = Metrics::new();
-    let mut out = [0; 1460];
+async fn a_session_never_ends_only_because_it_is_old() {
+    for sharded in [false, true] {
+        // Zero disables the idle timeout, which leaves age as the only reason.
+        let mut session = TimedSession::start(sharded, 0, None).await;
+        for _ in 0..24 {
+            session.tick_after(Duration::from_secs(3600)).await;
+        }
+        session.assert_alive();
+    }
+}
 
-    assert_eq!(live_state.domain.session_id_by_remote(remote_addr), Some(session_id));
-    tokio::time::sleep(Duration::from_secs(2)).await;
+#[tokio::test]
+async fn a_silent_peer_releases_everything_after_the_idle_timeout() {
+    for sharded in [false, true] {
+        let mut session = TimedSession::start(sharded, 30_000, None).await;
+        session.tick_after(Duration::from_secs(29)).await;
+        session.assert_alive();
+        session.tick_after(Duration::from_secs(2)).await;
+        session.assert_released();
+    }
+}
 
-    live_state
-        .run_housekeeping_tick(&socket, &mut out, &metrics, &accept_loop)
-        .await
-        .expect("housekeeping should not fail with no active clients");
+#[tokio::test]
+async fn an_expired_qkey_ends_its_running_session_within_one_housekeeping_tick() {
+    for sharded in [false, true] {
+        let mut session = TimedSession::start(sharded, 0, Some(SESSION_TEST_EPOCH + 7_200)).await;
+        session.tick_after(Duration::from_secs(7_199)).await;
+        session.assert_alive();
+        session.tick_after(Duration::from_secs(1)).await;
+        session.assert_released();
+    }
+}
 
-    assert_eq!(live_state.domain.session_id_by_remote(remote_addr), None);
-    assert_eq!(live_state.domain.active_session_count(), 0);
-    assert_eq!(metrics.clients_active.load(Ordering::Relaxed), 0);
+#[tokio::test]
+async fn an_unusable_wall_clock_never_ends_a_running_session() {
+    let before_epoch = std::time::SystemTime::UNIX_EPOCH - Duration::from_secs(86_400);
+    let mut session = TimedSession::start_at(before_epoch, false, 0, Some(1)).await;
+    session.tick_after(Duration::from_secs(60)).await;
+    session.assert_alive();
 }
 
 #[test]
@@ -557,7 +675,11 @@ async fn test_runtime_reload_updates_shutdown_grace_without_stopping_server() {
     ));
     let mut config_file =
         std::fs::OpenOptions::new().write(true).create_new(true).open(&config_path).unwrap();
-    config_file.write_all(b"[engine]\nshutdown_timeout_ms = 175\n").unwrap();
+    config_file
+        .write_all(
+            b"[engine]\nshutdown_timeout_ms = 175\n[connection]\npublic_address = \"vpn.example.com\"\n",
+        )
+        .unwrap();
     drop(config_file);
 
     let server_config =
@@ -603,6 +725,7 @@ async fn test_runtime_reload_updates_shutdown_grace_without_stopping_server() {
 
     assert_eq!(runtime.state(), ServerState::Running);
     assert_eq!(runtime.graceful_shutdown.grace(), Duration::from_millis(175));
+    assert_eq!(*runtime.public_address.read(), "vpn.example.com");
     assert_eq!(runtime_config.runtime_policy_generation.current(), 2);
     runtime.stop().unwrap();
     std::fs::remove_file(config_path).unwrap();

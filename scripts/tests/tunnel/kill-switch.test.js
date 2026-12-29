@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { symlinkSync } from "node:fs";
 import { executable, waitFor } from "../../tooling/product.js";
-import { clientSubnet, INTERNET, PORT, SERVER_ADDRESS, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { clientSubnet, INTERNET, outsideTunnel, PORT, SERVER_ADDRESS, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 const HEARTBEAT = 5000;
 const LINK = clientSubnet(1);
@@ -31,7 +31,8 @@ test("nothing leaves outside the tunnel while connected, after a lost server and
 
   expect(await client.dns(RESOLVER)).toEqual({ rcode: 0, address: "192.0.2.53" });
   expect(await client.dns(SERVER_ADDRESS)).toBeNull();
-  for (const host of [...outside, `${INTERNET.v4}.1`]) expect(await client.reaches(host)).toBe(false);
+  for (const host of outside) expect(await client.reaches(host)).toBe(false);
+  expect((await client.tcp(`${INTERNET.v4}.1`, 4096)).peer).toBe(`${INTERNET.v4}.2`);
 
   // A stopped process keeps its sockets, so the client notices only the silence.
   expect(await client.reaches(RESOLVER, ["-I", TUN])).toBe(true);
@@ -49,11 +50,8 @@ test("nothing leaves outside the tunnel while connected, after a lost server and
   for (const host of [...outside, `${INTERNET.v4}.1`]) expect(await client.reaches(host)).toBe(false);
 
   const packets = await link.stop();
-  // Neighbor discovery only keeps the link itself alive.
-  const escaped = packets.filter(({ protocol, payload, destination, destinationPort }) =>
-    !(protocol === 17 && destination === SERVER_ADDRESS && destinationPort === PORT) && !(protocol === 58 && payload[0] >= 133 && payload[0] <= 137));
   expect(packets.length).toBeGreaterThan(0);
-  expect(escaped.map(({ protocol, destination, destinationPort }) => `${protocol} ${destination}:${destinationPort}`)).toEqual([]);
+  expect(outsideTunnel(packets)).toEqual([]);
 
   const cleanup = client.start([executable(), "client", "--remote", `${SERVER_ADDRESS}:${PORT}`, "--cleanup-firewall"]);
   expect(await cleanup.waitForExit()).toBe(0);

@@ -28,7 +28,8 @@ export const INTERNET = { v4: "198.51.100", v6: "2001:db8:100:" };
 /** @typedef {{ v4: string, v6: string }} Subnet first three groups of a /24 and the start of a /64 */
 /** @param {number} index */
 export const clientSubnet = (index) => ({ v4: `10.10.${index}`, v6: `2001:db8:${index}:` });
-export const SERVER_ADDRESS = "10.10.1.1";
+/** On no link of a client, like a server on the internet. It is also the name server of every host before a tunnel exists. */
+export const SERVER_ADDRESS = "10.10.0.1";
 export const PORT = 4433;
 /** Port of the test service, see `serve`. */
 const SERVICE_PORT = 17000;
@@ -196,13 +197,21 @@ export function parseLossShare(rules) {
   return lost / all;
 }
 
-/** Identifier and secret of a credential, as a circuit configuration needs them. @param {string} qkey */
+/** Identifier, secret and server address of a credential. @param {string} qkey */
 export function qkeyParts(qkey) {
-  return {
-    id: createHash("sha256").update(qkey).digest("hex").slice(0, 12),
-    token: /** @type {string} */ (JSON.parse(Buffer.from(qkey.replace(/^QKey-/, ""), "base64url").toString()).token),
-  };
+  /** @type {{ token: string, remote: string }} */
+  const { token, remote } = JSON.parse(Buffer.from(qkey.replace(/^QKey-/, ""), "base64url").toString());
+  return { id: createHash("sha256").update(qkey).digest("hex").slice(0, 12), token, remote };
 }
+
+/**
+ * Packets on the link of a client that do not belong to its tunnel. Neighbor discovery and group membership only keep the link itself alive.
+ * @param {Packet[]} packets
+ */
+export const outsideTunnel = (packets) => packets.filter(({ protocol, source, destination, sourcePort, destinationPort, payload }) =>
+  !(protocol === 17 && ((destination === SERVER_ADDRESS && destinationPort === PORT) || (source === SERVER_ADDRESS && sourcePort === PORT)))
+  && !(protocol === 58 && payload[0] >= 133 && payload[0] <= 137) && !destination.startsWith("ff02:"))
+  .map(({ protocol, source, destination, destinationPort }) => `${protocol} ${source} -> ${destination}:${destinationPort}`);
 
 // ---- topology ----
 
@@ -237,7 +246,7 @@ function networkNamespace(pid) {
 
 const hostForwarding = () => ["ipv4/ip_forward", "ipv6/conf/all/forwarding"].map((name) => readFileSync(`/proc/sys/net/${name}`, "utf8").trim()).join();
 
-/** One network namespace with its own /run, so ownership records of the product stay inside too. */
+/** One network namespace with its own /run and /etc, so ownership records and resolver changes of the product stay inside too. */
 export class Node {
   /** @type {OwnedProcess[]} */
   processes = [];
@@ -390,13 +399,24 @@ export class Node {
     return (await this.run(["nft", "-s", "list", "table", "inet", table], { allowFailure: true })).output;
   }
 
+  /** Name server the system asks now. */
+  async resolver() {
+    return /^nameserver (\S+)$/m.exec((await this.run(["cat", "/etc/resolv.conf"])).output)?.[1] ?? "";
+  }
+
+  /** Everything a client changes on its host, byte for byte. */
+  async hostState() {
+    const [ipv4, ipv6, dns] = await Promise.all([["ip", "route"], ["ip", "-6", "route"], ["cat", "/etc/resolv.conf"]].map((command) => this.run(command)));
+    return { ipv4: ipv4.output, ipv6: ipv6.output, dns: dns.output };
+  }
+
   async forwarding() {
     return (await this.run(["sysctl", "-n", "net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"])).output.trim().split("\n").join();
   }
 }
 
 /** @typedef {{ args?: string[], env?: Record<string, string>, tunnel?: boolean, listen?: string }} ServerOptions */
-/** @typedef {{ args?: string[], env?: Record<string, string>, doh?: string }} ClientOptions */
+/** @typedef {{ args?: string[], env?: Record<string, string>, doh?: string, remote?: string, tun?: string }} ClientOptions */
 /** @typedef {Awaited<ReturnType<Network["startServer"]>>} TunnelServer */
 
 /** The namespaces of one test. Use it through `withNetwork`. */
@@ -420,8 +440,8 @@ export class Network {
     return join(this.#directory.path, name);
   }
 
-  /** @param {string} name @param {{ resolver?: string }} [options] `resolver` gives the node its own /etc with this name server */
-  async addNode(name, { resolver } = {}) {
+  /** @param {string} name */
+  async addNode(name) {
     const directory = this.path(name);
     for (const part of ["run", "etc", "etc-work"]) mkdirSync(join(directory, part), { recursive: true });
     const holder = new OwnedProcess(["unshare", "--net", "--mount", "--propagation", "private", "sleep", "infinity"], { env: ENVIRONMENT });
@@ -433,10 +453,8 @@ export class Network {
     await node.run(["mount", "--bind", node.path("run"), "/run"]);
     // The host's /sys lists the host's interfaces.
     await node.run(["mount", "-t", "sysfs", "sysfs", "/sys"]);
-    if (resolver) {
-      node.write("etc/resolv.conf", `nameserver ${resolver}\n`);
-      await node.run(["mount", "-t", "overlay", "overlay", "-o", `lowerdir=/etc,upperdir=${node.path("etc")},workdir=${node.path("etc-work")}`, "/etc"]);
-    }
+    node.write("etc/resolv.conf", `nameserver ${SERVER_ADDRESS}\n`);
+    await node.run(["mount", "-t", "overlay", "overlay", "-o", `lowerdir=/etc,upperdir=${node.path("etc")},workdir=${node.path("etc-work")}`, "/etc"]);
     await node.run(["sysctl", "-q", "-w", "net.ipv4.ip_forward=0", "net.ipv6.conf.all.forwarding=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0"]);
     await node.run(["ip", "link", "set", "dev", "lo", "up"]);
     return node;
@@ -457,20 +475,23 @@ export class Network {
     await node.run(["ip", "-6", "route", "replace", "default", "via", `${subnet.v6}:1`]);
   }
 
-  /** Clients, each on its own link to the server, and one internet host behind the server. @param {number} [count] @param {{ resolver?: string }} [clientOptions] */
-  async standard(count = 1, clientOptions) {
+  /** Clients, each on its own link to the server, and one internet host behind the server. @param {number} [count] */
+  async standard(count = 1) {
     const [internet, server] = [await this.addNode("internet"), await this.addNode("server")];
     await this.link(internet, server, INTERNET);
     await this.defaultRoute(server, INTERNET);
+    await server.run(["ip", "address", "add", `${SERVER_ADDRESS}/32`, "dev", "lo"]);
     /** @type {Node[]} */
     const clients = [];
+    /** Devices of the server that lead to the clients. @type {string[]} */
+    const gateways = [];
     for (let index = 1; index <= count; index++) {
-      const client = await this.addNode(`client${index}`, clientOptions);
-      await this.link(server, client, clientSubnet(index));
+      const client = await this.addNode(`client${index}`);
+      gateways.push((await this.link(server, client, clientSubnet(index)))[0]);
       await this.defaultRoute(client, clientSubnet(index));
       clients.push(client);
     }
-    return { internet, server, client: clients[0], clients };
+    return { internet, server, client: clients[0], clients, gateways };
   }
 
   /** Arguments of a server that owns the tunnel device. @param {string} [listen] @param {string} [tun] @param {string} [address] first three groups */
@@ -481,7 +502,7 @@ export class Network {
     ];
   }
 
-  /** Start a server and wait until it issues credentials. @param {Node} node @param {ServerOptions} [options] */
+  /** Start a server and wait until its admin socket answers. @param {Node} node @param {ServerOptions} [options] */
   async startServer(node, { args = [], env = {}, tunnel = true, listen } = {}) {
     const socketPath = node.path(`admin-${this.#sockets++}.sock`);
     const base = this.serverArguments(listen);
@@ -495,7 +516,7 @@ export class Network {
       if (!success || !data?.qkey) throw new Error(`no credential issued: ${message}`);
       return /** @type {string} */ (data.qkey);
     };
-    await waitFor(`server on ${node.name}`, issueQKey, { timeout: 30_000, needs: [owned] });
+    await waitFor(`server on ${node.name}`, async () => (await adminSocket(socketPath, { cmd: "status" })).success, { timeout: 30_000, needs: [owned] });
     return {
       node, process: owned, issueQKey,
       metrics: async () => parseMetrics(await node.probe("http", { url: "http://127.0.0.1:9100/metrics" })),
@@ -504,20 +525,22 @@ export class Network {
   }
 
   /** Start a client without waiting for its tunnel. @param {Node} node @param {string} qkey @param {ClientOptions} [options] */
-  startClient(node, qkey, { args = [], env = {}, doh } = {}) {
+  startClient(node, qkey, { args = [], env = {}, doh, remote = `${SERVER_ADDRESS}:${PORT}`, tun = TUN } = {}) {
     const owned = node.start([
-      executable(), "--telemetry", "client", "--remote", `${SERVER_ADDRESS}:${PORT}`, "--url", `https://${FRONT_DOMAIN}/`, "--qkey", qkey,
+      executable(), "--telemetry", "client", "--remote", remote, "--url", `https://${FRONT_DOMAIN}/`, "--qkey", qkey,
       "--ca-file", this.path("ca.crt"), "--verify-peer", "--no-utls", "--disable-fronting", ...(doh ? ["--doh-provider", doh] : ["--disable-doh"]),
-      "--tun", "--tun-name", TUN, ...args,
+      "--tun", "--tun-name", tun, ...args,
     ], { QUICFUSCATE_METRICS_ADDR: "127.0.0.1:9898", ...env });
     this.products.push({ node, role: "client", process: owned });
     return { node, process: owned, stop: () => stopCleanly(owned) };
   }
 
-  /** Connect a client and wait until both address families carry traffic. @param {TunnelServer} server @param {Node} node @param {ClientOptions & { host?: number }} [options] `host` is the expected tunnel address, 2 for the first client */
+  /** Connect a client and wait until both address families carry traffic and the resolver is switched. @param {TunnelServer} server @param {Node} node @param {ClientOptions & { host?: number }} [options] `host` is the expected tunnel address, 2 for the first client */
   async connect(server, node, { host = 2, ...options } = {}) {
     const client = this.startClient(node, await server.issueQKey(), options);
-    await this.tunnelReady(node, [`${TUNNEL.v4}.${host}/24`, `${TUNNEL.v6}:${host}/64`], [`${TUNNEL.v4}.1`, `${TUNNEL.v6}:1`], [client.process, server.process]);
+    const needs = [client.process, server.process];
+    await this.tunnelReady(node, [`${TUNNEL.v4}.${host}/24`, `${TUNNEL.v6}:${host}/64`], [`${TUNNEL.v4}.1`, `${TUNNEL.v6}:1`], needs);
+    if (!options.args?.includes("--split-tunnel")) await waitFor(`resolver of ${node.name}`, async () => (await node.resolver()) !== SERVER_ADDRESS, { needs });
     return client;
   }
 
@@ -755,7 +778,8 @@ export async function runTunnelTests(args) {
     binary = join(REPO_ROOT, "target/debug/quicfuscate");
   }
   const files = (args.length > 0 ? args : names).map((name) => join(TESTS, `${name}.test.js`));
-  await runHeavy([process.execPath, "test", "--timeout", "150000", ...files], { env: { QF_BINARY: binary } });
+  // Named tests are being worked on, so the first failure is all that matters. The whole suite shows every failure.
+  await runHeavy([process.execPath, "test", "--timeout", "150000", ...(args.length > 0 ? ["--bail"] : []), ...files], { env: { QF_BINARY: binary } });
 }
 
 if (import.meta.main) {

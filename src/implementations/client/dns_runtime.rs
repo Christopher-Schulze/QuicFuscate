@@ -1,4 +1,7 @@
 //! Client-owned local DNS proxy and system resolver lifecycle.
+//!
+//! The system resolver points either to the local DoH proxy or directly to the
+//! servers of the tunnel assignment.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -23,8 +26,10 @@ const LOCAL_DNS_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// Owns the local DNS proxy, the system resolver mutation, and their cleanup.
 pub struct ClientDnsRuntime {
     shutdown: Arc<Notify>,
+    /// Proxy listeners; empty when the system asks the tunnel servers directly.
     tasks: Vec<JoinHandle<()>>,
-    admission: Arc<DnsAdmission>,
+    /// Admission of the proxy listeners, if they run.
+    admission: Option<Arc<DnsAdmission>>,
     platform: Box<dyn PlatformBackend>,
     dns_configured: bool,
 }
@@ -93,6 +98,26 @@ impl ClientDnsRuntime {
             tun_name,
             &ProtocolClock::default(),
         )
+    }
+
+    /// Point the system resolver at DNS servers that are reached through the
+    /// tunnel, without a local proxy.
+    pub fn start_with_servers(servers: &[IpAddr], tun_name: &str) -> Result<Self, EngineError> {
+        if servers.is_empty() {
+            return Err(EngineError::Config(
+                "a full tunnel without DoH needs a DNS server, but the server assigned none and none is configured"
+                    .to_string(),
+            ));
+        }
+        let platform = redirect_system_resolver(servers, tun_name)?;
+        log::info!("Client DNS uses the tunnel servers {servers:?}");
+        Ok(Self {
+            shutdown: Arc::new(Notify::new()),
+            tasks: Vec::new(),
+            admission: None,
+            platform,
+            dns_configured: true,
+        })
     }
 
     /// Start the client DNS proxy on an already-running Tokio runtime.
@@ -174,20 +199,7 @@ impl ClientDnsRuntime {
                 })
                 .ok();
 
-        let platform_backend: Box<dyn PlatformBackend> = Box::new(platform::native());
-        platform_backend.set_dns_interface_name(tun_name);
-        let dns_config = DnsConfig { servers: vec![LOCAL_DNS_ADDRESS], search_domains: Vec::new() };
-        if let Err(error) = platform_backend.set_dns(&dns_config) {
-            let restore = platform_backend.restore_dns().err();
-            platform_backend.clear_dns_interface_name();
-            let detail = restore.map_or_else(
-                || error.to_string(),
-                |restore_error| format!("{error}; DNS rollback failed: {restore_error}"),
-            );
-            return Err(EngineError::Internal(format!(
-                "client DNS system resolver activation failed: {detail}"
-            )));
-        }
+        let platform = redirect_system_resolver(&[LOCAL_DNS_ADDRESS], tun_name)?;
 
         let shutdown = Arc::new(Notify::new());
         let mut tasks = vec![spawn_listener(
@@ -213,7 +225,7 @@ impl ClientDnsRuntime {
         } else {
             log::info!("Client DoH DNS proxy active on 127.0.0.1:{}", listen_port);
         }
-        Ok(Self { shutdown, tasks, admission, platform: platform_backend, dns_configured: true })
+        Ok(Self { shutdown, tasks, admission: Some(admission), platform, dns_configured: true })
     }
 
     /// Restore the prior system resolver and stop the proxy tasks.
@@ -247,13 +259,14 @@ impl ClientDnsRuntime {
                 "client DNS proxy task shutdown failed: {error}"
             )));
         }
-        log::info!("Client DoH DNS proxy stopped and system DNS restored");
+        log::info!("Client DNS stopped and system resolver restored");
         Ok(())
     }
 
-    /// Return listener admission counters for health and local proof.
-    pub fn admission_snapshot(&self) -> DnsAdmissionSnapshot {
-        self.admission.snapshot()
+    /// Return listener admission counters for health and local proof, if the
+    /// local proxy runs.
+    pub fn admission_snapshot(&self) -> Option<DnsAdmissionSnapshot> {
+        self.admission.as_ref().map(|admission| admission.snapshot())
     }
 }
 
@@ -275,6 +288,24 @@ impl Drop for ClientDnsRuntime {
             }
         }
     }
+}
+
+/// Replace the system resolver, or leave it as it was on any failure.
+fn redirect_system_resolver(
+    servers: &[IpAddr],
+    tun_name: &str,
+) -> Result<Box<dyn PlatformBackend>, EngineError> {
+    let platform: Box<dyn PlatformBackend> = Box::new(platform::native());
+    platform.set_dns_interface_name(tun_name);
+    let config = DnsConfig { servers: servers.to_vec(), search_domains: Vec::new() };
+    let Err(error) = platform.set_dns(&config) else { return Ok(platform) };
+    let restore = platform.restore_dns().err();
+    platform.clear_dns_interface_name();
+    let detail = restore.map_or_else(
+        || error.to_string(),
+        |restore_error| format!("{error}; DNS rollback failed: {restore_error}"),
+    );
+    Err(EngineError::Internal(format!("client DNS system resolver activation failed: {detail}")))
 }
 
 /// Derive the cleartext-DNS policy and DoH TLS persona cipher list from the
@@ -425,6 +456,12 @@ mod tests {
         );
 
         assert!(matches!(result, Err(EngineError::Config(_))));
+    }
+
+    #[test]
+    fn a_full_tunnel_without_any_resolver_is_refused_before_platform_mutation() {
+        let error = ClientDnsRuntime::start_with_servers(&[], "tun0").err().expect("no resolver");
+        assert!(matches!(error, EngineError::Config(_)));
     }
 
     #[test]

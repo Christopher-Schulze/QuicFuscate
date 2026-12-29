@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { executable, OwnedProcess, temporaryDirectory } from "../../tooling/product.js";
-import { PORT, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { PORT, SERVER_ADDRESS, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 /** Nothing but the tunnel, so every packet on the wire belongs to the exchange under test. */
 const PLAIN_STEALTH = `
@@ -66,12 +66,14 @@ test("two peers that require it switch to private protection", () => withNetwork
   await keys.prove(wire.path, "private");
 }));
 
-test("a peer that requires it ends the connection to a standard server without sending payload", () => withNetwork(async (net) => {
+test("a peer that requires it leaves a standard server without sending payload and stays blocked", () => withNetwork(async (net) => {
   using keys = keyFiles(net);
   const { server, client } = await net.standard();
   const vpn = await net.startServer(server, { args: ["--config", server.write("standard.toml", STANDARD)], env: keys.server });
   const wire = await client.capture(client.device, `udp port ${PORT}`);
-  const { process: owned } = net.startClient(client, await vpn.issueQKey(), { args: ["--config", client.write("required.toml", REQUIRED)], env: keys.client });
+  const before = await client.hostState();
+  expect(await client.reaches(SERVER_ADDRESS)).toBe(true);
+  const { process: owned } = net.startClient(client, await vpn.issueQKey(), { args: ["--config", client.write("required.toml", REQUIRED), "--kill-switch"], env: keys.client });
   // Keep offering payload until the client gives up on the peer. None of it may get an answer.
   const EXPIRED = "private packet protection negotiation deadline expired";
   const deadline = performance.now() + 20_000;
@@ -82,4 +84,7 @@ test("a peer that requires it ends the connection to a standard server without s
   // An unusable connection must not stay open.
   expect(await owned.waitForExit()).not.toBe(0);
   expect(await client.hasTunnel()).toBe(false);
+  expect(await client.hostState()).toEqual(before);
+  expect(await client.rules("quicfuscate_ks")).toContain("policy drop");
+  expect(await client.reaches(SERVER_ADDRESS)).toBe(false);
 }));

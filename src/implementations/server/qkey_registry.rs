@@ -537,7 +537,7 @@ fn compute_expiry(ttl_seconds: Option<u64>, now: u64) -> Result<Option<u64>, QKe
         .ok_or(QKeyRegistryError::Clock(crate::time_source::WallClockError::CalendarOverflow))
 }
 
-fn is_expired(expires_at: Option<u64>, now: u64) -> bool {
+pub(super) fn is_expired(expires_at: Option<u64>, now: u64) -> bool {
     matches!(expires_at, Some(ts) if ts <= now)
 }
 

@@ -30,7 +30,6 @@ async function observe(net, os, normalize) {
   const link = await client.capture(client.device, `src host 10.10.1.2 and udp dst port ${PORT}`);
   await net.connect(vpn, client, { args: ["--os", os] });
   await internet.serve([DESTINATION]);
-  await client.run(["ip", "route", "add", `${INTERNET.v4}.0/24`, "dev", TUN]);
 
   const [sent, arrived] = [await client.capture(TUN, "ip"), await server.capture(TUN, "ip")];
   expect((await client.tcp(DESTINATION, 2000)).peer).toBe(`${INTERNET.v4}.2`);

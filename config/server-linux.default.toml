@@ -22,6 +22,10 @@ mode = "server"
 
 [connection]
 remote = "0.0.0.0:4433"        # Server listen address
+# public_address = "vpn.example.com"  # Address clients dial, written into issued QKeys:
+#                              # host or host:port, IPv6 in brackets. Required to issue
+#                              # QKeys on a wildcard listen address unless the service
+#                              # passes --public-address (QUICFUSCATE_PUBLIC_ADDRESS).
 # verify_peer = true
 # cert_file = ""               # Path to TLS certificate (required for server)
 # key_file = ""                # Path to TLS private key (required for server)

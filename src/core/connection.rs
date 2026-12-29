@@ -162,6 +162,9 @@ pub struct QuicFuscateConnection {
     /// Bounded by the shared private negotiation deadline so an unsupported or
     /// silent peer fails closed instead of idling on standard protection.
     private_required_pending_since: Option<std::time::Instant>,
+    /// Why an advanced-required connection can never carry payload. Kept
+    /// because the negotiation itself reports each cause only once.
+    private_protection_failure: Option<String>,
     masque_relay_response_queue: Option<Arc<std::sync::Mutex<MasqueRelayResponseQueue>>>,
     /// Locally-initiated MASQUE CONNECT-UDP stream id (client side).
     masque_stream_id: Option<u64>,
@@ -311,6 +314,7 @@ impl QuicFuscateConnection {
         self.private_packet_protection_family = family;
         if mode == qf_crypto::PacketProtectionMode::Standard {
             self.private_required_pending_since = None;
+            self.private_protection_failure = None;
             if let Some(runtime) = self.private_packet_protection_runtime.as_ref() {
                 let mut runtime = runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if !runtime.owner_activation_attempted() {
@@ -759,6 +763,7 @@ impl QuicFuscateConnection {
             private_protocol_shape: params.private_protocol_shape,
             private_upgrade_observed: false,
             private_required_pending_since: None,
+            private_protection_failure: None,
             masque_relay_response_queue: None,
             masque_stream_id: None,
             masque_local_flows: HashMap::new(),

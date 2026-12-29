@@ -7,25 +7,14 @@ use super::dns_restore::{
     restore_resolv_conf_at, source_has_owner_marker, verify_resolv_conf_write_target,
     write_resolver_file_at, ProcessIdentity, ResolvConfRestoreState, RESOLVER_PRIVATE_FILE_MODE,
 };
+use super::route_commands::linux as commands;
 use super::traits::*;
-use std::ffi::OsString;
 use std::fs::File;
-use std::io;
 use std::net::IpAddr;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-
-const IFF_TUN: libc::c_short = 0x0001;
-const IFF_NO_PI: libc::c_short = 0x1000;
-const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
-#[repr(C)]
-struct IfReq {
-    ifr_name: [libc::c_char; 16],
-    ifr_flags: libc::c_short,
-}
 
 /// Authoritative Linux resolver path contract.
 ///
@@ -176,92 +165,21 @@ impl LinuxPlatform {
         )))
     }
 
-    /// Run ip command.
-    fn run_ip(&self, args: &[&str]) -> Result<(), PlatformError> {
-        self.run_command("ip", args)
+    /// Run `ip` and return its output.
+    fn ip(&self, args: &[String]) -> Result<std::process::Output, PlatformError> {
+        Command::new("ip")
+            .args(args)
+            .output()
+            .map_err(|error| PlatformError::CommandFailed(format!("ip spawn: {error}")))
     }
 
-    fn interface_exists_bytes(name: &[u8]) -> Result<bool, PlatformError> {
-        if name.is_empty() {
-            return Err(PlatformError::DeviceError(
-                "cannot inspect an unnamed Linux TUN interface".to_string(),
-            ));
-        }
-        let name = OsString::from_vec(name.to_vec());
-        let output = Command::new("ip").args(["link", "show", "dev"]).arg(name).output().map_err(
-            |error| PlatformError::CommandFailed(format!("ip link inspect spawn: {error}")),
-        )?;
-        if output.status.success() {
-            return Ok(true);
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-        if stderr.contains("cannot find device")
-            || stderr.contains("does not exist")
-            || stderr.contains("no such device")
-        {
-            return Ok(false);
-        }
-        Err(PlatformError::CommandFailed(format!(
-            "ip link inspect returned status {}: {}",
+    fn ip_failure(args: &[String], output: &std::process::Output) -> PlatformError {
+        PlatformError::RoutingError(format!(
+            "ip {} returned status {}: {}",
+            args.join(" "),
             output.status,
-            stderr.trim()
-        )))
-    }
-
-    fn interface_exists(name: &str) -> Result<bool, PlatformError> {
-        Self::interface_exists_bytes(name.as_bytes())
-    }
-
-    fn remove_owned_interface_bytes(name: &[u8]) -> Result<(), PlatformError> {
-        if name.is_empty() {
-            return Err(PlatformError::DeviceError(
-                "cannot roll back a Linux TUN without an exact interface name".to_string(),
-            ));
-        }
-        let name_bytes = name.to_vec();
-        let display_name = String::from_utf8_lossy(&name_bytes);
-        if !Self::interface_exists_bytes(&name_bytes)? {
-            return Ok(());
-        }
-        let name = OsString::from_vec(name_bytes.clone());
-        let output =
-            Command::new("ip").args(["link", "delete", "dev"]).arg(name).output().map_err(
-                |error| PlatformError::CommandFailed(format!("ip link delete spawn: {error}")),
-            )?;
-        if !output.status.success() && Self::interface_exists_bytes(&name_bytes)? {
-            return Err(PlatformError::CommandFailed(format!(
-                "ip link delete returned status {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        if Self::interface_exists_bytes(&name_bytes)? {
-            return Err(PlatformError::DeviceError(format!(
-                "owned TUN {display_name} remains after rollback"
-            )));
-        }
-        Ok(())
-    }
-
-    fn rollback_open_failure(
-        &self,
-        fd: &mut std::os::unix::io::RawFd,
-        name: &[u8],
-        primary: PlatformError,
-    ) -> PlatformError {
-        let close_error = crate::interface::close_owned_fd(fd).err();
-        let cleanup_error = Self::remove_owned_interface_bytes(name).err();
-        if close_error.is_none() && cleanup_error.is_none() {
-            return primary;
-        }
-        let mut message = format!("Linux compatibility TUN setup failed: {primary}");
-        if let Some(error) = close_error {
-            message.push_str(&format!("; descriptor close failed: {error}"));
-        }
-        if let Some(error) = cleanup_error {
-            message.push_str(&format!("; interface rollback failed: {error}"));
-        }
-        PlatformError::DeviceError(message)
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
     }
 
     fn linux_boot_id() -> Result<String, PlatformError> {
@@ -467,6 +385,26 @@ impl LinuxPlatform {
         Ok(marker)
     }
 
+    /// Replace resolv.conf after its backup and ownership record are durable.
+    fn write_legacy_resolver(&self, config: &DnsConfig) -> Result<(), PlatformError> {
+        let owner_marker = self.prepare_legacy_resolver_state()?;
+        let source = self.resolver_paths.source();
+        let mut content = format!("{owner_marker}\n");
+        for server in &config.servers {
+            content.push_str(&format!("nameserver {server}\n"));
+        }
+        for domain in &config.search_domains {
+            content.push_str(&format!("search {domain}\n"));
+        }
+        // One guard for the whole update: the mutex is not reentrant, and nobody
+        // may see the file written but not yet recorded as ours.
+        let mut state = self.resolv_conf_backup.lock().unwrap_or_else(|e| e.into_inner());
+        verify_resolv_conf_write_target(source, &state)?;
+        write_resolver_file_at(source, content.as_bytes(), &state)?;
+        let managed = mark_resolv_conf_written(source, &mut state)?;
+        mark_ownership_written_at(self.resolver_paths.state(), managed)
+    }
+
     fn restore_resolv_conf_from_backup(&self) -> Result<(), PlatformError> {
         let has_in_memory_state =
             self.resolv_conf_backup.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -497,250 +435,53 @@ impl Default for LinuxPlatform {
 }
 
 impl PlatformBackend for LinuxPlatform {
-    fn name(&self) -> &'static str {
-        "Linux"
+    fn has_ipv6(&self) -> bool {
+        Path::new("/proc/net/if_inet6").exists()
     }
 
-    fn is_elevated(&self) -> bool {
-        // SAFETY: `geteuid()` is always safe to call - it is a simple syscall with no
-        // preconditions and cannot cause undefined behaviour.
-        unsafe { libc::geteuid() == 0 }
-    }
-
-    fn request_elevation(&self) -> Result<(), PlatformError> {
-        if self.is_elevated() {
-            return Ok(());
-        }
-        Err(PlatformError::PermissionDenied("Please run with sudo or as root".to_string()))
-    }
-
-    fn create_tun(&self, config: &TunDeviceConfig) -> Result<TunHandle, PlatformError> {
-        use std::ffi::CString;
-        use std::mem;
-        use std::os::unix::io::AsRawFd;
-        use std::os::unix::io::IntoRawFd;
-
-        if let Some(requested_name) = config.name.as_deref() {
-            if requested_name.is_empty() || requested_name.len() > 15 {
-                return Err(PlatformError::DeviceError(format!(
-                    "Interface name must contain 1-15 bytes, got {}",
-                    requested_name.len()
-                )));
-            }
-            if requested_name.contains('/') || requested_name.contains('\0') {
-                return Err(PlatformError::DeviceError(
-                    "Interface name contains a forbidden character".to_string(),
-                ));
-            }
-            if Self::interface_exists(requested_name)? {
-                return Err(PlatformError::DeviceError(format!(
-                    "Linux TUN interface {} already exists",
-                    requested_name
-                )));
-            }
-        }
-
-        let file = match std::fs::OpenOptions::new().read(true).write(true).open("/dev/net/tun") {
-            Ok(f) => f,
-            Err(_) => std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/tun")
-                .map_err(|e| PlatformError::DeviceError(e.to_string()))?,
-        };
-
-        let ioctl_fd = file.as_raw_fd();
-        // SAFETY: `IfReq` is a `#[repr(C)]` struct whose fields are a fixed-size C char
-        // array and a c_short. Zero is a valid bit pattern for both, so zero-initializing
-        // the struct is well-defined. The fields are overwritten before the ioctl call.
-        let mut ifr: IfReq = unsafe { mem::zeroed() };
-        ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
-        if let Some(ref requested_name) = config.name {
-            let c_name = CString::new(requested_name.as_str())
-                .map_err(|e| PlatformError::DeviceError(e.to_string()))?;
-            let bytes = c_name.as_bytes_with_nul();
-            // Validate name fits in IFNAMSIZ (16) with null terminator
-            if bytes.len() > ifr.ifr_name.len() {
-                return Err(PlatformError::DeviceError(format!(
-                    "Interface name too long: {} bytes (max {})",
-                    bytes.len() - 1,
-                    ifr.ifr_name.len() - 1
-                )));
-            }
-            let len = bytes.len().min(ifr.ifr_name.len());
-            for (dst, src) in ifr.ifr_name.iter_mut().zip(bytes.iter()).take(len) {
-                *dst = *src as libc::c_char;
-            }
-            // Explicitly null-terminate and zero remaining bytes
-            for byte in ifr.ifr_name.iter_mut().skip(len) {
-                *byte = 0;
-            }
-        }
-        // SAFETY: `fd` is a valid file descriptor opened from `/dev/net/tun` or
-        // `/dev/tun` above and is still open at this point. `ifr` is a fully
-        // initialized `#[repr(C)]` struct with the correct layout required by the
-        // TUNSETIFF ioctl. The ioctl request code `TUNSETIFF` expects a pointer to
-        // `struct ifreq`; our `IfReq` has the identical ABI layout.
-        let ret = unsafe { libc::ioctl(ioctl_fd, TUNSETIFF, &ifr) };
-        if ret < 0 {
-            return Err(PlatformError::DeviceError(std::io::Error::last_os_error().to_string()));
-        }
-
-        // The ioctl created the interface, so descriptor and interface cleanup
-        // are explicit from this point onward.
-        let mut fd = file.into_raw_fd();
-        let raw_name = crate::interface::kernel_interface_name_bytes(&ifr.ifr_name);
-        let rollback_name = if raw_name.is_empty() {
-            config.name.as_deref().map(str::as_bytes).unwrap_or(&[])
+    fn add_route(&self, route: &RouteConfig) -> Result<bool, PlatformError> {
+        let args = commands::route_args("add", route);
+        let output = self.ip(&args)?;
+        if output.status.success() {
+            Ok(true)
+        } else if commands::already_exists(&String::from_utf8_lossy(&output.stderr)) {
+            Ok(false)
         } else {
-            &raw_name
-        };
-        let name = match crate::interface::parse_kernel_interface_name(&ifr.ifr_name) {
-            Ok(name) => name,
-            Err(error) => {
-                return Err(self.rollback_open_failure(
-                    &mut fd,
-                    rollback_name,
-                    PlatformError::Io(error),
-                ));
-            }
-        };
-        if let Err(error) = crate::interface::validate_linux_interface_name(&name) {
-            return Err(self.rollback_open_failure(
-                &mut fd,
-                name.as_bytes(),
-                PlatformError::Io(error),
-            ));
-        }
-        if let Some(requested_name) = config.name.as_deref() {
-            if requested_name != name {
-                let error = PlatformError::DeviceError(format!(
-                    "Kernel returned interface {}, requested {}",
-                    name, requested_name
-                ));
-                return Err(self.rollback_open_failure(&mut fd, name.as_bytes(), error));
-            }
-        }
-
-        // Configure the device via ip commands
-        if let Err(error) = self
-            .run_ip(&["link", "set", &name, "up"])
-            .and_then(|()| match config.address {
-                IpAddr::V4(_) => self.run_ip(&[
-                    "addr",
-                    "add",
-                    &format!("{}/{}", config.address, config.netmask),
-                    "dev",
-                    &name,
-                ]),
-                IpAddr::V6(_) => self.run_ip(&[
-                    "-6",
-                    "addr",
-                    "add",
-                    &format!("{}/{}", config.address, config.netmask),
-                    "dev",
-                    &name,
-                ]),
-            })
-            .and_then(|()| self.run_ip(&["link", "set", &name, "mtu", &config.mtu.to_string()]))
-        {
-            return Err(self.rollback_open_failure(&mut fd, name.as_bytes(), error));
-        }
-
-        log::info!("Created TUN device {} with IP {}/{}", name, config.address, config.netmask);
-
-        let c_name =
-            CString::new(name.clone()).map_err(|e| PlatformError::DeviceError(e.to_string()))?;
-        // SAFETY: `c_name` is a valid null-terminated C string created from a known-safe
-        // interface name. It lives until the end of the statement. `if_nametoindex` only
-        // reads the string and cannot cause UB regardless of the returned index value.
-        let id = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
-        if id == 0 {
-            let error = std::io::Error::last_os_error();
-            let primary = PlatformError::Io(io::Error::other(format!(
-                "if_nametoindex({name}) failed: {error}"
-            )));
-            return Err(self.rollback_open_failure(&mut fd, name.as_bytes(), primary));
-        }
-        self.set_active_tun_name(Some(name.clone()));
-
-        Ok(TunHandle { name, id, fd })
-    }
-
-    fn destroy_tun(&self, handle: &mut TunHandle) -> Result<(), PlatformError> {
-        let mut command_failures = Vec::new();
-        if let Err(e) = self.run_ip(&["link", "set", &handle.name, "down"]) {
-            command_failures.push(e.to_string());
-        }
-        if let Err(e) = self.run_ip(&["link", "delete", &handle.name]) {
-            command_failures.push(e.to_string());
-        }
-
-        if let Err(error) = handle.close_fd() {
-            command_failures.push(format!("close TUN descriptor: {error}"));
-        }
-
-        if Self::interface_exists(&handle.name)? {
-            return Err(PlatformError::DeviceError(format!(
-                "owned TUN {} remains after descriptor close: {}",
-                handle.name,
-                command_failures.join("; ")
-            )));
-        }
-        self.set_active_tun_name(None);
-        log::info!("Destroyed TUN device {}", handle.name);
-        Ok(())
-    }
-
-    fn add_route(&self, route: &RouteConfig) -> Result<(), PlatformError> {
-        match (route.destination, route.gateway) {
-            (IpAddr::V4(_), IpAddr::V4(_)) => self.run_ip(&[
-                "route",
-                "add",
-                &format!("{}/{}", route.destination, route.prefix_len),
-                "via",
-                &route.gateway.to_string(),
-                "metric",
-                &route.metric.to_string(),
-            ]),
-            (IpAddr::V6(_), IpAddr::V6(_)) => self.run_ip(&[
-                "-6",
-                "route",
-                "add",
-                &format!("{}/{}", route.destination, route.prefix_len),
-                "via",
-                &route.gateway.to_string(),
-                "metric",
-                &route.metric.to_string(),
-            ]),
-            _ => Err(PlatformError::RoutingError(
-                "Route destination and gateway IP families must match".to_string(),
-            )),
+            Err(Self::ip_failure(&args, &output))
         }
     }
 
     fn remove_route(&self, route: &RouteConfig) -> Result<(), PlatformError> {
-        match route.destination {
-            IpAddr::V4(_) => self.run_ip(&[
-                "route",
-                "del",
-                &format!("{}/{}", route.destination, route.prefix_len),
-                "via",
-                &route.gateway.to_string(),
-                "metric",
-                &route.metric.to_string(),
-            ]),
-            IpAddr::V6(_) => self.run_ip(&[
-                "-6",
-                "route",
-                "del",
-                &format!("{}/{}", route.destination, route.prefix_len),
-                "via",
-                &route.gateway.to_string(),
-                "metric",
-                &route.metric.to_string(),
-            ]),
+        let args = commands::route_args("del", route);
+        let output = self.ip(&args)?;
+        if output.status.success() || commands::is_absent(&String::from_utf8_lossy(&output.stderr))
+        {
+            Ok(())
+        } else {
+            Err(Self::ip_failure(&args, &output))
         }
+    }
+
+    fn route_to(&self, destination: IpAddr) -> Result<Option<RouteTarget>, PlatformError> {
+        let args = ["route", "get", &destination.to_string()].map(str::to_string);
+        let output = self.ip(&args)?;
+        if !output.status.success() {
+            return Err(Self::ip_failure(&args, &output));
+        }
+        Ok(commands::parse_route_get(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    fn default_route(
+        &self,
+        ipv6: bool,
+        tunnel: &str,
+    ) -> Result<Option<RouteTarget>, PlatformError> {
+        let args = [if ipv6 { "-6" } else { "-4" }, "route", "show", "default"].map(str::to_string);
+        let output = self.ip(&args)?;
+        if !output.status.success() {
+            return Err(Self::ip_failure(&args, &output));
+        }
+        Ok(commands::parse_default_route(&String::from_utf8_lossy(&output.stdout), tunnel))
     }
 
     fn set_dns(&self, config: &DnsConfig) -> Result<(), PlatformError> {
@@ -767,28 +508,7 @@ impl PlatformBackend for LinuxPlatform {
             let darg_refs: Vec<&str> = dargs.iter().map(String::as_str).collect();
             self.run_command("resolvectl", &darg_refs)?;
         } else {
-            let owner_marker = self.prepare_legacy_resolver_state()?;
-            let source = self.resolver_paths.source();
-            {
-                let state = self.resolv_conf_backup.lock().unwrap_or_else(|e| e.into_inner());
-                verify_resolv_conf_write_target(source, &state)?;
-            }
-            let mut content = String::new();
-            content.push_str(&owner_marker);
-            content.push('\n');
-            for server in &config.servers {
-                content.push_str(&format!("nameserver {}\n", server));
-            }
-            for domain in &config.search_domains {
-                content.push_str(&format!("search {}\n", domain));
-            }
-            let state = self.resolv_conf_backup.lock().unwrap_or_else(|e| e.into_inner());
-            write_resolver_file_at(source, content.as_bytes(), &state)?;
-            let managed = {
-                let mut state = self.resolv_conf_backup.lock().unwrap_or_else(|e| e.into_inner());
-                mark_resolv_conf_written(source, &mut state)?
-            };
-            mark_ownership_written_at(self.resolver_paths.state(), managed)?;
+            self.write_legacy_resolver(config)?;
         }
 
         log::info!("DNS configured: {:?}", config.servers);
@@ -815,6 +535,12 @@ impl PlatformBackend for LinuxPlatform {
         }
     }
 
+    fn recover_dns(&self) -> Result<(), PlatformError> {
+        let restored = self.restore_resolv_conf_from_backup();
+        self.release_resolver_lock()?;
+        restored
+    }
+
     fn set_dns_interface_name(&self, name: &str) {
         self.set_active_tun_name(Some(name.to_string()));
     }
@@ -822,86 +548,11 @@ impl PlatformBackend for LinuxPlatform {
     fn clear_dns_interface_name(&self) {
         self.set_active_tun_name(None);
     }
-
-    fn default_gateway(&self) -> Result<IpAddr, PlatformError> {
-        let output =
-            Command::new("ip").args(["route", "show", "default"]).output().map_err(|e| {
-                PlatformError::CommandFailed(format!("ip default route inspect spawn: {e}"))
-            })?;
-        if !output.status.success() {
-            return Err(PlatformError::CommandFailed(format!(
-                "ip route show default returned status {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        // Parse "default via X.X.X.X ..."
-        for (i, word) in stdout.split_whitespace().enumerate() {
-            if word == "via" {
-                if let Some(gw) = stdout.split_whitespace().nth(i + 1) {
-                    if let Ok(ip) = gw.parse() {
-                        return Ok(ip);
-                    }
-                }
-            }
-        }
-
-        let output_v6 =
-            Command::new("ip").args(["-6", "route", "show", "default"]).output().map_err(|e| {
-                PlatformError::CommandFailed(format!("ip IPv6 default route inspect spawn: {e}"))
-            })?;
-        if !output_v6.status.success() {
-            return Err(PlatformError::CommandFailed(format!(
-                "ip -6 route show default returned status {}: {}",
-                output_v6.status,
-                String::from_utf8_lossy(&output_v6.stderr).trim()
-            )));
-        }
-        let stdout_v6 = String::from_utf8_lossy(&output_v6.stdout);
-        for (i, word) in stdout_v6.split_whitespace().enumerate() {
-            if word == "via" {
-                if let Some(gw) = stdout_v6.split_whitespace().nth(i + 1) {
-                    if let Ok(ip) = gw.parse() {
-                        return Ok(ip);
-                    }
-                }
-            }
-        }
-
-        Err(PlatformError::RoutingError("Could not detect default IPv4/IPv6 gateway".to_string()))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_linux_platform_name() {
-        let platform = LinuxPlatform::new();
-        assert_eq!(platform.name(), "Linux");
-    }
-
-    #[test]
-    fn compatibility_kernel_name_contract_rejects_unterminated_identity() {
-        let mut ifr_name = [0 as libc::c_char; 16];
-        for (slot, byte) in ifr_name.iter_mut().zip(b"tun0\0") {
-            *slot = *byte as libc::c_char;
-        }
-        assert_eq!(crate::interface::parse_kernel_interface_name(&ifr_name).unwrap(), "tun0");
-        ifr_name.fill(b'x' as libc::c_char);
-        assert!(crate::interface::parse_kernel_interface_name(&ifr_name).is_err());
-    }
-
-    #[test]
-    fn test_is_elevated_check() {
-        let platform = LinuxPlatform::new();
-        // This will return true if running as root, false otherwise
-        let _ = platform.is_elevated();
-    }
 
     #[test]
     fn systemd_domain_args_always_route_all_lookups_through_the_tunnel() {
@@ -944,6 +595,47 @@ mod tests {
         )
         .expect_err("derived resolver state collision must be rejected");
         assert!(collision.to_string().contains("must differ"));
+    }
+
+    #[test]
+    fn legacy_resolver_is_replaced_and_restored_without_blocking_itself() {
+        let directory = std::env::temp_dir()
+            .join(format!("quicfuscate-linux-resolver-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create resolver test directory");
+        let source = directory.join("resolv.conf");
+        std::fs::write(&source, "nameserver 192.0.2.53\n").expect("write original resolver");
+        let platform = LinuxPlatform::new_with_resolver_paths(
+            source.clone(),
+            directory.join("resolv.conf.quicfuscate.bak"),
+        )
+        .expect("construct resolver test platform");
+
+        // A second lock on one thread blocks forever, so only a timeout can tell.
+        let (done, finished) = std::sync::mpsc::channel();
+        let written = source.clone();
+        std::thread::spawn(move || {
+            let config = DnsConfig {
+                servers: vec!["10.8.0.1".parse().expect("DNS address")],
+                search_domains: vec!["corp.example".to_string()],
+            };
+            let set = platform.write_legacy_resolver(&config).map_err(|error| error.to_string());
+            let contents = std::fs::read_to_string(&written).expect("read managed resolver");
+            let restored =
+                platform.restore_resolv_conf_from_backup().map_err(|error| error.to_string());
+            let _ = done.send((set, contents, restored));
+        });
+        let (set, contents, restored) = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("replacing the resolver must not deadlock");
+        set.expect("replace resolver");
+        assert!(contents.ends_with("nameserver 10.8.0.1\nsearch corp.example\n"), "{contents}");
+        restored.expect("restore resolver");
+        assert_eq!(
+            std::fs::read_to_string(&source).expect("read restored resolver"),
+            "nameserver 192.0.2.53\n"
+        );
+        std::fs::remove_dir_all(&directory).expect("remove resolver test directory");
     }
 
     #[cfg(unix)]

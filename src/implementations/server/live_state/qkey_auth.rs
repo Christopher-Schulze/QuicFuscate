@@ -50,6 +50,41 @@ impl LiveServerState {
         }
     }
 
+    /// End authenticated sessions whose QKey has expired. Every shard does this
+    /// for its own clients; [`Self::reconcile`] then releases their resources.
+    pub(in crate::implementations::server) fn close_sessions_with_expired_qkeys(&mut self) {
+        if self.qkey_auth.values().all(|state| state.expires_at.is_none()) {
+            return;
+        }
+        // The registry admits nobody while the wall clock is unusable. That is
+        // no proof that the key of a running session has expired.
+        let now = match crate::time_source::unix_epoch_seconds(self.clock.now_system()) {
+            Ok(now) => now,
+            Err(error) => {
+                log::debug!("QKey expiry check skipped: {error}");
+                return;
+            }
+        };
+        let mut ended = Vec::new();
+        for (addr, conn) in &mut self.clients {
+            let conn_id = *conn.conn.source_id();
+            let Some(state) = self.qkey_auth.get(&conn_id) else { continue };
+            if !state.authed || !super::qkey_registry::is_expired(state.expires_at, now) {
+                continue;
+            }
+            log::info!("QKey {} expired; ending the session of {addr}", state.key_id);
+            crate::instrumentation::global().server.session_expired();
+            if let Err(error) = conn.conn.close(true, 0x0, b"qkey_expired") {
+                log::warn!("Client close after QKey expiry failed for {addr}: {error:?}");
+            }
+            ended.push((*addr, conn_id));
+        }
+        for (addr, conn_id) in ended {
+            self.qkey_auth.remove(&conn_id);
+            self.dissociate_qkey_for_session(self.domain.session_id_by_remote(addr));
+        }
+    }
+
     pub fn commit_qkey_auth_result(
         &mut self,
         remove_auth_conn_id: Option<crate::transport::ConnectionId>,

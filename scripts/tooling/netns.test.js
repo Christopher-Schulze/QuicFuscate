@@ -109,7 +109,7 @@ test("plans a link without creating anything in the host namespace", () => {
 test("splits a credential and hides it in logs", () => {
   const token = "ab".repeat(32);
   const qkey = `QKey-${Buffer.from(JSON.stringify({ remote: "10.10.1.1:4433", token })).toString("base64url")}`;
-  expect(qkeyParts(qkey)).toEqual({ id: createHash("sha256").update(qkey).digest("hex").slice(0, 12), token });
+  expect(qkeyParts(qkey)).toEqual({ id: createHash("sha256").update(qkey).digest("hex").slice(0, 12), token, remote: "10.10.1.1:4433" });
   const shown = redact(`--qkey ${qkey} token ${token} {"password":"secret"} mtu 1280`);
   expect(shown).toBe('--qkey QKey-<redacted> token <redacted> {"password":"<redacted>"} mtu 1280');
 });

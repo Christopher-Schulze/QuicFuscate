@@ -135,27 +135,6 @@ impl LiveServerDomain {
         self.shared.session_count()
     }
 
-    pub(super) fn reap_expired_remotes(&self) -> Vec<(SocketAddr, SessionId)> {
-        let expired = self.shared.reap_expired();
-        for session in &expired {
-            self.dns_admission
-                .remove_identity(crate::dns::DnsAdmissionIdentity::Session(session.id().as_u64()));
-            self.dns_admission.remove_identity(crate::dns::DnsAdmissionIdentity::Source(
-                session.remote_addr().ip(),
-            ));
-            let source_ip = session.remote_addr().ip().to_string();
-            let client_id = session.id().as_u64().to_string();
-            crate::audit::audit(
-                crate::audit::AuditEventType::ConnectionClosed,
-                crate::audit::AuditSeverity::Info,
-                Some(&source_ip),
-                Some(&client_id),
-                "Client session expired",
-            );
-        }
-        expired.into_iter().map(|session| (session.remote_addr(), session.id())).collect()
-    }
-
     pub(super) fn client_snapshots(
         &self,
     ) -> &Arc<std::sync::Mutex<std::collections::HashMap<SocketAddr, ClientSnapshot>>> {

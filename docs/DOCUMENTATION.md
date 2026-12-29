@@ -164,7 +164,8 @@ sudo ./ops/install-server-linux.sh \
   --binary ./bin/quicfuscate \
   --assets ./share/admin-web \
   --cert /etc/letsencrypt/live/vpn.example.com/fullchain.pem \
-  --key  /etc/letsencrypt/live/vpn.example.com/privkey.pem
+  --key  /etc/letsencrypt/live/vpn.example.com/privkey.pem \
+  --public-address vpn.example.com
 ```
 
 | Option | Default | Meaning |
@@ -174,6 +175,7 @@ sudo ./ops/install-server-linux.sh \
 | `--assets PATH` | bundle assets, then `./assets/web-admin` | Admin web files |
 | `--config PATH` | `/etc/quicfuscate/quicfuscate.toml` | Configuration destination |
 | `--listen ADDR` | `0.0.0.0:4433` | QUIC listen address |
+| `--public-address ADDR` | none | Address clients dial, written into every QKey. Needed for the default listen address. Later change: `QUICFUSCATE_PUBLIC_ADDRESS` in the environment file |
 | `--admin-web ADDR` | `127.0.0.1:9000` | Admin web bind address |
 | `--admin-user`, `--admin-password` | `admin`, random 24 characters | Initial admin credentials |
 | `--qkey-ttl SECS` | `0` | Default QKey lifetime, 0 means no expiry |
@@ -224,6 +226,7 @@ sudo systemctl edit quicfuscate
 ExecStart=
 ExecStart=/usr/local/bin/quicfuscate server --tun \
   --listen "${QUICFUSCATE_LISTEN}" \
+  --public-address "${QUICFUSCATE_PUBLIC_ADDRESS}" \
   --cert "${QUICFUSCATE_CERT}" \
   --key "${QUICFUSCATE_KEY}" \
   --config "${QUICFUSCATE_CONFIG}" \
@@ -293,7 +296,7 @@ A QKey authenticates one client. The server creates it, and there is no supporte
 - Revocation closes active sessions of that QKey. Revoked IDs are remembered for `QUICFUSCATE_REVOCATION_RETENTION_SECS`, default 90 days.
 - Order: the client sends the QKey ID as the QUIC Initial token and the secret token later in the encrypted HTTP/3 request. The token must arrive within 5 seconds after the handshake.
 
-Endpoint limitation: the QKey carries the address the server socket is bound to, optionally with another port. A server on `0.0.0.0:4433` therefore issues QKeys with the endpoint `0.0.0.0:4433`. The CLI client is not affected because it takes the endpoint from `--remote`. The desktop app dials the embedded endpoint, so bind the server to its public address for desktop clients.
+Endpoint: every QKey contains the address that clients dial. The server takes it from `--public-address`, else from `[connection] public_address`, else from the listen address. A missing port means the listen port. A server that listens on a wildcard or loopback address refuses to issue a QKey until a public address is set. Clients reject QKeys with the endpoint `0.0.0.0` or `[::]` before they dial.
 
 SNI limitation: the default strategy `auto_rotating` stores a CDN name from a built-in list. `fixed` needs a name from that list, and `off` stores the listen host. No check compares this name with your certificate.
 
@@ -402,22 +405,23 @@ sudo quicfuscate client \
 
 `--remote` is the UDP destination. The host in `--url` is the SNI and the name checked in the server certificate. The server rejects clients without a valid QKey. Add `--ca-file ca.crt` for a private CA and `--kill-switch` to block other traffic; read [Client DNS Proxy](#client-dns-proxy) first for the DoH address it needs.
 
-**Routing limitation:** neither the CLI client nor the desktop app installs a default route. The operating system routes only the tunnel subnet, by default `10.8.0.0/24` and `fd00::/64`, through the TUN device. To send all traffic through the tunnel, first add a host route for the server address over the current gateway, then two half-default routes over the tunnel. Linux example:
+**Routes:** `--tun` sends all IPv4 and IPv6 traffic and DNS through the tunnel. The CLI, the engine and the desktop app behave the same.
 
-```bash
-sudo ip route add 203.0.113.1/32 via 192.0.2.1 dev eth0
-sudo ip route add 0.0.0.0/1 dev tun0
-sudo ip route add 128.0.0.0/1 dev tun0
-```
-
-Do the same for IPv6 (`::/1`, `8000::/1`) or IPv6 traffic stays outside. Read the real interface name from the log; macOS assigns its own `utunN` name.
+- The client adds a host route for each server address over the current gateway, then `0.0.0.0/1`, `128.0.0.0/1`, `::/1` and `8000::/1` over the tunnel. The default route itself is never changed.
+- An address family without a tunnel address is rejected locally. IPv6 traffic therefore fails at once on an IPv4-only tunnel instead of leaving outside.
+- The local network stays directly reachable, because its routes are more specific.
+- "Connected" is reported only after all routes exist. If one fails, for example because another VPN owns `0.0.0.0/1`, everything is rolled back and the connect fails.
+- Host routes follow gateway changes and standby circuits. A lost tunnel route is restored. If that is not possible, the session ends.
+- Changes are recorded before they are made. After a crash the next start, the desktop launch or `--cleanup-firewall` undoes them.
+- Only one full-tunnel client can run per host or network namespace.
+- To route only the tunnel subnet, use `--split-tunnel` or `[interface] split_tunnel = true`. Routes and DNS of the host then stay unchanged.
 
 ### Client Runtime Behavior
 
 - The client accepts IPv4 and IPv6 address, prefix, MTU and DNS servers only from the authenticated server assignment. `--tun-ip`, `--tun-netmask`, `--tun-ip6`, `--tun-prefix6` and `--tun-mtu` are rejected with `client --tun`.
 - Configuration, URL, CA file and QKey errors stop the client before a tunnel opens. The first datagram must be built and accepted by the socket within 10 seconds, otherwise startup fails and is cleaned up.
-- The tunnel counts as connected only when QUIC is established, the TUN device is open and the server has accepted the tunnel request. DNS and the connected firewall policy are activated then.
-- SIGINT and SIGTERM close the connection, restore DNS, stop the workers and remove the kill switch. Any other end is an error exit. If the kill switch is active, it then stays in block mode.
+- The tunnel counts as connected only when QUIC is established, the TUN device is open and the server has accepted the tunnel request. Routes, DNS and the connected firewall policy are activated then.
+- SIGINT and SIGTERM close the connection, restore routes and DNS, stop the workers and remove the kill switch. Any other end is an error exit. If the kill switch is active, it then stays in block mode.
 - With `connection.outer_hop = "masque"` or a `[circuit]` section in `--config`, the CLI hands over to the engine runtime. That path takes its settings from the file and ignores connection flags such as `--remote`, `--qkey` and `--kill-switch`.
 
 The engine runtime (`QuicFuscateEngine`) is also used by the desktop app and by embedding programs. It owns memory pool, stealth manager, FEC, I/O driver, TUN and optional kill switch as one unit. A failed step rolls back everything opened before. Failed cleanup keeps ownership for a retry, and the engine does not report `Stopped` in between.
@@ -443,12 +447,12 @@ Default tunnel network:
 | Server IPv6 | `fd00::1/64`, clients `fd00::2` to `fd00::fe` | `--tun-ip6`, `--tun-prefix6` |
 | DNS pushed to clients | `1.1.1.1`, `8.8.8.8`, `2606:4700:4700::1111`, `2001:4860:4860::8888` | `--vpn-dns` replaces the whole list |
 | Clients | 100 | fixed in the CLI server |
-| Session lifetime | 3600 seconds | fixed in the CLI server. See the limitation below |
+| Session lifetime | until the QKey expires or is revoked | `--qkey-ttl-secs`, or `ttl_seconds` when issuing |
 | Tunnel MTU | 1500, reduced to the size that fits into the QUIC path | `--tun-mtu` |
 | WAN interface | `eth0` if it exists, else the default-route interface | `--wan-interface` |
 | Client-to-client traffic | blocked | `--allow-client-to-client` |
 
-**Session limitation:** a session ends 3600 seconds after it was created, even while it carries traffic. The CLI client does not reconnect; it exits with an error and must be started again.
+A session has no fixed maximum age. It ends when its QKey expires or is revoked. The CLI client does not reconnect; it exits with an error and must be started again.
 
 ### Server Runtime Behavior
 
@@ -470,7 +474,7 @@ After 3 failures the address waits 250 ms, doubling up to 8 seconds. After 10 fa
 
 Invalid environment values stop the server instead of falling back to a weaker policy. The three `QUICFUSCATE_RATE_LIMIT_*` variables are an exception: invalid values use the default.
 
-There are three different timeouts. The QUIC idle timeout (`transport.max_idle_timeout`, 30 seconds) ends silent connections without a close frame. The session lifetime of 3600 seconds counts from the start of the session, not from the last packet. The 5-second QKey timeout covers only the time between handshake and authentication.
+There are three different timeouts. The QUIC idle timeout (`transport.max_idle_timeout`, 30 seconds) ends silent connections without a close frame. The QKey lifetime ends the session with the reason `qkey_expired`, even while it carries traffic. The 5-second QKey timeout covers only the time between handshake and authentication.
 
 ### Server Reload and Shutdown
 
@@ -569,9 +573,11 @@ Global options: `-v`, `--verbose` asks for level `debug` (see [Server Runtime Lo
 | `--tun-name NAME` | system choice, `tun0` on a free Linux host | Interface name |
 | `--tun-mtu`, `--tun-ip`, `--tun-netmask`, `--tun-ip6`, `--tun-prefix6` | see server defaults | Server only. The client rejects them with `--tun` |
 | `--vpn-dns LIST` | server defaults | Server: DNS servers pushed to clients. The client uses the assigned servers when connected |
+| `--split-tunnel` | off | Client only. Route only the tunnel subnet and leave the host's DNS unchanged |
+| `--public-address ADDR` | none | Server only. Address written into issued QKeys, `host` or `host:port`, IPv6 in brackets |
 | `--kill-switch` | off | Client only. Block traffic outside the tunnel |
 | `--heartbeat-timeout-ms MS` | `30000` | Client only. Inbound silence limit, 0 disables it |
-| `--cleanup-firewall` | off | Remove stale QuicFuscate firewall state, then exit |
+| `--cleanup-firewall` | off | Restore routes and DNS of a crashed session, remove stale QuicFuscate firewall state, then exit |
 
 Persona combinations that do not exist, such as Safari on Windows, are rejected. `client --list-fingerprints` prints the valid ones to the log.
 
@@ -715,7 +721,7 @@ All keys, defaults and comments are in `config/quicfuscate.toml`. This table lis
 | Section | Purpose | Rules |
 |---|---|---|
 | `[engine]` | `mode`, `log_level`, `auto_start`, `shutdown_timeout_ms` (5000) | `log_level` wins over `[logging].level` when it is not `info`. The timeout must be above 0. |
-| `[connection]` | Endpoint, TLS files, ALPN, SNI, QKey, idle timeout, streams, migration, outer hop | `idle_timeout_ms = 0` is rejected. `cert_file` and `key_file` belong together. `qkey_id` has 12 hex characters. |
+| `[connection]` | Endpoint, `public_address`, TLS files, ALPN, SNI, QKey, idle timeout, streams, migration, outer hop | `idle_timeout_ms = 0` is rejected. `cert_file` and `key_file` belong together. `qkey_id` has 12 hex characters. |
 | `[connection.outer_hop_relay]` | Relay for `outer_hop = "masque"` | `role = "relay"` is required, and so is `connection.qkey_token`. `tls_http` is reserved and rejected. |
 | `[circuit]`, `[alternate_circuit]` | Ordered hops, diversity labels, standby circuit | At most 8 hops. Hops need distinct endpoints, QKey IDs and token references. An alternate needs a primary and `max_parallel_circuits = 2` on both. |
 | `[transport]` | QUIC versions, congestion control, MTU, flow control, DATAGRAM queues, PMTU discovery | Default order is v2, then v1. `mtu` and `max_udp_payload` are at least 1200. DATAGRAM queue lengths are both 0 or both above 0. |
@@ -727,7 +733,7 @@ All keys, defaults and comments are in `config/quicfuscate.toml`. This table lis
 | `[stealth]` | Mode, persona, cover, DNS over HTTPS, wire budget | See the examples above. `enable_domain_fronting = true` is rejected. `normalize_target_size` (1200 to 65527) is needed for, and only valid with, `padding_strategy = "fixed-cell"`. |
 | `[fingerprint_rotation]` | Next-connection persona rotation | `fixed`, `slots`, `all`. Slots are `browser@os`, at most 64. |
 | `[fec]` | `auto` or `off`, start cadence | The `window_*` keys have no effect. `enable_partial = false` and `enable_pid = false` are rejected. A separate FEC file with `[adaptive_fec]` is used by `--fec-config` and cannot be combined with `--config`. |
-| `[interface]` | TUN name, MTU, addresses, DNS | Only `type = "tun"`. IPv6 needs an MTU of at least 1280. Address and mask or prefix belong together. |
+| `[interface]` | TUN name, MTU, addresses, DNS, `split_tunnel` | Only `type = "tun"`. IPv6 needs an MTU of at least 1280. Address and mask or prefix belong together. |
 | `[optimization]` | Pool size, alignment, worker threads | `memory_pool_size = 0` uses 5 percent of RAM, between 16 and 64 MiB. `num_worker_threads = 0` uses the CPU count, maximum 256. |
 | `[anti_replay]` | 0-RTT strike register | Must stay enabled on a server with 0-RTT |
 | `[telemetry]` | Counters and export categories | Read by the standalone server only, see [Telemetry](#telemetry) |
@@ -1226,7 +1232,7 @@ The window is fixed at 900 x 670. The app needs the same operating system rights
 | About | Version, CPU features |
 
 - Stealth and FEC come from the QKey. The user cannot override them in the app.
-- **Limits:** the app has no kill switch and no setting for one. It also has the endpoint, routing and session limits described under [QKey Lifecycle](#qkey-lifecycle), [Client Quick Start](#client-quick-start) and [Server Quick Start](#server-quick-start).
+- **Limits:** the app has no kill switch and no setting for one. All traffic uses the tunnel, see [Client Quick Start](#client-quick-start). Quitting the app restores routes and DNS.
 
 #### Desktop Tray and Startup
 
@@ -1397,9 +1403,9 @@ Verification cannot be switched off in release builds. `QUICFUSCATE_ALLOW_INVALI
 |---------|---------------|
 | No answer at all | The QKey is missing or unknown: the server drops such packets without an answer. Or UDP is blocked by a firewall or cloud rule, or the server listens on `127.0.0.1` (default of `--listen`). There is no TCP fallback |
 | `Timeout` after a working connection | Silence longer than `transport.max_idle_timeout` (30000 ms). Check NAT and mobile networks |
-| Connection ends after one hour | Session limit, see [Server Quick Start](#server-quick-start). Restart the client |
 | `heartbeat timed out` | See [Heartbeat Loss](#heartbeat-loss) |
-| Connects, but no traffic flows | Server without `--tun`, or missing client routes, see [Client Quick Start](#client-quick-start) |
+| Connects, but no traffic flows | Server without `--tun`, or client with `--split-tunnel`, see [Client Quick Start](#client-quick-start) |
+| `tunnel route setup failed` | Another VPN owns the routes, or a second full-tunnel client runs. Stop it first |
 | Only large transfers hang | MTU problem. Lower `--tun-mtu` on the server and allow ICMP "Packet Too Big" |
 
 The error text shows who closed the connection: `Local ...` means this side, `Peer ...` means the other side with its code and reason.
@@ -1411,7 +1417,7 @@ The error text shows who closed the connection: `Local ...` means this side, `Pe
 - The QKey may be expired, revoked or removed. The registry keeps 200 entries. Compare `/api/qkeys`.
 - A new or restored registry does not know old QKeys. Check `--qkey-store`.
 - After three failures the address has to wait, after ten it is blocked for 5 minutes. Users behind one NAT share this limit.
-- If the desktop app connects to `0.0.0.0`, the server is bound to a wildcard address, see [QKey Lifecycle](#qkey-lifecycle).
+- `0.0.0.0` or `[::]` as the endpoint: the QKey comes from an older server version. Set the public address on the server and issue a new QKey, see [QKey Lifecycle](#qkey-lifecycle).
 
 ### DNS Leaks and DNS Failures
 
@@ -1424,7 +1430,7 @@ sudo tcpdump -ni eth0 port 53                                # must stay silent
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| Queries on the uplink | `--disable-doh` is set, a program uses its own DNS server, or the tunnel routes are missing. `--kill-switch` blocks port 53 outside the tunnel on Linux and macOS |
+| Queries on the uplink | `--split-tunnel` is set, or a program uses a DNS server in the local network. `--kill-switch` blocks port 53 outside the tunnel on Linux and macOS |
 | All names fail | The DoH endpoint is not reachable. Check routes and `--doh-provider` |
 | Start fails with `could not resolve DoH endpoint host` | Use a DoH address without a host name, see [Client DNS Proxy](#client-dns-proxy) |
 | `DNS proxy bind 127.0.0.1:53` | Another local DNS server uses the port. Stop it or use `--disable-doh` |
@@ -1514,7 +1520,7 @@ The config name is the only accepted spelling. `anti-dpi`, `auto`, `base` and `m
 
 `config/quicfuscate.toml` ships `dynamic`. `config/server-linux.default.toml` ships `performance`. A standalone client or server started without `--config` uses the `stealth` preset.
 
-QKeys carry the mode as a string. All six names are accepted by consumers, but the server issues only `dynamic`, `Stealth MAX`, `manual` and `off`. Desktop and `connect_qkey` map an unknown value to `dynamic`. The server ignores an unknown value and keeps its own mode (TODO-1100). The standalone `--qkey` flag uses only the token and key ID, not the stored mode.
+QKeys carry the mode as a string. All six names are accepted by consumers, but the server issues only `dynamic`, `Stealth MAX`, `manual` and `off`. The desktop app maps an unknown value to `dynamic`. The server ignores an unknown value and keeps its own mode (TODO-1100). The standalone `--qkey` flag uses only the token and key ID, not the stored mode.
 
 ### Stealth Preset Values
 
@@ -1560,7 +1566,7 @@ enable_traffic_padding = true
 enable_timing_obfuscation = true
 ```
 
-The desktop app clears the conflicting keys itself when a QKey selects `off`. `connect_qkey` does not.
+The desktop app clears the conflicting keys itself when a QKey selects `off`.
 
 **Standalone client and server.** Without `--config` the `stealth` preset applies unchanged. With `--config` the projection above applies first. In both cases CLI flags then overwrite some values:
 
@@ -1840,7 +1846,7 @@ The engine client sends `connection.sni`. If it is empty, it uses the host of th
 
 QuicFuscate has no domain fronting. The SNI must be a name that the server certificate covers.
 
-Known limit: QKeys issued with the default cover-SNI policy contain a name from a fixed CDN list. The server does not check this name against its own certificate. Desktop replaces the name with the endpoint host for direct connections. `connect_qkey` and desktop circuit hops keep it, and then verification fails unless the certificate covers the name (TODO-1092). Issue QKeys with a name you own.
+Known limit: QKeys issued with the default cover-SNI policy contain a name from a fixed CDN list. The server does not check this name against its own certificate. Desktop replaces the name with the endpoint host for direct connections. Desktop circuit hops keep it, and then verification fails unless the certificate covers the name (TODO-1092). Issue QKeys with a name you own.
 
 ### TLS Cover Overlay
 
@@ -2939,7 +2945,6 @@ quicfuscate client --tun --tun-name qtun0 ...
 
 - `tun_ip6` and `tun_prefix6` are the IPv6 keys. They can be combined with an IPv4 pair in `tun_ip` and `tun_netmask`.
 - An IPv6 pair in `tun_ip` and `tun_netmask` is still accepted, but not together with `tun_ip6`.
-- The older `ClientBackend` API supports one address family. It rejects `tun_ip6` instead of ignoring it.
 
 The IPv6 pool reuses released addresses first and never lists the whole range, so large prefixes cost nothing. It ignores releases outside its range.
 
@@ -2956,18 +2961,18 @@ With `client --tun` and without `--disable-doh`, the client starts a DNS proxy o
 - The host name of the DoH endpoint is resolved before the tunnel is up, with the normal system resolver. This lookup is visible outside the tunnel.
 - **Limitation:** with `--kill-switch` this lookup is blocked, so the start fails with `could not resolve DoH endpoint host` and the host stays blocked until cleanup (TODO-1107). Use an endpoint with an IP address, for example `--doh-provider https://1.1.1.1/dns-query`.
 - If DoH fails, the answer is SERVFAIL. The proxy never falls back to plain DNS, in any stealth mode.
-- DoH requests follow the normal routes. They use the tunnel only if a route to the DoH server leads there, see [Client Quick Start](#client-quick-start). With the kill switch on and no such route, DNS fails.
+- DoH requests use the tunnel like all other traffic. With `--split-tunnel` they leave outside, and with the kill switch on they fail.
 - Only HTTPS URLs without credentials or fragment are accepted. Redirects are not followed. One query may take 5 seconds.
 - DoH is not browser-like: it uses HTTP/2 over TCP with its own user agent (TODO-1101). It hides names, not the address of the DoH server.
 - Admission limits: 2 parallel queries, 100 per second with burst 200. The limit counts the source address, so all local programs share it.
-- With `--disable-doh` the system resolver stays unchanged and can leak queries.
+- With `--disable-doh` the system resolver uses the DNS servers of the assignment through the tunnel. A full tunnel without any DNS server is refused.
 
 | System | How the resolver is changed |
 |--------|-----------------------------|
 | Linux with systemd-resolved | `resolvectl` sets the proxy and the catch-all domain `~.` on the tunnel interface; `resolvectl revert` restores it |
 | Linux without it | `/etc/resolv.conf` is replaced. Backup, owner record and lock lie next to it as `/etc/resolv.conf.quicfuscate.*` |
-| macOS | `networksetup` for the active network service. The old servers are saved first; if that fails, nothing changes |
-| Windows | `netsh` on the tunnel adapter |
+| macOS | `networksetup` for all network services. The old servers are saved first; if that fails, nothing changes |
+| Windows | DNS servers of the tunnel adapter plus a name resolution policy rule for all names |
 
 Restoring checks ownership. If another program changed `/etc/resolv.conf` in the meantime, the client reports the conflict and leaves the file alone. After a crash the next start restores the old state during the same boot. If restoring fails, the kill switch stays in block mode and the client reports an error. The complete crash and conflict matrix on native Linux without systemd-resolved is not yet proven.
 

@@ -750,6 +750,19 @@ fn configured_hop_endpoint(
     logical_inner_endpoint(hop, index)
 }
 
+/// Resolve the physically dialed hop once and keep the result, so the socket
+/// uses exactly the address its host route was made for.
+pub(super) fn pin_circuit_entry(config: &mut EngineConfig) -> Result<SocketAddr, EngineError> {
+    let entry = config
+        .circuit
+        .as_mut()
+        .and_then(|circuit| circuit.hops.first_mut())
+        .ok_or_else(|| EngineError::Config("circuit has no entry hop".to_string()))?;
+    let address = configured_hop_endpoint(entry, 0)?;
+    entry.pinned_endpoint = Some(address);
+    Ok(address)
+}
+
 fn logical_inner_endpoint(
     hop: &qf_engine_types::HopConfig,
     index: usize,

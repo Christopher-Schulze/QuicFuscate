@@ -641,11 +641,7 @@ impl QuicFuscateEngine {
         // Resolve once and pin the exact entry shared by firewall and socket construction.
         let remote = resolve_and_pin_client_entry(&mut self.config)?;
         let firewall_policy = VpnFirewallPolicy::new(
-            if self.config.interface.tun_name.is_empty() {
-                "tun0"
-            } else {
-                &self.config.interface.tun_name
-            },
+            self.tunnel_name(),
             remote,
             None,
             self.config.interface.dns_servers.iter().copied(),
@@ -667,6 +663,7 @@ impl QuicFuscateEngine {
         self.set_state(EngineState::Connecting);
         self.notify_state_change(old_state, EngineState::Connecting);
 
+        let configured_tunnel_name = self.tunnel_name();
         let runtime = self
             .client_runtime
             .as_mut()
@@ -702,11 +699,7 @@ impl QuicFuscateEngine {
             runtime.update_next_config(&fallback_config)?;
             if let Some(ref kill_switch) = self.kill_switch {
                 let relay_policy = VpnFirewallPolicy::new(
-                    if self.config.interface.tun_name.is_empty() {
-                        "tun0"
-                    } else {
-                        &self.config.interface.tun_name
-                    },
+                    configured_tunnel_name.as_str(),
                     relay_remote,
                     None,
                     self.config.interface.dns_servers.iter().copied(),
@@ -750,17 +743,23 @@ impl QuicFuscateEngine {
             ));
         }
 
+        if let Err(error) = runtime.wait_payload_ready() {
+            if let Err(disconnect_error) = runtime.disconnect() {
+                log::warn!("Client runtime cleanup after {error} failed: {disconnect_error}");
+            }
+            self.set_state(EngineState::Running);
+            self.notify_state_change(EngineState::Connecting, EngineState::Running);
+            return Err(error);
+        }
+
         log::info!("Connecting to {} in client mode", remote);
 
         let connected_firewall_policy = VpnFirewallPolicy::new(
-            if self.config.interface.tun_name.is_empty() {
-                "tun0"
-            } else {
-                &self.config.interface.tun_name
-            },
+            // The kernel chooses the name on macOS, whatever was configured.
+            runtime.tun_name().unwrap_or(configured_tunnel_name),
             remote,
             None,
-            runtime.assigned_dns_servers().unwrap_or_default(),
+            runtime.tunnel_dns_servers(),
         )
         .map_err(|error| EngineError::Config(error.to_string()))?;
 
@@ -783,26 +782,28 @@ impl QuicFuscateEngine {
             log::info!("Kill switch: VPN traffic allowed, non-VPN traffic blocked");
         }
 
-        if let Some(proxy_config) = prepared_dns {
-            if let Err(error) = runtime.activate_dns_with_config(proxy_config) {
-                if let Err(disconnect_error) = runtime.disconnect() {
-                    log::warn!(
-                        "Client runtime cleanup after DNS activation failure failed: {}",
+        let dns_activation = match prepared_dns {
+            Some(proxy_config) => runtime.activate_dns_with_config(proxy_config),
+            None => runtime.activate_tunnel_dns(),
+        };
+        if let Err(error) = dns_activation {
+            if let Err(disconnect_error) = runtime.disconnect() {
+                log::warn!(
+                    "Client runtime cleanup after DNS activation failure failed: {}",
+                    disconnect_error
+                );
+            }
+            if let Some(ref ks) = self.kill_switch {
+                if let Err(disconnect_error) = ks.on_vpn_disconnected() {
+                    log::error!(
+                        "Kill switch restore after DNS activation failure failed: {}",
                         disconnect_error
                     );
                 }
-                if let Some(ref ks) = self.kill_switch {
-                    if let Err(disconnect_error) = ks.on_vpn_disconnected() {
-                        log::error!(
-                            "Kill switch restore after DNS activation failure failed: {}",
-                            disconnect_error
-                        );
-                    }
-                }
-                self.set_state(EngineState::Running);
-                self.notify_state_change(EngineState::Connecting, EngineState::Running);
-                return Err(error);
             }
+            self.set_state(EngineState::Running);
+            self.notify_state_change(EngineState::Connecting, EngineState::Running);
+            return Err(error);
         }
 
         self.set_state(EngineState::Connected);
@@ -843,6 +844,14 @@ impl QuicFuscateEngine {
         Ok(())
     }
 
+    /// Name of the live tunnel device, or the one that will be requested.
+    fn tunnel_name(&self) -> String {
+        self.client_runtime.as_ref().and_then(ClientRuntime::tun_name).unwrap_or_else(|| {
+            let configured = &self.config.interface.tun_name;
+            if configured.is_empty() { "tun0" } else { configured }.to_string()
+        })
+    }
+
     fn validate_circuit_replacement_state(&self, action: &'static str) -> Result<(), EngineError> {
         if self.config.engine.mode != EngineMode::Client {
             return Err(EngineError::InvalidState(
@@ -875,16 +884,9 @@ impl QuicFuscateEngine {
                 "alternate circuit entry resolves to the active entry address".to_string(),
             ));
         }
-        let tun_name = if self.config.interface.tun_name.is_empty() {
-            "tun0".to_string()
-        } else {
-            self.config.interface.tun_name.clone()
-        };
-        let dns_servers = self
-            .client_runtime
-            .as_ref()
-            .and_then(ClientRuntime::assigned_dns_servers)
-            .unwrap_or_default();
+        let tun_name = self.tunnel_name();
+        let dns_servers =
+            self.client_runtime.as_ref().map(ClientRuntime::tunnel_dns_servers).unwrap_or_default();
         let overlap_policy = VpnFirewallPolicy::new_for_servers(
             &tun_name,
             [current_entry, next_entry],
@@ -925,16 +927,9 @@ impl QuicFuscateEngine {
             self.client_runtime.as_ref().and_then(ClientRuntime::active_entry_addr).ok_or_else(
                 || EngineError::InvalidState(self.state(), "promote alternate circuit (no entry)"),
             )?;
-        let tun_name = if self.config.interface.tun_name.is_empty() {
-            "tun0".to_string()
-        } else {
-            self.config.interface.tun_name.clone()
-        };
-        let dns_servers = self
-            .client_runtime
-            .as_ref()
-            .and_then(ClientRuntime::assigned_dns_servers)
-            .unwrap_or_default();
+        let tun_name = self.tunnel_name();
+        let dns_servers =
+            self.client_runtime.as_ref().map(ClientRuntime::tunnel_dns_servers).unwrap_or_default();
         let next_entry = {
             let next_config = self
                 .client_runtime
@@ -1098,22 +1093,22 @@ impl QuicFuscateEngine {
         self.kill_switch.as_ref().map(|ks| ks.is_enabled()).unwrap_or(false)
     }
 
+    /// Detected loss of the active connection that
+    /// [`Self::service_connection_health`] has not handled yet.
+    pub fn pending_connection_loss(&self) -> Option<DisconnectReason> {
+        let runtime = self.client_runtime.as_ref()?;
+        runtime
+            .connection_loss_reason()
+            .or_else(|| runtime.data_plane_fault().map(DisconnectReason::DataPlane))
+    }
+
     /// Service a watchdog loss and promote a healthy prebuilt circuit before disconnecting.
     ///
     /// Product hosts call this from their bounded engine-owner loop. The watchdog activates the
     /// kill switch immediately; this owner-side step performs the mutation-heavy route swap that
     /// cannot run from the borrowed connection task.
     pub fn service_connection_health(&mut self) -> Result<bool, EngineError> {
-        let Some(reason) =
-            self.client_runtime.as_ref().and_then(ClientRuntime::connection_loss_reason).or_else(
-                || {
-                    self.client_runtime
-                        .as_ref()
-                        .and_then(ClientRuntime::data_plane_fault)
-                        .map(DisconnectReason::DataPlane)
-                },
-            )
-        else {
+        let Some(reason) = self.pending_connection_loss() else {
             return Ok(false);
         };
 

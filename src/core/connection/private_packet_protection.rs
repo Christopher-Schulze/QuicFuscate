@@ -155,10 +155,15 @@ impl QuicFuscateConnection {
     /// runtime once TLS, QKey binding, and the control flow are present, emit any pending
     /// authenticated control capsules, and apply a scheduled owner switch at its packet-number
     /// boundary. Safe to call repeatedly; a no-op while prerequisites are missing.
+    ///
+    /// An error of an advanced-required connection that no retry can cure is also
+    /// kept in [`Self::private_protection_failure`]; its owner must end the connection.
     pub fn private_packet_protection_control_tick(
         &mut self,
     ) -> Result<(), crate::error::ConnectionError> {
-        let _ = self.ensure_private_packet_protection_runtime()?;
+        if let Err(error) = self.ensure_private_packet_protection_runtime() {
+            return Err(self.fail_required_private_protection(error));
+        }
         let Some(runtime) = self.private_packet_protection_runtime.as_ref().cloned() else {
             return self.require_private_pending_within_deadline();
         };
@@ -172,14 +177,18 @@ impl QuicFuscateConnection {
                 if !private_protocol_error_is_fallback(&error)
                     || runtime.mode() == PacketProtectionMode::AdvancedRequired
                 {
-                    return Err(crate::error::ConnectionError::CryptoError(error.to_string()));
+                    return Err(self.fail_required_private_protection(
+                        crate::error::ConnectionError::CryptoError(error.to_string()),
+                    ));
                 }
             }
             if runtime.negotiation_expired(now) {
                 if runtime.mode() == PacketProtectionMode::AdvancedRequired {
                     runtime.machine_mut().force_terminal();
-                    return Err(crate::error::ConnectionError::CryptoError(
-                        PrivateProtocolError::NegotiationTimeout.to_string(),
+                    return Err(self.fail_required_private_protection(
+                        crate::error::ConnectionError::CryptoError(
+                            PrivateProtocolError::NegotiationTimeout.to_string(),
+                        ),
                     ));
                 }
                 runtime.machine_mut().force_standard_fallback();
@@ -210,13 +219,14 @@ impl QuicFuscateConnection {
         }
         if activation_pending {
             let mut runtime = runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            runtime
-                .machine_mut()
-                .activate()
-                .map_err(|error| crate::error::ConnectionError::CryptoError(error.to_string()))?;
+            if let Err(error) = runtime.machine_mut().activate() {
+                return Err(self.fail_required_private_protection(
+                    crate::error::ConnectionError::CryptoError(error.to_string()),
+                ));
+            }
             if let Err(error) = self.conn.activate_private_packet_protection(runtime.machine(), 1) {
                 runtime.machine_mut().terminate();
-                return Err(error);
+                return Err(self.fail_required_private_protection(error));
             }
             runtime.mark_owner_activation_attempted();
         }
@@ -240,11 +250,31 @@ impl QuicFuscateConnection {
         let now = self.protocol_clock().now();
         let pending_since = *self.private_required_pending_since.get_or_insert(now);
         if now.saturating_duration_since(pending_since) >= PRIVATE_NEGOTIATION_DEADLINE {
-            return Err(crate::error::ConnectionError::CryptoError(
-                PrivateProtocolError::NegotiationTimeout.to_string(),
+            return Err(self.fail_required_private_protection(
+                crate::error::ConnectionError::CryptoError(
+                    PrivateProtocolError::NegotiationTimeout.to_string(),
+                ),
             ));
         }
         Ok(())
+    }
+
+    /// Keep the first terminal error of an advanced-required connection. `auto`
+    /// falls back to standard protection and has no terminal errors.
+    fn fail_required_private_protection(
+        &mut self,
+        error: crate::error::ConnectionError,
+    ) -> crate::error::ConnectionError {
+        if self.private_packet_protection_mode == PacketProtectionMode::AdvancedRequired {
+            self.private_protection_failure.get_or_insert_with(|| error.to_string());
+        }
+        error
+    }
+
+    /// Why this advanced-required connection can never carry payload. Its owner
+    /// must end the connection and report the reason.
+    pub fn private_protection_failure(&self) -> Option<&str> {
+        self.private_protection_failure.as_deref()
     }
 
     /// True while an `advanced-required` policy still waits for its negotiated
@@ -253,7 +283,7 @@ impl QuicFuscateConnection {
     /// callers treat the result as backpressure and retry. Handshake,
     /// MASQUE setup, and control capsules stay on the standard path by design;
     /// the gate opens permanently once the private owner is installed.
-    pub(crate) fn private_required_payload_gate_closed(&self) -> bool {
+    pub fn private_required_payload_gate_closed(&self) -> bool {
         if self.private_packet_protection_mode != PacketProtectionMode::AdvancedRequired {
             return false;
         }

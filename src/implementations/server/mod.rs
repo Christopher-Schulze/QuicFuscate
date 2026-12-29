@@ -100,6 +100,7 @@ pub use live_state::*;
 #[cfg(any(test, feature = "rust-tests"))]
 pub use metrics::GlobalMetricsServer;
 pub use metrics::{Metrics, RoutingOutcome, TunDownlinkBackpressureDrop};
+pub use qf_engine_types::parse_public_address;
 pub use qkey_issue::*;
 pub use routing::{detect_wan_interface, RoutingError, RoutingManager};
 pub use runtime_admin::*;

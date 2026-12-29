@@ -749,6 +749,16 @@ impl ClientDataPlane {
         Ok(())
     }
 
+    /// Why a hop that requires private packet protection can never carry payload.
+    pub fn private_protection_failure(&self) -> Option<String> {
+        self.hops.iter().find_map(|hop| hop.private_protection_failure().map(str::to_string))
+    }
+
+    /// Whether a required private packet protection still holds payload back.
+    pub fn private_required_payload_gate_closed(&self) -> bool {
+        self.hops.iter().any(QuicFuscateConnection::private_required_payload_gate_closed)
+    }
+
     /// Commit the QKey transcript binding on every active hop and prime the private control
     /// owners after authenticated assignment. Single shared sequence for all assignment paths.
     pub fn finalize_authenticated_assignment(&mut self) -> Result<(), EngineError> {

@@ -13,6 +13,8 @@ fn engine_tun_test_guard() -> StdMutexGuard<'static, ()> {
 fn engine_tun_test_config() -> EngineConfig {
     let mut config = EngineConfig::default();
     config.interface.tun_name.clear();
+    // Engine tests may run with privileges and must never reroute their host.
+    config.interface.split_tunnel = true;
     config
 }
 

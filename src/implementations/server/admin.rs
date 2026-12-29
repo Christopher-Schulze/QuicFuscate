@@ -536,7 +536,7 @@ pub trait AdminHandler: Send + Sync {
     fn handle_block(&self, ip: &str) -> AdminResponse;
     fn handle_unblock(&self, ip: &str) -> AdminResponse;
     fn handle_reload(&self) -> AdminResponse;
-    fn handle_qkey(&self) -> String;
+    fn handle_qkey(&self) -> AdminResponse;
     fn handle_shutdown(&self) -> AdminResponse;
 }
 
@@ -625,7 +625,7 @@ impl AdminHandler for DefaultAdminHandler {
         )
     }
 
-    fn handle_qkey(&self) -> String {
+    fn handle_qkey(&self) -> AdminResponse {
         // Test-only fallback handler emits a deterministic synthetic server profile.
         use qf_engine_types as qkey;
 
@@ -640,7 +640,7 @@ impl AdminHandler for DefaultAdminHandler {
             token_bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
         );
         let config = config.with_extra(&format!("nonce={}", extra)).with_owned_token(token);
-        qkey::generate(&config)
+        AdminResponse::ok_with_data(serde_json::json!({ "qkey": qkey::generate(&config) }))
     }
 
     fn handle_shutdown(&self) -> AdminResponse {
@@ -774,10 +774,7 @@ impl AdminServer {
                         AdminCommand::Block { ip } => handler.handle_block(&ip),
                         AdminCommand::Unblock { ip } => handler.handle_unblock(&ip),
                         AdminCommand::Reload => handler.handle_reload(),
-                        AdminCommand::GenerateQKey => {
-                            let qkey = handler.handle_qkey();
-                            AdminResponse::ok_with_data(serde_json::json!({ "qkey": qkey }))
-                        }
+                        AdminCommand::GenerateQKey => handler.handle_qkey(),
                         AdminCommand::Shutdown => handler.handle_shutdown(),
                     }
                 }

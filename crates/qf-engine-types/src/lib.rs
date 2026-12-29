@@ -668,6 +668,9 @@ impl TransportConfig {
 pub struct ConnectionConfig {
     /// Remote endpoint (server: listen address, client: server address).
     pub remote: String,
+    /// Address clients dial to reach this server (server mode), as `host` or
+    /// `host:port` with IPv6 in brackets. Empty means unset.
+    pub public_address: String,
     /// Local bind address (optional).
     pub local: String,
     /// Verify peer certificate.
@@ -718,6 +721,7 @@ impl Default for ConnectionConfig {
     fn default() -> Self {
         Self {
             remote: "0.0.0.0:4433".to_string(),
+            public_address: String::new(),
             local: String::new(),
             verify_peer: true,
             ca_file: String::new(),
@@ -764,6 +768,9 @@ impl ConnectionConfig {
             ConnectionConfigError(format!(
                 "connection.remote must be a host:port or [ipv6]:port authority: {error}"
             ))
+        })?;
+        parse_public_address(&self.public_address).map_err(|error| {
+            ConnectionConfigError(format!("connection.public_address is invalid: {error}"))
         })?;
         if !self.local.trim().is_empty() {
             self.local.trim().parse::<SocketAddr>().map_err(|error| {
@@ -944,6 +951,9 @@ pub struct InterfaceConfig {
     pub tun_subnet_prefix: Option<u8>,
     /// DNS servers to use when VPN is active.
     pub dns_servers: Vec<IpAddr>,
+    /// Route only the tunnel subnet through the VPN. By default all traffic
+    /// uses it, and an address family without a tunnel address is rejected.
+    pub split_tunnel: bool,
 }
 
 impl Default for InterfaceConfig {
@@ -965,8 +975,35 @@ impl Default for InterfaceConfig {
                 IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
                 IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
             ],
+            split_tunnel: false,
         }
     }
+}
+
+/// Parse a server's public address into its host and optional port.
+///
+/// The host is returned as it appears in an endpoint, so IPv6 keeps its
+/// brackets. An empty value is `None`. An unspecified address or port zero
+/// cannot be dialed and is rejected.
+pub fn parse_public_address(value: &str) -> Result<Option<(String, Option<u16>)>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    // The grammar of a dialed endpoint applies; a missing port is filled in.
+    let has_port = if value.starts_with('[') { !value.ends_with(']') } else { value.contains(':') };
+    let endpoint = if has_port { value.to_string() } else { format!("{value}:1") };
+    let endpoint = circuit::parse_endpoint_authority(&endpoint).map_err(|error| {
+        format!("'{value}' must be host, host:port, [ipv6] or [ipv6]:port: {error}")
+    })?;
+    let host = match endpoint.host.parse::<IpAddr>() {
+        Ok(address) if address.is_unspecified() => {
+            return Err(format!("'{value}' is an unspecified address that no client can dial"));
+        }
+        Ok(IpAddr::V6(address)) => format!("[{address}]"),
+        _ => endpoint.host,
+    };
+    Ok(Some((host, has_port.then_some(endpoint.port))))
 }
 
 /// Validation failure for the serialized engine interface section.
@@ -1206,6 +1243,8 @@ pub enum DataPlaneFault {
     TransportSend { component: String, error: String },
     /// A non-retryable receive or datagram decode path failed.
     TransportReceive { component: String, error: String },
+    /// User traffic no longer enters the tunnel.
+    RouteLost { error: String },
 }
 
 impl std::fmt::Display for DataPlaneFault {
@@ -1226,6 +1265,7 @@ impl std::fmt::Display for DataPlaneFault {
             Self::TransportReceive { component, error } => {
                 write!(formatter, "transport receive failed ({component}): {error}")
             }
+            Self::RouteLost { error } => write!(formatter, "tunnel route lost: {error}"),
         }
     }
 }

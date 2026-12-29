@@ -14,6 +14,17 @@ const SERVER_HOUSEKEEPING_IDLE: Duration = Duration::from_millis(250);
 /// final CONNECTION_CLOSE flush on each shard shares the same bound.
 const SHARD_WORKER_JOIN_TIMEOUT: Duration = FINAL_CLOSE_FLUSH_TIMEOUT;
 
+/// Address that issued QKeys name. The command line wins over the
+/// configuration, also across reloads.
+fn effective_public_address(server: &ServerConfig, engine: &EngineConfig) -> String {
+    let command_line = server.public_address.trim();
+    if command_line.is_empty() {
+        engine.connection.public_address.trim().to_string()
+    } else {
+        command_line.to_string()
+    }
+}
+
 fn standalone_housekeeping_delay(live: &ServerLiveRuntime) -> Duration {
     let fanout_pending =
         live.live_state.fanout_queue.lock().map(|queue| !queue.is_empty()).unwrap_or(true);
@@ -210,6 +221,10 @@ impl ServerRuntime {
             graceful_shutdown: Arc::new(GracefulShutdown::new(
                 engine_config.engine.shutdown_timeout_ms,
             )),
+            public_address: Arc::new(parking_lot::RwLock::new(effective_public_address(
+                &server_config,
+                &engine_config,
+            ))),
             engine_config,
             server_config,
             assignment_settings,
@@ -892,16 +907,6 @@ impl ServerRuntime {
         }
     }
 
-    pub fn reap_expired_sessions(&self) -> usize {
-        let removed = self.domain.reap_expired();
-        let removed_len = removed.len();
-        if removed_len == 0 {
-            return 0;
-        }
-        self.stats.active_connections.fetch_sub(removed_len as u64, Ordering::Relaxed);
-        removed_len
-    }
-
     /// Publish `state` and mirror it to every health surface.
     ///
     /// The lifecycle must never be assigned without publishing it, because that is how
@@ -1037,6 +1042,7 @@ impl ServerRuntime {
             ServerAdminControlPlane {
                 actions: self.admin_actions_sender(),
                 listen_addr: self.local_addr().to_string(),
+                public_address: Arc::clone(&self.public_address),
                 cover_targets: self
                     .live()
                     .standalone_runtime_metadata
@@ -1513,6 +1519,8 @@ impl ServerRuntime {
             self.engine_config.engine.shutdown_timeout_ms =
                 engine_config.engine.shutdown_timeout_ms;
             self.graceful_shutdown.set_grace_ms(engine_config.engine.shutdown_timeout_ms);
+            *self.public_address.write() =
+                effective_public_address(&self.server_config, &engine_config);
             Ok(())
         })();
 

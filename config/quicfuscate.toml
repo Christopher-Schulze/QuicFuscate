@@ -36,6 +36,12 @@ shutdown_timeout_ms = 5000
 # Remote endpoint (server mode: listen address, client mode: server address)
 remote = "0.0.0.0:4433"
 
+# Address clients dial to reach this server (server mode), written into every issued
+# QKey: host or host:port, IPv6 in brackets. A missing port means the listen port.
+# Required to issue QKeys while listening on 0.0.0.0, [::] or loopback.
+# --public-address wins over this value. A configuration reload applies a change.
+public_address = ""
+
 # Local bind address (client mode: optional local bind)
 local = ""
 
@@ -534,6 +540,10 @@ tun_mtu = 1500
 # tun_netmask = "255.255.255.0"
 # tun_ip6 = "fd00::2"
 # tun_prefix6 = 64
+
+# Client mode: all IPv4 and IPv6 traffic and DNS use the tunnel, and an address family
+# without a tunnel address is rejected. Set to true to route only the tunnel subnet.
+split_tunnel = false
 
 # Enable packet coalescing
 # Accepted, but nothing in the runtime reads these two values today. GSO and GRO

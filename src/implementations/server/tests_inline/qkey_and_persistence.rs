@@ -64,6 +64,7 @@ fn qkey_auth_timeout_starts_only_after_handshake() {
         expected_token_sha256: "abc".to_string(),
         bandwidth_policy: None,
         traffic_analysis_policy: None,
+        expires_at: None,
         authed: false,
         post_handshake_started_at: None,
         auth_attempt: None,
@@ -85,6 +86,7 @@ fn test_qkey_auth_state_is_expired_when_not_authed_past_timeout() {
         expected_token_sha256: "abc".to_string(),
         bandwidth_policy: None,
         traffic_analysis_policy: None,
+        expires_at: None,
         authed: false,
         post_handshake_started_at: Some(
             Instant::now() - (QKEY_AUTH_TIMEOUT + Duration::from_secs(1)),
@@ -101,6 +103,7 @@ fn test_qkey_auth_state_not_expired_when_authed() {
         expected_token_sha256: "abc".to_string(),
         bandwidth_policy: None,
         traffic_analysis_policy: None,
+        expires_at: None,
         authed: true,
         post_handshake_started_at: Some(
             Instant::now() - (QKEY_AUTH_TIMEOUT + Duration::from_secs(10)),
@@ -117,6 +120,7 @@ fn test_qkey_auth_state_not_expired_when_recent() {
         expected_token_sha256: "abc".to_string(),
         bandwidth_policy: None,
         traffic_analysis_policy: None,
+        expires_at: None,
         authed: false,
         post_handshake_started_at: Some(Instant::now()),
         auth_attempt: None,
@@ -471,27 +475,35 @@ fn runtime_policy_generation_hides_partial_publication_from_readers() {
 // --- resolve_qkey_remote tests ---
 
 #[test]
-fn test_resolve_qkey_remote_without_port_override() {
-    let result = resolve_qkey_remote("1.2.3.4:4433", None).unwrap();
-    assert_eq!(result, "1.2.3.4:4433");
+fn test_resolve_qkey_remote_uses_a_specific_bound_address() {
+    for (listen, port, expected) in [
+        ("1.2.3.4:4433", None, "1.2.3.4:4433"),
+        ("1.2.3.4:4433", Some(8443), "1.2.3.4:8443"),
+        ("[2001:db8::1]:4433", None, "[2001:db8::1]:4433"),
+        ("[2001:db8::1]:4433", Some(9999), "[2001:db8::1]:9999"),
+    ] {
+        assert_eq!(resolve_qkey_remote(listen, "", port).as_deref(), Ok(expected));
+    }
 }
 
 #[test]
-fn test_resolve_qkey_remote_with_port_override() {
-    let result = resolve_qkey_remote("1.2.3.4:4433", Some(8443)).unwrap();
-    assert_eq!(result, "1.2.3.4:8443");
-}
-
-#[test]
-fn test_resolve_qkey_remote_ipv6_with_port_override() {
-    let result = resolve_qkey_remote("[::1]:4433", Some(9999)).unwrap();
-    assert_eq!(result, "[::1]:9999");
-}
-
-#[test]
-fn test_resolve_qkey_remote_empty_address_error() {
-    let result = resolve_qkey_remote("", Some(4433));
-    assert!(result.is_err());
+fn test_resolve_qkey_remote_reports_typed_errors() {
+    assert_eq!(
+        resolve_qkey_remote("0.0.0.0:4433", "", Some(8443)),
+        Err(QKeyAddressError::PublicAddressMissing { listen: "0.0.0.0:4433".to_string() })
+    );
+    for (listen, public, port) in [
+        ("", "vpn.example.com", None),
+        ("1.2.3.4:0", "", None),
+        ("1.2.3.4:4433", "", Some(0)),
+        ("1.2.3.4:4433", "0.0.0.0", None),
+        ("1.2.3.4:4433", "vpn.example.com:0", None),
+    ] {
+        assert!(
+            matches!(resolve_qkey_remote(listen, public, port), Err(QKeyAddressError::Invalid(_))),
+            "{listen} {public} {port:?}"
+        );
+    }
 }
 
 // --- apply_runtime_stealth_overrides test ---
@@ -971,7 +983,6 @@ fn test_accept_session_dual_stack_allocates_ipv6() {
         &mut limiter,
         remote,
         10,
-        30,
         &crate::time_source::ProtocolClock::default(),
     );
     assert!(result.is_ok());
@@ -1000,7 +1011,6 @@ fn test_accept_session_no_ipv6_pool_when_none() {
         &mut limiter,
         remote,
         10,
-        30,
         &crate::time_source::ProtocolClock::default(),
     );
     assert!(result.is_ok());
@@ -1031,7 +1041,6 @@ fn test_remove_session_releases_ipv6() {
         &mut limiter,
         remote,
         10,
-        30,
         &crate::time_source::ProtocolClock::default(),
     )
     .unwrap();

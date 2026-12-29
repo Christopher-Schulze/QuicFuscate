@@ -1020,7 +1020,7 @@ struct SharedArgs {
     #[clap(long)]
     kill_switch: bool,
 
-    /// Cleanup stale firewall rules from a crashed previous session, then exit
+    /// Remove firewall rules, routes and DNS settings of a crashed previous session, then exit
     #[clap(long)]
     cleanup_firewall: bool,
 
@@ -1073,12 +1073,22 @@ enum Commands {
         /// a QKey token and will be rejected by servers that require one.
         #[clap(long, value_name = "QKEY")]
         qkey: Option<String>,
+        /// With --tun, route only the tunnel subnet through the VPN. By default
+        /// all IPv4 and IPv6 traffic and DNS use the tunnel
+        #[clap(long)]
+        split_tunnel: bool,
     },
     /// Runs the server
     Server {
         /// The address to listen on
         #[clap(short, long, default_value = "127.0.0.1:4433")]
         listen: String,
+
+        /// Address clients dial to reach this server, written into every issued QKey
+        /// (host or host:port, IPv6 in brackets). Overrides connection.public_address.
+        /// Required to issue QKeys while listening on 0.0.0.0 or [::]
+        #[clap(long, value_name = "HOST[:PORT]")]
+        public_address: Option<String>,
 
         /// Path to the certificate file
         /// (not required for --cleanup-firewall maintenance mode)

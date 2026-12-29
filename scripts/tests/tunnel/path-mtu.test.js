@@ -55,8 +55,6 @@ test("reports oversized and expired packets to their senders", () => withNetwork
 
   // The client's own device lets these packets pass and each still fits one datagram, so only the server can object.
   await client.run(["ip", "link", "set", "dev", TUN, "mtu", "1500"]);
-  await client.run(["ip", "route", "add", `${INTERNET.v4}.0/24`, "dev", TUN]);
-  await client.run(["ip", "-6", "route", "add", `${INTERNET.v6}:/64`, "dev", TUN]);
   const atClient = await client.capture(TUN, "icmp or icmp6");
   const before = await counted("packet_too_big");
   // Separate destinations, because the first answer makes the kernel fragment later packets to the same one.

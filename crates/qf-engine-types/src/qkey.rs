@@ -322,7 +322,19 @@ pub fn parse(qkey: &str) -> Result<QKeyConfig, QKeyError> {
     if !config.validate() {
         return Err(QKeyError::InvalidChecksum);
     }
+    if names_no_server(&config.remote) {
+        return Err(QKeyError::UnreachableServer(config.remote));
+    }
     Ok(config)
+}
+
+/// Servers without a configured public address used to issue keys that carried
+/// their wildcard listen address. No client can dial that.
+fn names_no_server(remote: &str) -> bool {
+    remote
+        .trim()
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|address| address.ip().is_unspecified() || address.port() == 0)
 }
 
 /// Failure classes returned by the bounded QKey parser.
@@ -338,6 +350,8 @@ pub enum QKeyError {
     InvalidChecksum,
     /// The encoded or decoded payload exceeds the parser's hard bound.
     TooLarge,
+    /// The key names a wildcard address instead of a server.
+    UnreachableServer(String),
 }
 
 impl std::fmt::Display for QKeyError {
@@ -348,6 +362,10 @@ impl std::fmt::Display for QKeyError {
             Self::InvalidJson => formatter.write_str("Invalid JSON format"),
             Self::InvalidChecksum => formatter.write_str("Checksum validation failed"),
             Self::TooLarge => formatter.write_str("QKey payload is too large"),
+            Self::UnreachableServer(remote) => write!(
+                formatter,
+                "QKey contains no reachable server address ({remote}). Request a new QKey from the server operator"
+            ),
         }
     }
 }
@@ -368,6 +386,19 @@ mod tests {
 
         assert_eq!(parse(&qkey).expect("generated QKey parses").remote, config.remote);
         assert_eq!(id(&qkey), id(&lower_prefix));
+    }
+
+    #[test]
+    fn qkey_parser_rejects_keys_that_name_no_server() {
+        for remote in ["0.0.0.0:4433", "[::]:4433", " 0.0.0.0:4433 ", "192.0.2.1:0"] {
+            let error = parse(&generate(&QKeyConfig::new(remote, "example.com")))
+                .expect_err("an undialable remote must be rejected");
+            assert_eq!(error, QKeyError::UnreachableServer(remote.to_string()));
+            assert!(error.to_string().contains("Request a new QKey"), "{error}");
+        }
+        for remote in ["192.0.2.1:4433", "[2001:db8::1]:4433", "vpn.example.com:4433"] {
+            assert!(parse(&generate(&QKeyConfig::new(remote, "example.com"))).is_ok());
+        }
     }
 
     #[test]

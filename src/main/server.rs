@@ -7,6 +7,7 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_server(
     listen_addr: &str,
+    public_address: Option<String>,
     cert_path: &Path,
     key_path: &Path,
     profile: BrowserProfile,
@@ -139,6 +140,15 @@ pub(super) async fn run_server(
     .map_err(std::io::Error::other)?;
     apply_server_vpn_dns_override(&mut server_config, vpn_dns);
     server_config.allow_client_to_client = allow_client_to_client;
+    if let Some(value) = public_address {
+        quicfuscate::implementations::server::parse_public_address(&value).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("--public-address is invalid: {error}"),
+            )
+        })?;
+        server_config.public_address = value;
+    }
     if let Some(wan) = wan_interface.as_deref() {
         let wan = wan.trim();
         if wan.is_empty() {

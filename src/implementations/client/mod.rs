@@ -14,7 +14,6 @@
 //! - Inbound:  QUIC -> FEC -> Stealth -> TUN
 //! ```
 
-mod backend;
 mod circuit_runtime;
 mod connection;
 mod dns_runtime;
@@ -26,12 +25,12 @@ pub mod killswitch;
 pub mod platform;
 pub mod profile;
 pub mod quality;
+mod routes;
 mod runtime;
 mod subsystems;
 #[cfg(test)]
 mod tests;
 
-pub use backend::*;
 pub use circuit_runtime::{CircuitDiagnostics, CircuitHopDiagnostics, CircuitLifecycleState};
 pub use connection::*;
 pub use dns_runtime::ClientDnsRuntime;
@@ -40,6 +39,7 @@ pub use io_driver::*;
 pub use killswitch::{KillSwitch, VpnFirewallPolicy};
 pub use profile::{Profile, ProfileError, ProfileManager};
 pub use quality::{BandwidthTracker, Quality, QualityTracker};
+pub use routes::{recover_stale_host_state, tunnel_dns_servers, ClientRoutes};
 pub use runtime::*;
 
 use socket2::SockRef;
@@ -85,6 +85,8 @@ pub struct ClientRuntime {
     runtime: Option<runtime::SharedRuntime>,
     /// Client-owned DoH proxy and system DNS lifecycle.
     dns_runtime: Option<dns_runtime::ClientDnsRuntime>,
+    /// Host routes of the full tunnel; `None` without one.
+    routes: Option<ClientRoutes>,
     /// Shared owner for all stealth background workers of this generation.
     stealth_runtime: Option<Arc<StealthRuntimeOwner>>,
     /// I/O driver
@@ -244,6 +246,7 @@ impl ClientRuntime {
             subsystems: None,
             runtime: None,
             dns_runtime: None,
+            routes: None,
             stealth_runtime: Some(stealth_runtime),
             io_driver: None,
             io_handles: Vec::new(),
@@ -268,6 +271,14 @@ impl ClientRuntime {
 
         self.state = ClientState::Starting;
         self.shutdown.store(false, Ordering::SeqCst);
+
+        // A crashed session can leave routes that block a family or a resolver
+        // that no longer answers. Both would already break the server dial. A
+        // failure is not fatal here: the route and DNS owners repeat the
+        // recovery and refuse to activate on top of foreign state.
+        if let Err(error) = recover_stale_host_state() {
+            log::warn!("{error}");
+        }
 
         if let Err(e) = crate::interface::validate_tun_runtime_requirements() {
             self.state = ClientState::Error;
@@ -399,6 +410,21 @@ impl ClientRuntime {
         Ok(())
     }
 
+    /// Point the system resolver at the tunnel's DNS servers when no DoH proxy
+    /// does it. Without a full tunnel the system keeps its own resolver.
+    pub fn activate_tunnel_dns(&mut self) -> Result<(), EngineError> {
+        if self.routes.is_none() || self.dns_runtime.is_some() {
+            return Ok(());
+        }
+        let tun_name =
+            self.tun_name().ok_or_else(|| EngineError::Tun("TUN not initialized".to_string()))?;
+        self.dns_runtime = Some(dns_runtime::ClientDnsRuntime::start_with_servers(
+            &self.tunnel_dns_servers(),
+            &tun_name,
+        )?);
+        Ok(())
+    }
+
     /// Restore the prior system DNS configuration and stop the client proxy.
     pub fn deactivate_dns(&mut self) -> Result<(), EngineError> {
         let Some(mut dns_runtime) = self.dns_runtime.take() else {
@@ -423,6 +449,32 @@ impl ClientRuntime {
         }
     }
 
+    /// Give all traffic back to the physical network. Ownership stays here on a
+    /// failure, so the call can be repeated.
+    fn deactivate_routes(&mut self) -> Result<(), EngineError> {
+        if let Some(routes) = self.routes.as_mut() {
+            routes.remove()?;
+        }
+        self.routes = None;
+        Ok(())
+    }
+
+    /// Keep exactly these physically dialed servers outside the tunnel.
+    fn bypass_tunnel_for(&self, servers: &[std::net::SocketAddr]) -> Result<(), EngineError> {
+        let Some(routes) = self.routes.as_ref() else { return Ok(()) };
+        let servers: Vec<_> = servers.iter().map(std::net::SocketAddr::ip).collect();
+        routes.set_servers(&servers)
+    }
+
+    /// Give up the routes of servers that are no longer dialed. A leftover host
+    /// route is harmless and is removed with the others later.
+    fn bypass_tunnel_for_active_server(&self) {
+        let active: Vec<_> = self.active_entry_addr().into_iter().collect();
+        if let Err(error) = self.bypass_tunnel_for(&active) {
+            log::warn!("{error}");
+        }
+    }
+
     /// Stop the client runtime.
     pub fn stop(&mut self) -> Result<(), EngineError> {
         if self.state == ClientState::Stopped {
@@ -439,6 +491,10 @@ impl ClientRuntime {
                 self.state = ClientState::Error;
                 return Err(error);
             }
+        }
+        if let Err(error) = self.deactivate_routes() {
+            self.state = ClientState::Error;
+            return Err(error);
         }
 
         self.state = ClientState::Stopping;
@@ -729,7 +785,29 @@ impl ClientRuntime {
                 )));
             }
         };
-        log::info!("TUN interface opened from server assignment: {}", tun.lock().name());
+        let tun_name = tun.lock().name().to_string();
+        log::info!("TUN interface opened from server assignment: {tun_name}");
+        let routes = if config.interface.split_tunnel {
+            log::warn!("split tunnel: only the tunnel subnet is routed through {tun_name}");
+            None
+        } else {
+            let fault = Arc::clone(&self.data_plane_fault);
+            let installed = ClientRoutes::install(
+                &prepared.assignment,
+                &tun_name,
+                &[prepared.connection.peer_addr().ip()],
+                move |error| {
+                    fault.lock().get_or_insert(DataPlaneFault::RouteLost { error });
+                },
+            );
+            match installed {
+                Ok(routes) => Some(routes),
+                Err(error) => {
+                    prepared.connection.close(0, b"Tunnel route setup failed");
+                    return Err(error);
+                }
+            }
+        };
         {
             let (lock, _) = &*self.handshake_event;
             *lock.lock() = false;
@@ -741,6 +819,7 @@ impl ClientRuntime {
             .clone();
         self.install_transport(prepared, tun.clone(), &runtime);
         self.tun = Some(tun);
+        self.routes = routes;
 
         self.state = ClientState::Connected;
         log::info!("Connected to server");
@@ -922,7 +1001,7 @@ impl ClientRuntime {
     /// Build and continuously service one bounded alternate circuit without TUN ownership.
     pub fn prebuild_alternate_circuit(
         &mut self,
-        next_config: EngineConfig,
+        mut next_config: EngineConfig,
     ) -> Result<(), EngineError> {
         if self.state != ClientState::Connected {
             return Err(EngineError::InvalidState(
@@ -955,8 +1034,20 @@ impl ClientRuntime {
         }
 
         let generation = self.next_connection_generation()?;
-        let mut prepared = self.prepare_transport(&next_config, generation)?;
-        self.validate_replacement_transport(&mut prepared)?;
+        let standby_entry = connection::pin_circuit_entry(&mut next_config)?;
+        let servers: Vec<_> = self.active_entry_addr().into_iter().chain([standby_entry]).collect();
+        self.bypass_tunnel_for(&servers)?;
+        let prepared = self.prepare_transport(&next_config, generation).and_then(|mut prepared| {
+            self.validate_replacement_transport(&mut prepared)?;
+            Ok(prepared)
+        });
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.bypass_tunnel_for_active_server();
+                return Err(error);
+            }
+        };
         let runtime = self
             .runtime
             .as_ref()
@@ -1026,6 +1117,13 @@ impl ClientRuntime {
 
     /// Atomically attach a healthy prebuilt alternate to the existing TUN.
     pub fn promote_prebuilt_alternate(&mut self) -> Result<EngineConfig, EngineError> {
+        let promoted = self.attach_prebuilt_alternate();
+        // Either way at most one server is still dialed.
+        self.bypass_tunnel_for_active_server();
+        promoted
+    }
+
+    fn attach_prebuilt_alternate(&mut self) -> Result<EngineConfig, EngineError> {
         let mut standby = self.standby_transport.take().ok_or_else(|| {
             EngineError::InvalidState(self.state.into(), "promote alternate (none prebuilt)")
         })?;
@@ -1153,6 +1251,7 @@ impl ClientRuntime {
 
         self.discard_prebuilt_alternate("disconnect")?;
         self.deactivate_dns()?;
+        self.deactivate_routes()?;
 
         self.stop_transport_tasks("disconnect")?;
         if let Some(mut conn) = self.connection.take() {
@@ -1203,6 +1302,43 @@ impl ClientRuntime {
         true
     }
 
+    /// Block until the active connection may carry user payload.
+    ///
+    /// This is immediate unless the configuration requires private packet
+    /// protection, which is negotiated after the handshake. The negotiation has
+    /// its own deadline, so this ends without one here.
+    pub fn wait_payload_ready(&self) -> Result<(), EngineError> {
+        const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+        let connection = self
+            .connection
+            .as_ref()
+            .ok_or_else(|| EngineError::Connection("Connection not initialized".to_string()))?
+            .shared();
+        loop {
+            {
+                let mut connection = connection.lock();
+                if !connection.private_required_payload_gate_closed() {
+                    return Ok(());
+                }
+                // A silent peer never triggers the receive path, which drives the
+                // negotiation otherwise. Only a lasting failure counts here.
+                let _ = connection.private_packet_protection_control_tick();
+                if let Some(failure) = connection.private_protection_failure() {
+                    return Err(EngineError::Connection(failure));
+                }
+                if connection.is_closed() {
+                    return Err(EngineError::Connection(
+                        "connection closed before private packet protection was active".to_string(),
+                    ));
+                }
+            }
+            if let Some(fault) = self.data_plane_fault() {
+                return Err(EngineError::DataPlane(fault));
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
     /// Get connection reference (if connected).
     pub fn connection(&self) -> Option<&ClientConnection> {
         self.connection.as_ref()
@@ -1218,9 +1354,11 @@ impl ClientRuntime {
         self.assignment.clone()
     }
 
-    /// Return server-provided DNS servers for the active assignment.
-    pub fn assigned_dns_servers(&self) -> Option<Vec<std::net::IpAddr>> {
-        self.assignment.as_ref().map(|assignment| assignment.dns_servers.clone())
+    /// Return the DNS servers used through the active tunnel.
+    pub fn tunnel_dns_servers(&self) -> Vec<std::net::IpAddr> {
+        let assigned =
+            self.assignment.as_ref().map_or(&[][..], |assignment| &assignment.dns_servers);
+        tunnel_dns_servers(assigned, &self.config.interface.dns_servers)
     }
 
     /// Return the automatic connection-loss reason, if the watchdog fired.

@@ -59,14 +59,16 @@ impl MacTun {
             .args(args)
             .output()
             .map_err(|error| io::Error::other(format!("route spawn: {error}")))?;
-        if output.status.success() {
+        // route(8) exits with status 0 even when the kernel refuses the change.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() && !stderr.contains("writing to routing socket") {
             return Ok(());
         }
         Err(io::Error::other(format!(
             "route {} returned status {}: {}",
             args.join(" "),
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr.trim()
         )))
     }
 

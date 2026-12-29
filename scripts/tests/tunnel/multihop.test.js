@@ -70,6 +70,7 @@ max_parallel_circuits = 2
 allow_single_hop_fallback = false
 ${circuit}`);
 
+  const before = await client.hostState();
   // The host 2 side of a link knows its device, so every link is watched where it arrives.
   const links = await Promise.all(hops.map((node) => node.capture(node.device, "ip")));
   const owned = client.start([executable(), "client", "--remote", `${LINKS[0].v4}.2:${PORT}`, "--config", config], tokens);
@@ -89,7 +90,6 @@ ${circuit}`);
   expect((await exit.ping(`${TUNNEL.v4}.2`)).loss).toBe(0);
   expect(await client.udp(EXIT.v4, { count: 200, rate: 200 })).toMatchObject({ received: 200, corrupted: 0 });
   expect(await client.dns(EXIT.v4)).toEqual({ rcode: 0, address: "192.0.2.53" });
-  await client.run(["ip", "route", "replace", `${INTERNET.v4}.0/24`, "dev", TUN]);
   expect((await client.tcp(`${INTERNET.v4}.1`, 4096)).peer).toBe(`${INTERNET.v4}.2`);
 
   for (const [index, capture] of links.entries()) {
@@ -110,6 +110,7 @@ ${circuit}`);
 
   await owned.stop();
   expect(await client.hasTunnel()).toBe(false);
+  expect(await client.hostState()).toEqual(before);
   for (const server of servers.slice(1)) await server.stop();
   expect(await exit.hasTunnel()).toBe(false);
   expect(exit.routingRecords()).toEqual([]);

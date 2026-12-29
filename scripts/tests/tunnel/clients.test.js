@@ -45,7 +45,7 @@ test("clients own their addresses, share group traffic and stay isolated by defa
   await first.run(["ip", "-6", "address", "del", `${v6(99)}/128`, "dev", TUN]);
 
   // Group traffic of one client reaches the others.
-  for (const node of [server, ...clients]) await node.run(["ip", "route", "replace", "224.0.0.0/4", "dev", TUN]);
+  await server.run(["ip", "route", "replace", "224.0.0.0/4", "dev", TUN]);
   await first.reaches(v4(255), ["-b", "-I", v4(2)]);
   await first.reaches("224.0.0.1", ["-I", v4(2)]);
   await first.reaches(`ff02::1%${TUN}`, ["-I", v6(2)]);

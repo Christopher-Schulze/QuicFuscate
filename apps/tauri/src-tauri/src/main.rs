@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use quicfuscate::engine::qkey;
-use quicfuscate::engine::{EngineConfig, EngineState, QuicFuscateEngine};
+use quicfuscate::engine::{DisconnectReason, EngineConfig, EngineState, QuicFuscateEngine};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -1749,13 +1749,27 @@ async fn engine_stats(
 }
 
 fn service_engine_health(state: &AppState) -> Result<(), String> {
+    let mut fault = None;
     let result = {
         let mut engine = state.engine.lock().map_err(|error| error.to_string())?;
         match engine.as_mut() {
-            Some(engine) => engine.service_connection_health().map(|_| ()),
+            Some(engine) => {
+                let loss = engine.pending_connection_loss();
+                let serviced = engine.service_connection_health().map(|_| ());
+                // A promoted standby circuit has already replaced the lost one.
+                if let (Some(DisconnectReason::DataPlane(lost)), false) =
+                    (loss, engine.is_connected())
+                {
+                    fault = Some(format!("Connection lost: {lost}"));
+                }
+                serviced
+            }
             None => Ok(()),
         }
     };
+    if fault.is_some() {
+        *state.last_error.lock().map_err(|error| error.to_string())? = fault;
+    }
     if let Err(error) = result {
         let message = format!("Circuit health service failed: {error}");
         *state.last_error.lock().map_err(|lock_error| lock_error.to_string())? =
@@ -2382,6 +2396,12 @@ fn main() {
             let app_handle = app.handle().clone();
             let state = app.state::<AppState>();
             state.updater_runtime_enabled.store(updater_enabled, Ordering::Relaxed);
+            // A killed app can leave DNS settings and routes that keep the host offline.
+            if let Err(error) = quicfuscate::implementations::client::recover_stale_host_state() {
+                log::warn!("{error}");
+            }
+            #[cfg(unix)]
+            exit_cleanly_on_signal(app_handle.clone());
             // System tray: keep the engine running when the window is closed.
             let tray_runtime_state = load_tray_runtime_state(&app_handle);
             let preference_available = tray_runtime_state_is_available(&tray_runtime_state);
@@ -2597,8 +2617,36 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // Every way to quit ends here, not only the tray item.
+            if let tauri::RunEvent::Exit = event {
+                // It logs its own failures; nothing is left to react to them.
+                shutdown_engine_best_effort(app.state::<AppState>().inner());
+            }
+        });
+}
+
+/// Turn termination signals into a regular exit, which restores routes and DNS.
+#[cfg(unix)]
+fn exit_cleanly_on_signal(app: tauri::AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    tauri::async_runtime::spawn(async move {
+        let (mut terminate, mut interrupt) =
+            match (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) {
+                (Ok(terminate), Ok(interrupt)) => (terminate, interrupt),
+                (Err(error), _) | (_, Err(error)) => {
+                    log::error!("Signal handler installation failed: {error}");
+                    return;
+                }
+            };
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        app.exit(0);
+    });
 }
 
 #[cfg(test)]

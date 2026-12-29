@@ -182,6 +182,7 @@ async fn async_main(
             list_fingerprints,
             verify_peer,
             qkey,
+            split_tunnel,
         } => {
             let fec_mode = resolve_cli_fec_mode_override(shared.fec_mode);
             let firewall_backend = if shared.kill_switch && !shared.cleanup_firewall {
@@ -221,6 +222,7 @@ async fn async_main(
                 shared.tun_netmask,
                 shared.tun_ip6,
                 shared.tun_prefix6,
+                split_tunnel,
                 qkey.as_deref(),
                 shared.kill_switch,
                 shared.cleanup_firewall,
@@ -232,6 +234,7 @@ async fn async_main(
         }
         Commands::Server {
             listen,
+            public_address,
             cert,
             key,
             shared,
@@ -259,6 +262,7 @@ async fn async_main(
             let key = key.unwrap_or_default();
             run_server(
                 listen.as_str(),
+                public_address,
                 cert.as_path(),
                 key.as_path(),
                 shared.profile,

@@ -148,6 +148,7 @@ pub(super) async fn run_client(
     tun_netmask: Option<String>,
     tun_ip6: Option<String>,
     tun_prefix6: Option<u8>,
+    mut split_tunnel: bool,
     qkey: Option<&str>,
     kill_switch_enabled: bool,
     cleanup_firewall: bool,
@@ -160,22 +161,26 @@ pub(super) async fn run_client(
         RemoteClosed(Option<quicfuscate::error::ConnectionError>),
         HeartbeatTimeout,
         DataPlane(quicfuscate::engine::DataPlaneFault),
+        PrivateProtection(String),
         SocketError(String),
     }
 
     let config_path = config.as_ref();
 
-    // Handle --cleanup-firewall: remove stale rules from crashed session, then exit
+    // Handle --cleanup-firewall: undo everything a crashed session left, then exit.
+    // Both cleanups run, so one failure does not hide or block the other.
     if cleanup_firewall {
-        info!("Cleaning up stale kill switch firewall rules...");
-        match quicfuscate::implementations::client::KillSwitch::cleanup_stale_rules() {
-            Ok(()) => info!("Stale firewall rules cleaned up successfully"),
-            Err(error) => {
-                return Err(std::io::Error::other(format!(
-                    "stale firewall cleanup failed: {error}"
-                )));
-            }
+        info!("Cleaning up stale kill switch firewall rules, routes and DNS settings...");
+        let firewall = quicfuscate::implementations::client::KillSwitch::cleanup_stale_rules()
+            .map_err(|error| format!("stale firewall cleanup failed: {error}"));
+        let network = quicfuscate::implementations::client::recover_stale_host_state()
+            .map_err(|error| error.to_string());
+        let failures: Vec<String> =
+            [firewall, network].into_iter().filter_map(Result::err).collect();
+        if !failures.is_empty() {
+            return Err(std::io::Error::other(failures.join("; ")));
         }
+        info!("Stale firewall rules, routes and DNS settings cleaned up successfully");
         return Ok(());
     }
 
@@ -189,13 +194,15 @@ pub(super) async fn run_client(
 
     let mut private_protection_policy = None;
     if let Some(config_path) = config_path {
-        let engine_config =
+        let mut engine_config =
             quicfuscate::engine::EngineConfig::from_file(config_path).map_err(|error| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!("invalid configuration {}: {error}", config_path.display()),
                 )
             })?;
+        split_tunnel |= engine_config.interface.split_tunnel;
+        engine_config.interface.split_tunnel = split_tunnel;
         // A configured circuit or an armed outer-hop fallback both require the
         // canonical engine data plane: the standalone loop owns exactly one
         // direct-UDP connection and cannot ferry inner QUIC through MASQUE.
@@ -240,6 +247,14 @@ pub(super) async fn run_client(
             format!("invalid profile/OS selection: {error}"),
         )
     })?;
+
+    // Leftovers of a crashed session could already break the resolution and the
+    // dial below. The route owner repeats a failed recovery and then refuses.
+    if tun_enable {
+        if let Err(error) = quicfuscate::implementations::client::recover_stale_host_state() {
+            warn!("{error}");
+        }
+    }
 
     let target = resolve_client_target(url, remote_addr_str)?;
     let server_addr = target.transport_destination;
@@ -594,12 +609,16 @@ pub(super) async fn run_client(
         None
     };
     let negotiated_tun_mtu = assignment.as_ref().map_or(1500, |value| value.mtu);
-    let mut connected_firewall_policy = if let Some(assignment) = assignment.as_ref() {
+    let tunnel_dns = quicfuscate::implementations::client::tunnel_dns_servers(
+        assignment.as_ref().map_or(&[][..], |value| &value.dns_servers),
+        vpn_dns,
+    );
+    let mut connected_firewall_policy = if assignment.is_some() {
         quicfuscate::implementations::client::VpnFirewallPolicy::new(
             tun_name_str.clone(),
             server_addr,
             alternate_server_ip,
-            assignment.dns_servers.iter().copied(),
+            tunnel_dns.iter().copied(),
         )
         .map_err(|error| {
             std::io::Error::new(
@@ -613,6 +632,11 @@ pub(super) async fn run_client(
 
     // Optional TUN bridging setup
     let tun_notify = Arc::new(tokio::sync::Notify::new());
+    // From here on the host's routes and DNS change, so a signal has to unwind
+    // them instead of ending the process.
+    let shutdown_signal = wait_shutdown_signal();
+    tokio::pin!(shutdown_signal);
+    let mut client_routes: Option<quicfuscate::implementations::client::ClientRoutes> = None;
     #[allow(clippy::type_complexity)]
     let tun_setup: std::io::Result<(
         Option<std::sync::mpsc::Receiver<Vec<quicfuscate::interface::TunPacket>>>,
@@ -642,13 +666,38 @@ pub(super) async fn run_client(
         // the transport: an unacknowledged server reaps the session long
         // before a slow provisioning path finishes, which previously
         // surfaced as a heartbeat timeout right after the tunnel came up.
+        // The host routes follow in the same worker. If the task gives up first,
+        // dropping the worker's result removes them again.
+        let reader_fault = Arc::new(parking_lot::Mutex::new(None));
+        let route_assignment = (!split_tunnel).then(|| assignment.clone());
+        let fault_for_routes = Arc::clone(&reader_fault);
+        let notify_for_routes = Arc::clone(&tun_notify);
         let mut open_task = tokio::task::spawn_blocking(move || {
-            quicfuscate::interface::TunInterface::open(tcfg, pool)
+            let tun = quicfuscate::interface::TunInterface::open(tcfg, pool)?;
+            let routes = match route_assignment {
+                Some(assignment) => quicfuscate::implementations::client::ClientRoutes::install(
+                    &assignment,
+                    tun.name(),
+                    &[server_addr.ip()],
+                    move |error| {
+                        fault_for_routes.lock().get_or_insert(
+                            quicfuscate::engine::DataPlaneFault::RouteLost { error },
+                        );
+                        notify_for_routes.notify_one();
+                    },
+                )
+                .map(Some)
+                .map_err(|error| {
+                    quicfuscate::interface::TunError::Io(std::io::Error::other(error.to_string()))
+                })?,
+                None => {
+                    warn!("split tunnel: only the tunnel subnet is routed through {}", tun.name());
+                    None
+                }
+            };
+            Ok((tun, routes))
         });
-        let open_result: Result<
-            quicfuscate::interface::TunInterface,
-            quicfuscate::interface::TunError,
-        > = loop {
+        let open_result: Result<_, quicfuscate::interface::TunError> = loop {
             if let Err(fault) = flush_connected_outgoing(&socket, &mut conn, &mut out, None).await {
                 open_task.abort();
                 break Err(quicfuscate::interface::TunError::Io(std::io::Error::other(
@@ -663,6 +712,12 @@ pub(super) async fn run_client(
                 )));
             }
             tokio::select! {
+                _ = &mut shutdown_signal => {
+                    break Err(quicfuscate::interface::TunError::Io(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "shutdown requested during client TUN provisioning",
+                    )));
+                }
                 join = &mut open_task => {
                     break match join {
                         Ok(result) => result,
@@ -711,7 +766,8 @@ pub(super) async fn run_client(
             }
         };
         match open_result {
-            Ok(tun) => {
+            Ok((tun, routes)) => {
+                client_routes = routes;
                 // Share the TUN via a plain Arc (no Mutex): read_block() and write()
                 // both take &self and the kernel serializes the fd, so the
                 // uplink reader must NOT hold a lock that would starve the
@@ -719,7 +775,6 @@ pub(super) async fn run_client(
                 let tun = Arc::new(tun);
                 let reader_shutdown = Arc::new(AtomicBool::new(false));
                 let reader_failed = Arc::new(AtomicBool::new(false));
-                let reader_fault = Arc::new(parking_lot::Mutex::new(None));
 
                 // Install the MASQUE->TUN sink unconditionally: the downlink
                 // writer is needed whether uplink reads arrive via the
@@ -890,12 +945,12 @@ pub(super) async fn run_client(
     // exist and pf would keep dropping tunnel traffic. Rebuild it with the real
     // name once the device exists; on platforms honoring the requested name this
     // is a no-op rewrite.
-    if let (Some(assignment), Some(tun)) = (assignment.as_ref(), tun_writer.as_ref()) {
+    if let Some(tun) = tun_writer.as_ref() {
         connected_firewall_policy = quicfuscate::implementations::client::VpnFirewallPolicy::new(
             tun.name().to_string(),
             server_addr,
             alternate_server_ip,
-            assignment.dns_servers.iter().copied(),
+            tunnel_dns.iter().copied(),
         )
         .map_err(|error| {
             std::io::Error::new(
@@ -936,8 +991,6 @@ pub(super) async fn run_client(
     // of a dead peer. Once the loop runs, real inbound packets keep
     // `last_activity` ahead of the floor on their own.
     let liveness_floor = conn.protocol_clock().now();
-    let shutdown_signal = wait_shutdown_signal();
-    tokio::pin!(shutdown_signal);
 
     // Enable kernel-side receive coalescing only now: the handshake and
     // assignment paths above read via plain `recvmsg` without cmsg parsing and
@@ -1412,13 +1465,29 @@ pub(super) async fn run_client(
                 warn!("HTTP/3 error: {:?}", e);
             }
 
+            // The polls above drive the negotiation. Its failure is final: payload
+            // stays blocked, so an open connection would only pretend to work.
+            if let Some(failure) = conn.private_protection_failure().map(str::to_string) {
+                if let Err(e) = conn.conn.close(true, 0x0, b"private packet protection required") {
+                    warn!("Client close after failed private protection failed: {:?}", e);
+                }
+                if let Err(e) =
+                    flush_connected_outgoing(&socket, &mut conn, &mut out, io_diagnostics.as_mut())
+                        .await
+                {
+                    warn!("Client close frame flush failed: {}", e);
+                }
+                break ExitReason::PrivateProtection(failure);
+            }
+
             // Connected policy means the authenticated tunnel data plane is
             // ready, not merely that QUIC completed its handshake.
             let reader_failed = tun_reader_fault.as_ref().is_some_and(|slot| slot.lock().is_some());
             let data_plane_ready = conn.conn.is_established()
                 && tun_activation_ready
                 && !reader_failed
-                && (!tun_enable || conn.masque_tunnel_established());
+                && (!tun_enable || conn.masque_tunnel_established())
+                && !conn.private_required_payload_gate_closed();
             if data_plane_ready && !kill_switch_connected {
                 let policy_started = std::time::Instant::now();
                 if let Some(ref ks) = kill_switch {
@@ -1455,6 +1524,23 @@ pub(super) async fn run_client(
                         Err(error) => {
                             break ExitReason::SocketError(format!(
                                 "client DoH DNS proxy activation failed: {error}"
+                            ));
+                        }
+                    }
+                }
+                if let (Some(_), Some(tun), true) = (&client_routes, &tun_writer, disable_doh) {
+                    // The LAN resolver would answer outside the tunnel.
+                    let started = tokio::task::block_in_place(|| {
+                        quicfuscate::implementations::client::ClientDnsRuntime::start_with_servers(
+                            &tunnel_dns,
+                            tun.name(),
+                        )
+                    });
+                    match started {
+                        Ok(resolver) => dns_runtime = Some(resolver),
+                        Err(error) => {
+                            break ExitReason::SocketError(format!(
+                                "client tunnel DNS activation failed: {error}"
                             ));
                         }
                     }
@@ -1645,6 +1731,10 @@ pub(super) async fn run_client(
         None
     };
 
+    let route_removal_error = client_routes.as_mut().and_then(|routes| {
+        tokio::task::block_in_place(|| routes.remove()).err().map(|error| error.to_string())
+    });
+
     // Publish cooperative shutdown before dropping the receiver so the reader
     // can distinguish deliberate teardown from an unexpected channel close.
     let tun_reader_shutdown_error = tun_writer.as_ref().and_then(|tun| {
@@ -1698,6 +1788,9 @@ pub(super) async fn run_client(
     if let Some(error) = dns_shutdown_error {
         cleanup_errors.push(error);
     }
+    if let Some(error) = route_removal_error {
+        cleanup_errors.push(error);
+    }
     if let Some(error) = tun_reader_error {
         cleanup_errors.push(error);
     }
@@ -1709,7 +1802,8 @@ pub(super) async fn run_client(
         ExitReason::RemoteClosed(peer_error) => Some(std::io::Error::new(
             std::io::ErrorKind::ConnectionReset,
             format!(
-                "VPN server closed the connection; firewall remains fail-closed: {peer_error:?}"
+                "VPN server closed the connection; firewall remains fail-closed: {}",
+                peer_error.map_or_else(|| "no reason given".to_string(), |error| error.to_string())
             ),
         )),
         ExitReason::HeartbeatTimeout => Some(std::io::Error::new(
@@ -1719,6 +1813,12 @@ pub(super) async fn run_client(
         ExitReason::DataPlane(fault) => Some(std::io::Error::other(format!(
             "VPN data plane failed; firewall remains fail-closed: {fault}"
         ))),
+        ExitReason::PrivateProtection(error) => Some(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            format!(
+                "required private packet protection is unavailable; firewall remains fail-closed: {error}"
+            ),
+        )),
         ExitReason::SocketError(error) => Some(std::io::Error::other(format!(
             "VPN socket failed; firewall remains fail-closed: {error}"
         ))),

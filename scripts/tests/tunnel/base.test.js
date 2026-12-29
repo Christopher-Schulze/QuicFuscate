@@ -33,8 +33,6 @@ test("carries IPv4 and IPv6 after a server crash and leaves nothing behind", () 
 
   // The internet sees the server, never the client.
   await internet.serve([`${INTERNET.v4}.1`, `${INTERNET.v6}:1`]);
-  await client.run(["ip", "route", "add", `${INTERNET.v4}.0/24`, "dev", TUN]);
-  await client.run(["ip", "-6", "route", "add", `${INTERNET.v6}:/64`, "dev", TUN]);
   expect((await client.tcp(`${INTERNET.v4}.1`, 4096)).peer).toBe(`${INTERNET.v4}.2`);
   expect((await client.tcp(`${INTERNET.v6}:1`, 4096)).peer).toBe(`${INTERNET.v6}:2`);
 

@@ -144,6 +144,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.fec.mode = map_fec_mode(fec);
     }
 
+    // A null device cannot carry traffic, so the host keeps its own routes.
+    cfg.interface.split_tunnel = no_tun;
+
     let mut engine = QuicFuscateEngine::new(cfg).map_err(|e| format!("engine init failed: {e}"))?;
     if let Err(e) = engine.start() {
         let msg = format!("{e}");

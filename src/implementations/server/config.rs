@@ -36,10 +36,11 @@ fn env_flag_enabled(name: &str) -> bool {
 pub struct ServerConfig {
     /// Listen address
     pub listen: SocketAddr,
+    /// Address clients dial, from the command line. It wins over
+    /// `connection.public_address`; empty means unset.
+    pub public_address: String,
     /// Maximum concurrent clients
     pub max_clients: usize,
-    /// Client session timeout (seconds)
-    pub client_timeout_secs: u64,
     /// IP pool start
     pub ip_pool_start: Ipv4Addr,
     /// IP pool end
@@ -197,8 +198,8 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             listen: std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 4433)),
+            public_address: String::new(),
             max_clients: 100,
-            client_timeout_secs: 3600,
             ip_pool_start: Ipv4Addr::new(10, 8, 0, 2),
             ip_pool_end: Ipv4Addr::new(10, 8, 0, 254),
             server_ip: Ipv4Addr::new(10, 8, 0, 1),

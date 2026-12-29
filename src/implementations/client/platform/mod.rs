@@ -1,10 +1,8 @@
 //! Cross-platform abstraction layer for VPN client.
 //!
 //! This module provides platform-agnostic interfaces for:
-//! - TUN device management
 //! - DNS configuration
 //! - Route management
-//! - Privilege elevation
 
 mod traits;
 
@@ -14,6 +12,10 @@ mod dns_restore;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+mod route_commands;
+pub(super) mod route_watch;
+pub(super) mod state_file;
 #[cfg(target_os = "windows")]
 mod windows;
 

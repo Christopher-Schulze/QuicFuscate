@@ -381,7 +381,7 @@ async function serverLaunch(directory, { config = serverConfig(), env = {}, webP
   const web = `127.0.0.1:${webPort ?? (await freePort("tcp"))}`;
   const admin = new AdminClient(`http://${web}`, password);
   const command = [
-    "quicfuscate", "server", "--listen", `127.0.0.1:${port}`, "--metrics-port", String(metricsPort),
+    "quicfuscate", "server", "--listen", `127.0.0.1:${port}`, "--public-address", "127.0.0.1", "--metrics-port", String(metricsPort),
     "--cert", path("server.crt"), "--key", path("server.key"), "--front-domain", FRONT_DOMAIN,
     "--config", path("server.toml"), "--qkey-store", path("qkeys.json"), "--audit-log", path("audit.ndjson"),
     "--admin-web", web, "--admin-web-root", path("web"),

@@ -2487,6 +2487,8 @@ fn advanced_required_pending_control_deadline_fails_closed() {
         "expected negotiation deadline error, got {error}"
     );
     assert!(!client.take_private_upgrade_activated());
+    let failure = client.private_protection_failure().expect("the owner must learn about it");
+    assert!(failure.contains("deadline"), "{failure}");
 }
 
 #[test]
@@ -2533,9 +2535,18 @@ fn advanced_required_runtime_deadline_terminates_negotiation() {
         matches!(error, crate::error::ConnectionError::CryptoError(ref message) if message.contains("deadline")),
         "expected negotiation deadline error, got {error}"
     );
-    let runtime = client.private_packet_protection_runtime.as_ref().expect("runtime");
-    let runtime = runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    assert_eq!(runtime.machine().state(), crate::qftls::PrivateNegotiationState::Terminal);
+    {
+        let runtime = client.private_packet_protection_runtime.as_ref().expect("runtime");
+        let runtime = runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(runtime.machine().state(), crate::qftls::PrivateNegotiationState::Terminal);
+    }
+
+    // The negotiation reports the deadline once and is then terminal, while the
+    // payload gate stays closed. Without a lasting failure the client would hang.
+    let _ = client.private_packet_protection_control_tick();
+    assert!(client.private_required_payload_gate_closed());
+    let failure = client.private_protection_failure().expect("the failure must last");
+    assert!(failure.contains("deadline"), "{failure}");
 }
 
 #[test]
@@ -2559,6 +2570,7 @@ fn auto_pending_control_deadline_keeps_standard_fallback() {
     client
         .private_packet_protection_control_tick()
         .expect("auto keeps the unbounded standard fallback");
+    assert!(client.private_protection_failure().is_none());
     assert!(!client.take_private_upgrade_activated());
 }
 

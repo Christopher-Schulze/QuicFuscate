@@ -428,6 +428,7 @@ Typical server example:
 ```bash
 quicfuscate server \
   --listen 0.0.0.0:4433 \
+  --public-address vpn.example.com \
   --cert ./server.crt \
   --key ./server.key \
   --profile firefox \
@@ -449,6 +450,8 @@ Important flags (selection):
   --doh-provider <url>    Custom DNS-over-HTTPS resolver
   --cover-target <t>      Reality cover target, host or host:port (repeatable or comma-separated; --front-domain is a deprecated alias)
   --disable-doh           Disable DNS over HTTPS
+  --split-tunnel          Route only the tunnel subnet (client; default is all traffic)
+  --public-address <a>    Address clients dial, written into issued QKeys (server)
   --disable-cover         Disable cover targets (--disable-fronting is a deprecated alias)
   --disable-http3         Disable HTTP/3 masquerading
   --profile-seq <list>    Comma-separated browser@os to cycle (e.g., chrome@windows,firefox@linux)
@@ -462,20 +465,14 @@ FEC mode mapping note:
 
 ## Continuous Integration
 
-GitHub Actions run on every push and pull request to `main`, on macOS and Linux runners. The required set in `.github/workflows/ci.yml`:
-- Tooling: `bun scripts/qf.js check` for types, versions, dependencies, paths, source rules and docs
-- Full tests (Linux): every workspace test once, plus Clippy and library tests with all features
-- Rust core (macOS): `cargo clippy --workspace --all-targets --locked --features rust-tests -- -D warnings`, `cargo test --workspace --lib --features rust-tests --locked`, plus the privilege, memory-lock, and TLS negative-proof suite
-- Linux transport: `io_uring` transport suites with `--features "rust-tests io_uring"`
-- Linux end-to-end: the tunnel suite with real server and client processes in network namespaces, plus an install, start, restart and stop of the packaged systemd service
-- Frontend dependency security: `bun audit`
-- Svelte apps: `bun run check` and `bun run test:unit` for `apps/svelte-admin` and `apps/svelte-desktop`, shared UI unit tests, production bundles with a size budget
-- Browser end-to-end: Playwright `bun run test:e2e` for both apps
-- Desktop native backend: `cargo clippy` and `cargo test` in `apps/tauri/src-tauri`
+Every push and pull request to `main` runs three short Linux jobs (`.github/workflows/ci.yml`):
+- Tooling: types, versions, paths, source rules and documentation
+- Rust: format, strict Clippy and all library tests
+- Frontend: type checks and unit tests of both Svelte apps and the shared UI
 
-The Clippy feature matrix (`.github/workflows/clippy-matrix.yml`), extended fuzzing (`.github/workflows/fuzz-scheduled.yml`), and the Windows Wintun end-to-end run (`.github/workflows/windows-tunnel-e2e.yml`) are manual-dispatch workflows and are not part of the required push set. `bun scripts/qf.js lint` reproduces the CI lint step locally.
+`.github/workflows/full.yml` runs everything else: all features, macOS, real VPN tunnels in network namespaces, the installed systemd service, `io_uring`, the desktop host, browser tests and bundle sizes. It starts on request, and every release needs it to pass.
 
-Release artifacts are built only for `v*` tags or an explicit manual workflow dispatch, not for ordinary `main` pushes.
+`bun scripts/qf.js test`, `lint` and `check` run the same steps locally. Release artifacts are built only for `v*` tags or a manual dispatch.
 
 ## Releases
 

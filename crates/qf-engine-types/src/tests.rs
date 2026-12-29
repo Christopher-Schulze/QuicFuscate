@@ -445,3 +445,39 @@ fn advanced_required_rejects_standard_pinned_stealth_and_multi_hop() {
     let error = base.validate().expect_err("multi-hop advanced-required must fail");
     assert!(error.to_string().contains("advanced-required"), "{error}");
 }
+
+#[test]
+fn public_address_accepts_only_endpoints_a_client_can_dial() {
+    let parsed = |value: &str| parse_public_address(value).expect("valid public address");
+    assert_eq!(parsed(""), None);
+    assert_eq!(parsed("  "), None);
+    for (value, host, port) in [
+        ("vpn.example.com", "vpn.example.com", None),
+        ("VPN.example.com:8443", "vpn.example.com", Some(8443)),
+        ("203.0.113.7", "203.0.113.7", None),
+        ("203.0.113.7:443", "203.0.113.7", Some(443)),
+        ("[2001:db8::7]", "[2001:db8::7]", None),
+        ("[2001:db8::7]:443", "[2001:db8::7]", Some(443)),
+        ("127.0.0.1", "127.0.0.1", None),
+    ] {
+        assert_eq!(parsed(value), Some((host.to_string(), port)), "{value}");
+    }
+    for value in [
+        "0.0.0.0",
+        "0.0.0.0:443",
+        "[::]",
+        "[::]:443",
+        "vpn.example.com:0",
+        "2001:db8::7",
+        "vpn.example.com:",
+        "https://vpn.example.com",
+        "[2001:db8::7",
+        "[]",
+        "vpn example",
+    ] {
+        assert!(parse_public_address(value).is_err(), "{value} must be rejected");
+        let config = ConnectionConfig { public_address: value.to_string(), ..Default::default() };
+        let error = config.validate().expect_err("configuration must reject it too");
+        assert!(error.to_string().contains("connection.public_address"), "{error}");
+    }
+}

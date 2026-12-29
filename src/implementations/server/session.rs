@@ -49,7 +49,6 @@ pub struct Session {
     client_ip: Ipv4Addr,
     client_ipv6: Option<Ipv6Addr>,
     created_at: Instant,
-    timeout: Duration,
     stats: Arc<SessionStats>,
     clock: ProtocolClock,
 }
@@ -91,15 +90,14 @@ impl SessionStats {
 
 impl Session {
     /// Create a new session.
-    pub fn new(remote_addr: SocketAddr, client_ip: Ipv4Addr, timeout_secs: u64) -> Self {
-        Self::new_with_clock(remote_addr, client_ip, timeout_secs, &ProtocolClock::default())
+    pub fn new(remote_addr: SocketAddr, client_ip: Ipv4Addr) -> Self {
+        Self::new_with_clock(remote_addr, client_ip, &ProtocolClock::default())
     }
 
     /// Create a new session bound to an explicit protocol clock.
     pub fn new_with_clock(
         remote_addr: SocketAddr,
         client_ip: Ipv4Addr,
-        timeout_secs: u64,
         clock: &ProtocolClock,
     ) -> Self {
         Self {
@@ -108,7 +106,6 @@ impl Session {
             client_ip,
             client_ipv6: None,
             created_at: clock.now(),
-            timeout: Duration::from_secs(timeout_secs),
             stats: Arc::new(SessionStats::new()),
             clock: clock.clone(),
         }
@@ -119,13 +116,11 @@ impl Session {
         remote_addr: SocketAddr,
         client_ip: Ipv4Addr,
         client_ipv6: Option<Ipv6Addr>,
-        timeout_secs: u64,
     ) -> Self {
         Self::new_dual_stack_with_clock(
             remote_addr,
             client_ip,
             client_ipv6,
-            timeout_secs,
             &ProtocolClock::default(),
         )
     }
@@ -135,7 +130,6 @@ impl Session {
         remote_addr: SocketAddr,
         client_ip: Ipv4Addr,
         client_ipv6: Option<Ipv6Addr>,
-        timeout_secs: u64,
         clock: &ProtocolClock,
     ) -> Self {
         Self {
@@ -144,7 +138,6 @@ impl Session {
             client_ip,
             client_ipv6,
             created_at: clock.now(),
-            timeout: Duration::from_secs(timeout_secs),
             stats: Arc::new(SessionStats::new()),
             clock: clock.clone(),
         }
@@ -173,11 +166,6 @@ impl Session {
     /// Get session uptime.
     pub fn uptime(&self) -> Duration {
         self.clock.elapsed_since(self.created_at)
-    }
-
-    /// Check if session has expired.
-    pub fn is_expired(&self) -> bool {
-        !self.timeout.is_zero() && self.clock.elapsed_since(self.created_at) > self.timeout
     }
 
     /// Get session stats.
@@ -432,18 +420,6 @@ impl SessionManager {
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()
     }
-
-    /// Remove expired sessions, returning their IDs.
-    pub fn cleanup_expired(&mut self) -> Vec<SessionId> {
-        let expired: Vec<_> =
-            self.sessions.iter().filter(|(_, s)| s.is_expired()).map(|(id, _)| *id).collect();
-
-        for id in &expired {
-            self.remove(*id);
-        }
-
-        expired
-    }
 }
 
 /// Session errors.
@@ -488,38 +464,16 @@ mod tests {
 
     #[test]
     fn test_session_creation() {
-        let session =
-            Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2), 3600);
+        let session = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
 
         assert_eq!(session.client_ip(), Ipv4Addr::new(10, 8, 0, 2));
-        assert!(!session.is_expired());
-    }
-
-    #[test]
-    fn session_expiry_uses_explicit_clock_without_sleeping() {
-        let source = crate::time_source::test_support::ManualTimeSource::new(
-            Instant::now(),
-            std::time::SystemTime::UNIX_EPOCH,
-        );
-        let clock = ProtocolClock::from_source(source.clone());
-        let session = Session::new_with_clock(
-            "127.0.0.1:12345".parse().unwrap(),
-            Ipv4Addr::new(10, 8, 0, 2),
-            10,
-            &clock,
-        );
-
-        assert!(!session.is_expired());
-        source.advance(Duration::from_secs(11));
-        assert!(session.is_expired());
     }
 
     #[test]
     fn test_session_manager() {
         let mut mgr = SessionManager::new(100);
 
-        let session =
-            Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2), 3600);
+        let session = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
         let id = session.id();
 
         mgr.add(session).unwrap();
@@ -537,11 +491,11 @@ mod tests {
     fn add_rejects_duplicate_client_ipv4_without_mutating_indexes() {
         let mut mgr = SessionManager::new(10);
         let client_ip = Ipv4Addr::new(10, 8, 0, 2);
-        let first = Session::new("127.0.0.1:12345".parse().unwrap(), client_ip, 3600);
+        let first = Session::new("127.0.0.1:12345".parse().unwrap(), client_ip);
         let first_id = first.id();
         mgr.add(first).unwrap();
 
-        let duplicate = Session::new("127.0.0.1:12346".parse().unwrap(), client_ip, 3600);
+        let duplicate = Session::new("127.0.0.1:12346".parse().unwrap(), client_ip);
         assert!(matches!(
             mgr.add(duplicate),
             Err(SessionError::ClientIpConflict(ip)) if ip == client_ip
@@ -559,7 +513,6 @@ mod tests {
             "127.0.0.1:12345".parse().unwrap(),
             Ipv4Addr::new(10, 8, 0, 2),
             Some(client_ipv6),
-            3600,
         );
         let first_id = first.id();
         ipv6_mgr.add(first).unwrap();
@@ -567,7 +520,6 @@ mod tests {
             "127.0.0.1:12346".parse().unwrap(),
             Ipv4Addr::new(10, 8, 0, 3),
             Some(client_ipv6),
-            3600,
         );
         assert!(matches!(
             ipv6_mgr.add(duplicate_ipv6),
@@ -578,10 +530,10 @@ mod tests {
 
         let remote_addr = "127.0.0.1:12347".parse().unwrap();
         let mut remote_mgr = SessionManager::new(10);
-        let first = Session::new(remote_addr, Ipv4Addr::new(10, 8, 0, 4), 3600);
+        let first = Session::new(remote_addr, Ipv4Addr::new(10, 8, 0, 4));
         let first_id = first.id();
         remote_mgr.add(first).unwrap();
-        let duplicate_remote = Session::new(remote_addr, Ipv4Addr::new(10, 8, 0, 5), 3600);
+        let duplicate_remote = Session::new(remote_addr, Ipv4Addr::new(10, 8, 0, 5));
         assert!(matches!(
             remote_mgr.add(duplicate_remote),
             Err(SessionError::RemoteAddrConflict(addr)) if addr == remote_addr
@@ -593,8 +545,7 @@ mod tests {
     #[test]
     fn add_rejects_duplicate_session_id_without_replacing_existing_session() {
         let mut mgr = SessionManager::new(10);
-        let first =
-            Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2), 3600);
+        let first = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
         let first_id = first.id();
         mgr.add(first).unwrap();
         let duplicate = Session {
@@ -603,7 +554,6 @@ mod tests {
             client_ip: Ipv4Addr::new(10, 8, 0, 3),
             client_ipv6: None,
             created_at: Instant::now(),
-            timeout: Duration::from_secs(3600),
             stats: Arc::new(SessionStats::new()),
             clock: ProtocolClock::default(),
         };
@@ -621,8 +571,8 @@ mod tests {
         let mut mgr = SessionManager::new(10);
         let old_addr = "127.0.0.1:12345".parse().unwrap();
         let new_addr = "127.0.0.1:12346".parse().unwrap();
-        let first_id = mgr.add(Session::new(old_addr, Ipv4Addr::new(10, 8, 0, 2), 3600)).unwrap();
-        let second_id = mgr.add(Session::new(new_addr, Ipv4Addr::new(10, 8, 0, 3), 3600)).unwrap();
+        let first_id = mgr.add(Session::new(old_addr, Ipv4Addr::new(10, 8, 0, 2))).unwrap();
+        let second_id = mgr.add(Session::new(new_addr, Ipv4Addr::new(10, 8, 0, 3))).unwrap();
 
         assert!(matches!(
             mgr.rebind_remote_addr(old_addr, new_addr),
@@ -651,8 +601,7 @@ mod tests {
         })
         .unwrap();
         let mut mgr = SessionManager::with_bandwidth_manager(100, bw);
-        let session =
-            Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2), 3600);
+        let session = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
         let id = mgr.add(session).unwrap();
         assert!(mgr.bandwidth_stats(id).is_none());
         assert_eq!(
@@ -684,8 +633,7 @@ mod tests {
         };
         let manager = PerClientBandwidthManager::new(global_policy.clone()).unwrap();
         let mut sessions = SessionManager::with_bandwidth_manager(4, manager);
-        let session =
-            Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2), 3600);
+        let session = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
         let id = sessions.add(session).unwrap();
         sessions.activate_bandwidth(id, None).unwrap();
         assert_eq!(sessions.bandwidth_stats(id).unwrap().policy, global_policy);
@@ -722,8 +670,7 @@ mod tests {
     #[test]
     fn bandwidth_owner_is_created_once_after_authentication_and_removed_with_session() {
         let mut sessions = SessionManager::new(4);
-        let session =
-            Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2), 3600);
+        let session = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
         let id = sessions.add(session).unwrap();
 
         assert!(sessions.bandwidth_stats(id).is_none());

@@ -18,6 +18,30 @@ pub struct QKeyCoverSniPolicy {
     pub extra_json: String,
 }
 
+/// Why no QKey can name this server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QKeyAddressError {
+    /// The server listens on an address that says nothing about how clients
+    /// reach it, and no public address is configured.
+    PublicAddressMissing { listen: String },
+    /// The configured public address, or the requested port, cannot be dialed.
+    Invalid(String),
+}
+
+impl std::fmt::Display for QKeyAddressError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PublicAddressMissing { listen } => write!(
+                formatter,
+                "The server listens on {listen} and does not know the address clients can reach. Set connection.public_address in the configuration or start the server with --public-address"
+            ),
+            Self::Invalid(reason) => write!(formatter, "Invalid public server address: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for QKeyAddressError {}
+
 pub struct IssuedQKey {
     pub qkey: String,
     pub created_at: u64,
@@ -30,6 +54,8 @@ pub struct QKeyAuthState {
     pub expected_token_sha256: String,
     pub bandwidth_policy: Option<BandwidthPolicy>,
     pub traffic_analysis_policy: Option<crate::transport::config::TrafficAnalysisPolicy>,
+    /// Unix time at which the QKey, and with it the session, ends.
+    pub expires_at: Option<u64>,
     pub authed: bool,
     pub post_handshake_started_at: Option<Instant>,
     pub(crate) auth_attempt: Option<crate::implementations::server::limits::AuthAttempt>,
@@ -91,9 +117,10 @@ pub fn default_qkey_cover_sni_policy(nonce_hex: &str) -> QKeyCoverSniPolicy {
 /// relays; `cover_domains` is the configured cover-target list used as the
 /// rotation pool. Entries outside the built-in allowlist are dropped so an
 /// issued QKey never asks a client to present an SNI the hop cannot serve.
+/// `server_endpoint` is the endpoint clients dial.
 pub fn resolve_qkey_cover_sni_policy(
     cover_domains: &[String],
-    listen_addr: &str,
+    server_endpoint: &str,
     requested_strategy: Option<&str>,
     requested_domain: Option<&str>,
     nonce_hex: &str,
@@ -116,15 +143,15 @@ pub fn resolve_qkey_cover_sni_policy(
     } else {
         return Err("Invalid cover SNI strategy. Valid: fixed, auto_rotating, off".to_string());
     };
-    let server_host = extract_host_from_endpoint(listen_addr);
+    let server_host = extract_host_from_endpoint(server_endpoint);
 
     if mode == COVER_SNI_MODE_OFF {
         // "off" means no cover rotation at all: the issued QKey names the
-        // server's own listen host so the client SNI equals the certificate
+        // server's own public host so the client SNI equals the certificate
         // name of the hop it dials.
         let host = server_host
             .clone()
-            .ok_or_else(|| "Cover SNI 'off' requires a DNS listen host".to_string())?;
+            .ok_or_else(|| "Cover SNI 'off' requires a public DNS server name".to_string())?;
         return Ok(QKeyCoverSniPolicy {
             qkey_sni: host.clone(),
             extra_json: serde_json::json!({
@@ -227,11 +254,13 @@ pub(super) fn extract_host_from_endpoint(endpoint: &str) -> Option<String> {
 pub fn issue_unix_admin_qkey(
     registry: &mut QKeyRegistry,
     listen_addr: &str,
+    public_address: &str,
     cover_domains: &[String],
 ) -> Result<String, String> {
     let entry = issue_qkey(
         registry,
         listen_addr,
+        public_address,
         cover_domains,
         IssueQKeyParams {
             name: None,
@@ -252,12 +281,14 @@ pub fn issue_unix_admin_qkey(
 pub fn issue_http_admin_qkey(
     registry: &mut QKeyRegistry,
     listen_addr: &str,
+    public_address: &str,
     cover_domains: &[String],
     req: &IssueQKeyRequest,
 ) -> Result<IssuedQKey, String> {
     issue_qkey(
         registry,
         listen_addr,
+        public_address,
         cover_domains,
         IssueQKeyParams {
             name: req.name.as_deref(),
@@ -289,6 +320,7 @@ struct IssueQKeyParams<'a> {
 fn issue_qkey(
     registry: &mut QKeyRegistry,
     listen_addr: &str,
+    public_address: &str,
     cover_domains: &[String],
     params: IssueQKeyParams<'_>,
     rng_context: &str,
@@ -302,10 +334,12 @@ fn issue_qkey(
     if let Some(policy) = params.traffic_analysis_policy {
         policy.validate().map_err(str::to_string)?;
     }
+    let remote = resolve_qkey_remote(listen_addr, public_address, params.port)
+        .map_err(|error| error.to_string())?;
     let nonce_hex = random_hex_8(&format!("{rng_context}::nonce"));
     let sni_policy = resolve_qkey_cover_sni_policy(
         cover_domains,
-        listen_addr,
+        &remote,
         params.sni_strategy,
         params.sni_domain,
         &nonce_hex,
@@ -313,7 +347,6 @@ fn issue_qkey(
     let token = random_qkey_token(&format!("{rng_context}::token"));
     let stealth = normalize_qkey_stealth(params.stealth)?;
     let fec = normalize_qkey_fec(params.fec)?;
-    let remote = resolve_qkey_remote(listen_addr, params.port)?;
     let mut config = qkey::QKeyConfig::new(&remote, &sni_policy.qkey_sni)
         .with_stealth(stealth)
         .with_fec(fec)
@@ -367,33 +400,31 @@ pub(super) fn normalize_qkey_fec(fec: Option<&str>) -> Result<&'static str, Stri
     }
 }
 
-pub(super) fn resolve_qkey_remote(listen_addr: &str, port: Option<u16>) -> Result<String, String> {
-    let Some(port) = port else {
-        return Ok(listen_addr.to_string());
-    };
-    let endpoint = listen_addr.trim();
-    if endpoint.is_empty() {
-        return Err("Server listen address is empty".to_string());
-    }
-    if let Ok(sock) = endpoint.parse::<std::net::SocketAddr>() {
-        return Ok(match sock {
-            std::net::SocketAddr::V4(v4) => format!("{}:{}", v4.ip(), port),
-            std::net::SocketAddr::V6(v6) => format!("[{}]:{}", v6.ip(), port),
-        });
-    }
-    if endpoint.starts_with('[') {
-        let Some(end) = endpoint.find(']') else {
-            return Err("Invalid server listen address".to_string());
-        };
-        return Ok(format!("{}:{}", &endpoint[..=end], port));
-    }
-    if let Some((host, _)) = endpoint.rsplit_once(':') {
-        if host.is_empty() {
-            return Err("Invalid server listen address".to_string());
+/// Endpoint an issued QKey names: the configured public address, else the bound
+/// address if clients can dial it. An explicitly requested port wins, then the
+/// port of the public address, then the bound port.
+pub(super) fn resolve_qkey_remote(
+    listen_addr: &str,
+    public_address: &str,
+    port: Option<u16>,
+) -> Result<String, QKeyAddressError> {
+    let bound: SocketAddr = listen_addr.trim().parse().map_err(|_| {
+        QKeyAddressError::Invalid(format!("'{listen_addr}' is not a bound socket address"))
+    })?;
+    let configured =
+        qf_engine_types::parse_public_address(public_address).map_err(QKeyAddressError::Invalid)?;
+    let (host, public_port) = match (configured, bound.ip()) {
+        (Some(configured), _) => configured,
+        (None, ip) if ip.is_unspecified() || ip.is_loopback() => {
+            return Err(QKeyAddressError::PublicAddressMissing { listen: bound.to_string() });
         }
-        return Ok(format!("{}:{}", host, port));
+        (None, IpAddr::V4(ip)) => (ip.to_string(), None),
+        (None, IpAddr::V6(ip)) => (format!("[{ip}]"), None),
+    };
+    match port.or(public_port).unwrap_or(bound.port()) {
+        0 => Err(QKeyAddressError::Invalid("port must be in 1..=65535".to_string())),
+        port => Ok(format!("{host}:{port}")),
     }
-    Ok(format!("{}:{}", endpoint, port))
 }
 
 fn random_hex_8(context: &str) -> String {

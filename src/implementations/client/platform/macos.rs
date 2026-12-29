@@ -1,83 +1,40 @@
 //! macOS platform implementation.
 
+use super::route_commands::macos as commands;
+use super::state_file::StateFile;
 use super::traits::*;
+use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-// ---------------------------------------------------------------------------
-// macOS kernel control socket constants (not exposed by libc crate)
-// ---------------------------------------------------------------------------
-
-/// Protocol for PF_SYSTEM control sockets.
-const SYSPROTO_CONTROL: libc::c_int = 2;
-
-/// Sub-address family: system control.
-const AF_SYS_CONTROL: u16 = 2;
-
-/// ioctl request to resolve a kernel control name to its ID.
-/// Equivalent to `_IOWR('N', 3, struct ctl_info)` on macOS.
-const CTLIOCGINFO: libc::c_ulong = 0xc064_6e03;
-
-/// Kernel control name for utun devices.
-const UTUN_CONTROL_NAME: &[u8] = b"com.apple.net.utun_control\0";
-
-/// Kernel control info structure (passed to CTLIOCGINFO ioctl).
-#[repr(C)]
-struct CtlInfo {
-    ctl_id: u32,
-    ctl_name: [u8; 96],
-}
-
-/// Socket address for kernel control sockets.
-#[repr(C)]
-struct SockaddrCtl {
-    sc_len: u8,
-    sc_family: u8,
-    ss_sysaddr: u16,
-    sc_id: u32,
-    sc_unit: u32,
-    sc_reserved: [u32; 5],
-}
-
-/// RAII guard that closes an fd on drop unless explicitly disarmed.
-/// Prevents fd leaks when an intermediate step fails.
-struct FdGuard {
-    fd: libc::c_int,
-    armed: bool,
-}
-
-impl FdGuard {
-    fn new(fd: libc::c_int) -> Self {
-        Self { fd, armed: true }
-    }
-
-    /// Disarm the guard so the fd will NOT be closed on drop.
-    /// Call this once the fd has been successfully handed off.
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for FdGuard {
-    fn drop(&mut self) {
-        if self.armed && self.fd >= 0 {
-            if let Err(error) = crate::interface::close_owned_fd(&mut self.fd) {
-                log::error!("close macOS compatibility TUN descriptor failed: {error}");
-            }
-        }
-    }
-}
+/// Service DNS settings survive a reboot, so their crash record must too.
+const DNS_STATE_PATH: &str = "/var/db/quicfuscate-client/dns.jsonl";
 
 /// macOS platform backend.
 pub struct MacOSPlatform {
-    utun_counter: std::sync::atomic::AtomicU32,
-    dns_service: Mutex<Option<String>>,
-    /// DNS state captured before this connection overwrote it.
-    ///
-    /// `None` means nothing was captured, so this process does not own the current DNS
-    /// configuration and must not modify it on restore.
-    original_dns: Mutex<Option<CapturedDns>>,
+    dns_state_path: PathBuf,
+    /// Resolver state this session owns. `None` means the current DNS
+    /// configuration is not ours and must not be modified.
+    dns: Mutex<Option<OwnedDns>>,
+}
+
+/// Live ownership of the system resolver.
+struct OwnedDns {
+    /// Locked crash record with the same content as `services`.
+    record: StateFile,
+    services: Vec<ManagedService>,
+}
+
+/// One network service whose DNS servers this client replaced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ManagedService {
+    name: String,
+    /// Configuration to put back.
+    original: CapturedDns,
+    /// Configuration this client set. Recovery leaves any other value alone.
+    managed: Vec<String>,
 }
 
 /// The DNS configuration a network service had before this connection touched it.
@@ -86,7 +43,7 @@ pub struct MacOSPlatform {
 /// vector, indistinguishable from a genuine DHCP service, so a `networksetup` that failed to spawn
 /// or exited non-zero would later cause restore to set `Empty` and erase the user's explicit DNS
 /// servers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum CapturedDns {
     /// The service had these explicit servers configured, in this order.
     Servers(Vec<String>),
@@ -96,47 +53,32 @@ enum CapturedDns {
 
 impl MacOSPlatform {
     pub fn new() -> Self {
-        Self {
-            utun_counter: std::sync::atomic::AtomicU32::new(10),
-            dns_service: Mutex::new(None),
-            original_dns: Mutex::new(None),
+        Self { dns_state_path: PathBuf::from(DNS_STATE_PATH), dns: Mutex::new(None) }
+    }
+
+    /// Run `route` and return its status and combined output.
+    fn route(args: &[String]) -> Result<(bool, String), PlatformError> {
+        let output = Command::new("/sbin/route")
+            .args(args)
+            .output()
+            .map_err(|error| PlatformError::CommandFailed(format!("route spawn: {error}")))?;
+        let text = [output.stdout, output.stderr].concat();
+        Ok((output.status.success(), String::from_utf8_lossy(&text).trim().to_string()))
+    }
+
+    fn lookup(args: &[String]) -> Result<Option<commands::RouteEntry>, PlatformError> {
+        let (_, output) = Self::route(args)?;
+        match commands::parse_route_get(&output) {
+            Some(entry) => Ok(Some(entry)),
+            None if commands::classify(false, &output) == commands::RouteOutcome::Absent => {
+                Ok(None)
+            }
+            None => Err(Self::route_failure(args, &output)),
         }
     }
 
-    /// Run route command.
-    fn run_route(&self, args: &[&str]) -> Result<(), PlatformError> {
-        let output = Command::new("route")
-            .args(args)
-            .output()
-            .map_err(|e| PlatformError::CommandFailed(format!("route spawn: {e}")))?;
-
-        if !output.status.success() {
-            return Err(PlatformError::CommandFailed(format!(
-                "route {} returned status {}: {}",
-                args.join(" "),
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        Ok(())
-    }
-
-    /// Run ifconfig command.
-    fn run_ifconfig(&self, args: &[&str]) -> Result<(), PlatformError> {
-        let output = Command::new("ifconfig")
-            .args(args)
-            .output()
-            .map_err(|e| PlatformError::CommandFailed(format!("ifconfig spawn: {e}")))?;
-
-        if !output.status.success() {
-            return Err(PlatformError::CommandFailed(format!(
-                "ifconfig {} returned status {}: {}",
-                args.join(" "),
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        Ok(())
+    fn route_failure(args: &[String], output: &str) -> PlatformError {
+        PlatformError::RoutingError(format!("route {} failed: {output}", args.join(" ")))
     }
 
     fn run_networksetup(&self, args: &[&str]) -> Result<(), PlatformError> {
@@ -155,87 +97,46 @@ impl MacOSPlatform {
         Ok(())
     }
 
-    fn interface_exists(&self, name: &str) -> Result<bool, PlatformError> {
-        let output = Command::new("ifconfig").arg(name).output().map_err(|error| {
-            PlatformError::CommandFailed(format!("ifconfig inspect spawn: {error}"))
-        })?;
-        if output.status.success() {
-            return Ok(true);
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-        if stderr.contains("does not exist") || stderr.contains("interface not found") {
-            return Ok(false);
-        }
-        Err(PlatformError::CommandFailed(format!(
-            "ifconfig {} inspect returned status {}: {}",
-            name,
-            output.status,
-            stderr.trim()
-        )))
-    }
-
-    fn detect_default_interface(&self) -> Result<String, PlatformError> {
-        let output = Command::new("route")
-            .args(["-n", "get", "default"])
-            .output()
-            .map_err(|e| PlatformError::CommandFailed(e.to_string()))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for line in stdout.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("interface:") {
-                let iface = rest.trim();
-                if !iface.is_empty() {
-                    return Ok(iface.to_string());
-                }
-            }
-        }
-        Err(PlatformError::DnsError("Could not determine default network interface".to_string()))
-    }
-
-    fn resolve_network_service_for_device(&self, device: &str) -> Result<String, PlatformError> {
+    /// Names of all network services, including disabled ones: a service that
+    /// comes up during the session must not bring the LAN resolver back.
+    fn network_services(&self) -> Result<Vec<String>, PlatformError> {
         let output = Command::new("networksetup")
-            .args(["-listnetworkserviceorder"])
+            .arg("-listallnetworkservices")
             .output()
-            .map_err(|e| PlatformError::DnsError(e.to_string()))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        let mut current_service: Option<String> = None;
-        for line in stdout.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('(') && trimmed.contains("Hardware Port:") {
-                if let Some(idx) = trimmed.find("Device:") {
-                    let dev = trimmed[idx + "Device:".len()..].trim().trim_end_matches(')').trim();
-                    if dev == device {
-                        if let Some(service) = current_service {
-                            return Ok(service);
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if let Some(pos) = trimmed.find(')') {
-                let service = trimmed[pos + 1..].trim().trim_start_matches('*').trim();
-                if !service.is_empty() {
-                    current_service = Some(service.to_string());
-                }
-            }
+            .map_err(|error| PlatformError::DnsError(format!("networksetup spawn: {error}")))?;
+        let services = Self::parse_network_services(&String::from_utf8_lossy(&output.stdout));
+        if !output.status.success() || services.is_empty() {
+            return Err(PlatformError::DnsError(format!(
+                "networksetup -listallnetworkservices listed no service: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
         }
-
-        Err(PlatformError::DnsError(format!(
-            "Could not map interface '{}' to a network service",
-            device
-        )))
+        Ok(services)
     }
 
-    fn dns_service_name(&self) -> Result<String, PlatformError> {
-        if let Some(existing) = self.dns_service.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Ok(existing);
+    /// The first line is a legend; an asterisk marks a disabled service.
+    fn parse_network_services(stdout: &str) -> Vec<String> {
+        stdout
+            .lines()
+            .skip(1)
+            .map(|line| line.trim_start_matches('*').trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    fn apply_dns(&self, service: &str, dns: &CapturedDns) -> Result<(), PlatformError> {
+        let mut args = vec!["-setdnsservers", service];
+        match dns {
+            CapturedDns::Servers(servers) => args.extend(servers.iter().map(String::as_str)),
+            // The service genuinely had no servers set, so Empty is the original state.
+            CapturedDns::Dhcp => args.push("Empty"),
         }
-        let iface = self.detect_default_interface()?;
-        let service = self.resolve_network_service_for_device(&iface)?;
-        *self.dns_service.lock().unwrap_or_else(|e| e.into_inner()) = Some(service.clone());
-        Ok(service)
+        self.run_networksetup(&args)
+    }
+
+    /// Whether a crash record's service still carries exactly what we set.
+    fn still_managed(current: &CapturedDns, service: &ManagedService) -> bool {
+        matches!(current, CapturedDns::Servers(servers) if *servers == service.managed)
     }
 
     /// Capture current DNS servers for a given network service.
@@ -253,7 +154,8 @@ impl MacOSPlatform {
             })?;
         if !output.status.success() {
             return Err(PlatformError::CommandFailed(format!(
-                "networksetup -getdnsservers {service} failed: {}",
+                "networksetup -getdnsservers {service} failed: {} {}",
+                String::from_utf8_lossy(&output.stdout).trim(),
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
@@ -280,23 +182,6 @@ impl MacOSPlatform {
             CapturedDns::Servers(servers)
         }
     }
-
-    fn prefix_to_netmask(prefix: u8) -> String {
-        if prefix == 0 {
-            return "0.0.0.0".to_string();
-        }
-        if prefix >= 32 {
-            return "255.255.255.255".to_string();
-        }
-        let mask: u32 = !((1u32 << (32 - prefix)) - 1);
-        format!(
-            "{}.{}.{}.{}",
-            (mask >> 24) & 0xFF,
-            (mask >> 16) & 0xFF,
-            (mask >> 8) & 0xFF,
-            mask & 0xFF
-        )
-    }
 }
 
 impl Default for MacOSPlatform {
@@ -306,295 +191,131 @@ impl Default for MacOSPlatform {
 }
 
 impl PlatformBackend for MacOSPlatform {
-    fn name(&self) -> &'static str {
-        "macOS"
-    }
-
-    fn is_elevated(&self) -> bool {
-        // SAFETY: `geteuid()` is always safe to call - it is a simple syscall with no
-        // preconditions and cannot cause undefined behaviour.
-        unsafe { libc::geteuid() == 0 }
-    }
-
-    fn request_elevation(&self) -> Result<(), PlatformError> {
-        if self.is_elevated() {
-            return Ok(());
+    fn add_route(&self, route: &RouteConfig) -> Result<bool, PlatformError> {
+        let args = commands::add_args(route);
+        let (success, output) = Self::route(&args)?;
+        match commands::classify(success, &output) {
+            commands::RouteOutcome::Applied => Ok(true),
+            commands::RouteOutcome::Exists => Ok(false),
+            _ => Err(Self::route_failure(&args, &output)),
         }
-        Err(PlatformError::PermissionDenied("Please run with sudo".to_string()))
-    }
-
-    fn create_tun(&self, config: &TunDeviceConfig) -> Result<TunHandle, PlatformError> {
-        // macOS utun creation: full kernel control socket sequence.
-        //
-        // 1. socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
-        // 2. ioctl(CTLIOCGINFO) to resolve "com.apple.net.utun_control" -> ctl_id
-        // 3. connect() with sockaddr_ctl (sc_id, sc_unit = utun_number + 1)
-        // 4. Set non-blocking
-        //
-        // The sc_unit field determines the utun interface number:
-        //   sc_unit = 0 -> kernel picks the next available utun number
-        //   sc_unit = N -> creates utun(N-1)
-
-        let utun_num = self.utun_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-        // Step 1: Create PF_SYSTEM control socket
-        // SAFETY: `socket()` is a standard POSIX syscall with well-defined semantics.
-        // The arguments are valid constants (PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL).
-        // The returned fd is checked for < 0 immediately below; on error it equals -1
-        // which the OS guarantees is not a valid fd, so no resource is created.
-        let fd = unsafe { libc::socket(libc::PF_SYSTEM, libc::SOCK_DGRAM, SYSPROTO_CONTROL) };
-        if fd < 0 {
-            return Err(PlatformError::DeviceError(format!(
-                "Failed to create utun socket: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let mut guard = FdGuard::new(fd);
-
-        // Step 2: Resolve "com.apple.net.utun_control" to a kernel control ID
-        // SAFETY: `CtlInfo` is a `#[repr(C)]` struct containing only a u32 and a fixed
-        // C char array. Zero is a valid bit pattern for both. We overwrite `ctl_name`
-        // with the control name bytes before passing it to the kernel. `fd` is valid
-        // (checked above) and `CTLIOCGINFO` expects a pointer to `struct ctl_info`
-        // with the identical layout. On failure we return early via `?` before using
-        // the partially-filled struct.
-        let ctl_id = unsafe {
-            let mut info: CtlInfo = std::mem::zeroed();
-            // Copy control name into the fixed-size buffer
-            let name_len = UTUN_CONTROL_NAME.len().min(info.ctl_name.len());
-            info.ctl_name[..name_len].copy_from_slice(&UTUN_CONTROL_NAME[..name_len]);
-
-            if libc::ioctl(fd, CTLIOCGINFO, &mut info as *mut CtlInfo) < 0 {
-                return Err(PlatformError::DeviceError(format!(
-                    "ioctl CTLIOCGINFO failed: {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
-            info.ctl_id
-        };
-
-        // Step 3: Connect with sockaddr_ctl to create the utun interface
-        // sc_unit = utun_num + 1 (unit 0 means "auto-assign", unit N creates utun(N-1))
-        let sc_unit = utun_num + 1;
-        // SAFETY: `SockaddrCtl` is a `#[repr(C)]` struct with the exact layout required
-        // by the macOS kernel control socket API. `fd` is a valid PF_SYSTEM socket (the
-        // FdGuard is still armed). We cast `&addr` to `*const libc::sockaddr`, which is
-        // the standard C idiom for `connect()`; the kernel only reads `sc_len` bytes.
-        // On failure we return an error before the fd is used further.
-        unsafe {
-            let addr = SockaddrCtl {
-                sc_len: std::mem::size_of::<SockaddrCtl>() as u8,
-                sc_family: libc::AF_SYSTEM as u8,
-                ss_sysaddr: AF_SYS_CONTROL,
-                sc_id: ctl_id,
-                sc_unit,
-                sc_reserved: [0; 5],
-            };
-
-            let ret = libc::connect(
-                fd,
-                &addr as *const SockaddrCtl as *const libc::sockaddr,
-                std::mem::size_of::<SockaddrCtl>() as libc::socklen_t,
-            );
-            if ret < 0 {
-                return Err(PlatformError::DeviceError(format!(
-                    "connect() for utun{} (sc_unit={}) failed: {}",
-                    utun_num,
-                    sc_unit,
-                    std::io::Error::last_os_error()
-                )));
-            }
-        }
-
-        // Step 4: Set socket to non-blocking mode
-        // SAFETY: `fd` is a valid, connected PF_SYSTEM socket (guard is still armed).
-        // `F_GETFL` / `F_SETFL` are standard POSIX fcntl commands that cannot cause UB.
-        // Adding `O_NONBLOCK` to the existing flags is the conventional idiom for
-        // non-blocking I/O; no other invariants of the socket are affected.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags < 0 {
-                return Err(PlatformError::DeviceError(format!(
-                    "fcntl F_GETFL failed on utun{}: {}",
-                    utun_num,
-                    std::io::Error::last_os_error()
-                )));
-            }
-            if libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                return Err(PlatformError::DeviceError(format!(
-                    "fcntl F_SETFL O_NONBLOCK failed on utun{}: {}",
-                    utun_num,
-                    std::io::Error::last_os_error()
-                )));
-            }
-        }
-
-        let name = format!("utun{}", utun_num);
-
-        // Configure the interface (IP, netmask, MTU, bring up)
-        self.run_ifconfig(&[
-            &name,
-            &config.address.to_string(),
-            &config.address.to_string(), // Point-to-point destination
-            "netmask",
-            &Self::prefix_to_netmask(config.netmask),
-            "mtu",
-            &config.mtu.to_string(),
-            "up",
-        ])?;
-
-        // Socket and interface configuration are complete. Ownership now moves
-        // into the returned handle; every earlier error stays covered by the
-        // descriptor guard.
-        guard.disarm();
-
-        log::info!(
-            "Created utun device {} (ctl_id={}, sc_unit={}) with IP {}",
-            name,
-            ctl_id,
-            sc_unit,
-            config.address
-        );
-
-        Ok(TunHandle { name, id: utun_num, fd })
-    }
-
-    fn destroy_tun(&self, handle: &mut TunHandle) -> Result<(), PlatformError> {
-        let down_error = self.run_ifconfig(&[&handle.name, "down"]).err();
-
-        let close_error = handle
-            .close_fd()
-            .err()
-            .map(|error| format!("close owned utun descriptor {}: {error}", handle.name));
-        if self.interface_exists(&handle.name)? {
-            return Err(PlatformError::DeviceError(format!(
-                "owned utun {} remains after descriptor close{}{}",
-                handle.name,
-                down_error.map_or_else(String::new, |error| format!("; down failed: {error}")),
-                close_error.map_or_else(String::new, |error| format!("; {error}"))
-            )));
-        }
-
-        log::info!("Destroyed utun device {}", handle.name);
-        Ok(())
-    }
-
-    fn add_route(&self, route: &RouteConfig) -> Result<(), PlatformError> {
-        self.run_route(&[
-            "-n",
-            "add",
-            "-net",
-            &format!("{}/{}", route.destination, route.prefix_len),
-            &route.gateway.to_string(),
-        ])
     }
 
     fn remove_route(&self, route: &RouteConfig) -> Result<(), PlatformError> {
-        self.run_route(&[
-            "-n",
-            "delete",
-            "-net",
-            &format!("{}/{}", route.destination, route.prefix_len),
-            &route.gateway.to_string(),
-        ])
+        // The kernel deletes by destination only, so prove ownership first.
+        let installed = Self::lookup(&commands::get_args(commands::probe_address(route)))?;
+        if !installed.is_some_and(|entry| entry.is(route)) {
+            return Ok(());
+        }
+        let args = commands::delete_args(route);
+        let (success, output) = Self::route(&args)?;
+        match commands::classify(success, &output) {
+            commands::RouteOutcome::Applied | commands::RouteOutcome::Absent => Ok(()),
+            _ => Err(Self::route_failure(&args, &output)),
+        }
+    }
+
+    fn route_to(&self, destination: IpAddr) -> Result<Option<RouteTarget>, PlatformError> {
+        let args = commands::get_args(destination);
+        Self::lookup(&args)?
+            .map(|entry| entry.overridable_target())
+            .ok_or_else(|| PlatformError::RoutingError(format!("no route to {destination}")))
+    }
+
+    fn default_route(
+        &self,
+        ipv6: bool,
+        tunnel: &str,
+    ) -> Result<Option<RouteTarget>, PlatformError> {
+        Ok(Self::lookup(&commands::default_args(ipv6))?
+            .map(|entry| entry.target())
+            .filter(|target| target.interface() != Some(tunnel)))
     }
 
     fn set_dns(&self, config: &DnsConfig) -> Result<(), PlatformError> {
-        let service = self.dns_service_name()?;
-
-        // Capture before overwriting, and fail closed if the capture does not succeed. Proceeding
-        // without a recorded original means disconnect has nothing correct to restore, which is
-        // how a failed capture used to end with the user's DNS erased.
-        {
-            let mut guard = self.original_dns.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.is_none() {
-                let current = self.capture_current_dns(&service)?;
-                log::debug!("Captured original DNS state: {current:?}");
-                *guard = Some(current);
-            }
-        }
-
-        let mut args = vec!["-setdnsservers".to_string(), service];
-        args.extend(config.servers.iter().map(|s| s.to_string()));
         if config.servers.is_empty() {
-            args.push("Empty".to_string());
+            return Err(PlatformError::DnsError("at least one DNS server is required".to_string()));
         }
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run_networksetup(&arg_refs)?;
+        self.recover_dns()?;
+        let mut guard = self.dns.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return Err(PlatformError::DnsError("system DNS is already managed".to_string()));
+        }
+        let managed: Vec<String> = config.servers.iter().map(|s| s.to_string()).collect();
 
+        // Capture every service before changing any, and fail closed if one
+        // capture does not succeed. Proceeding without a recorded original means
+        // disconnect has nothing correct to restore.
+        let services = self
+            .network_services()?
+            .into_iter()
+            .map(|name| {
+                let original = self.capture_current_dns(&name)?;
+                Ok(ManagedService { name, original, managed: managed.clone() })
+            })
+            .collect::<Result<Vec<_>, PlatformError>>()?;
+        let mut record = StateFile::open(&self.dns_state_path)?;
+        record.append_line(&serde_json::to_string(&services).map_err(std::io::Error::from)?)?;
+        let owned = guard.insert(OwnedDns { record, services });
+        for service in &owned.services {
+            self.apply_dns(&service.name, &CapturedDns::Servers(managed.clone()))?;
+        }
         log::info!("DNS configured: {:?}", config.servers);
         Ok(())
     }
 
     fn restore_dns(&self) -> Result<(), PlatformError> {
-        // Restore original DNS servers instead of blindly resetting to DHCP.
-        // The no-op check must run BEFORE resolving the network service: on hosts
-        // whose default route is a VPN interface (ipsec0/utun), service resolution
-        // fails even though there is nothing to restore, and failing here would
-        // turn a legitimate no-op into a spurious error (TODO-623 family).
-        let saved = self.original_dns.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(saved) = saved else {
-            log::warn!("no captured DNS state; leaving the current configuration untouched");
+        let mut guard = self.dns.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(owned) = guard.as_mut() else {
+            log::debug!("no captured DNS state; leaving the current configuration untouched");
             return Ok(());
         };
-
-        let service = self.dns_service_name()?;
-        match saved {
-            CapturedDns::Servers(servers) => {
-                // Restore the exact original DNS servers, in their original order.
-                let mut args = vec!["-setdnsservers", &service];
-                let server_refs: Vec<&str> = servers.iter().map(String::as_str).collect();
-                args.extend(server_refs);
-                self.run_networksetup(&args)?;
-                log::info!("DNS restored to original servers: {servers:?}");
-            }
-            CapturedDns::Dhcp => {
-                // The service genuinely had no servers set, so Empty is the original state.
-                self.run_networksetup(&["-setdnsservers", &service, "Empty"])?;
-                log::info!("DNS restored to DHCP, which was the captured original state");
-            }
+        while let Some(service) = owned.services.last() {
+            self.apply_dns(&service.name, &service.original)?;
+            owned.services.pop();
         }
-
-        // Ownership released: drop the captured state and the cached service, so the next
-        // connection resolves the service that is actually active rather than reusing a stale one
-        // after an interface change.
-        *self.original_dns.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.dns_service.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        owned.record.clear()?;
+        *guard = None;
+        log::info!("DNS restored to the captured original state");
         Ok(())
     }
 
-    fn default_gateway(&self) -> Result<IpAddr, PlatformError> {
-        let output = Command::new("route")
-            .args(["-n", "get", "default"])
-            .output()
-            .map_err(|e| PlatformError::CommandFailed(e.to_string()))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        // Parse "gateway: X.X.X.X"
-        for line in stdout.lines() {
-            if line.trim().starts_with("gateway:") {
-                if let Some(gw) = line.split(':').nth(1) {
-                    if let Ok(ip) = gw.trim().parse() {
-                        return Ok(ip);
-                    }
+    fn recover_dns(&self) -> Result<(), PlatformError> {
+        if !self.dns_state_path.exists()
+            || self.dns.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        {
+            return Ok(());
+        }
+        let mut record = StateFile::open(&self.dns_state_path)?;
+        let contents = record.read()?;
+        let Some(line) = contents.lines().last() else { return Ok(()) };
+        // A torn line means the crash happened before the first change.
+        let services: Vec<ManagedService> = serde_json::from_str(line).unwrap_or_else(|error| {
+            log::warn!("discarding incomplete DNS crash record: {error}");
+            Vec::new()
+        });
+        for service in services {
+            let current = match self.capture_current_dns(&service.name) {
+                Ok(current) => current,
+                Err(error) if error.to_string().contains("not a recognized network service") => {
+                    log::warn!("network service {} is gone: {error}", service.name);
+                    continue;
                 }
+                Err(error) => return Err(error),
+            };
+            if Self::still_managed(&current, &service) {
+                self.apply_dns(&service.name, &service.original)?;
+                log::info!("restored DNS of {} after a crashed session", service.name);
             }
         }
-
-        Err(PlatformError::RoutingError("Could not detect default gateway".to_string()))
+        record.clear()?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_macos_platform_name() {
-        let platform = MacOSPlatform::new();
-        assert_eq!(platform.name(), "macOS");
-    }
 
     /// A failed capture must never look like DHCP.
     ///
@@ -645,17 +366,58 @@ mod tests {
     #[test]
     fn restore_without_a_captured_state_leaves_dns_untouched() {
         let platform = MacOSPlatform::new();
-        assert!(
-            platform.original_dns.lock().unwrap_or_else(|e| e.into_inner()).is_none(),
-            "a fresh platform owns no DNS state"
-        );
-
-        // With nothing captured, restore must be a no-op rather than setting Empty, which would
-        // erase servers this process never set. It must also not fail.
         platform.restore_dns().expect("restore without ownership must succeed as a no-op");
-        assert!(
-            platform.original_dns.lock().unwrap_or_else(|e| e.into_inner()).is_none(),
-            "a no-op restore must not invent captured state"
+        assert!(platform.dns.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+    }
+
+    #[test]
+    fn network_service_listing_includes_disabled_services_without_the_legend() {
+        let listing = "An asterisk (*) denotes that a network service is disabled.\n\
+                       Wi-Fi\n*USB 10/100 LAN\nThunderbolt Bridge\n";
+        assert_eq!(
+            MacOSPlatform::parse_network_services(listing),
+            ["Wi-Fi", "USB 10/100 LAN", "Thunderbolt Bridge"]
         );
+    }
+
+    #[test]
+    fn crash_recovery_only_reverts_values_this_client_set() {
+        let service = ManagedService {
+            name: "Wi-Fi".to_string(),
+            original: CapturedDns::Dhcp,
+            managed: vec!["127.0.0.1".to_string()],
+        };
+        let servers = |list: &[&str]| {
+            CapturedDns::Servers(list.iter().map(|server| server.to_string()).collect())
+        };
+        assert!(MacOSPlatform::still_managed(&servers(&["127.0.0.1"]), &service));
+        assert!(!MacOSPlatform::still_managed(&servers(&["9.9.9.9"]), &service));
+        assert!(!MacOSPlatform::still_managed(&CapturedDns::Dhcp, &service));
+    }
+
+    #[test]
+    fn crash_record_is_consumed_once_and_a_torn_one_is_discarded() {
+        let directory =
+            std::env::temp_dir().join(format!("quicfuscate-dns-record-{}", std::process::id()));
+        let platform =
+            MacOSPlatform { dns_state_path: directory.join("dns.jsonl"), dns: Mutex::new(None) };
+        platform.recover_dns().expect("no record means nothing to recover");
+        assert!(!platform.dns_state_path.exists(), "recovery must not create a record");
+
+        // The service does not exist, so recovery cannot change this host.
+        let services = vec![ManagedService {
+            name: "quicfuscate-nonexistent-service".to_string(),
+            original: CapturedDns::Dhcp,
+            managed: vec!["127.0.0.1".to_string()],
+        }];
+        for line in [serde_json::to_string(&services).expect("record"), "[{\"na".to_string()] {
+            StateFile::open(&platform.dns_state_path)
+                .and_then(|mut record| Ok(record.append_line(&line)?))
+                .expect("write crash record");
+            platform.recover_dns().expect("recover");
+            let mut record = StateFile::open(&platform.dns_state_path).expect("record is unlocked");
+            assert_eq!(record.read().expect("read"), "");
+        }
+        std::fs::remove_dir_all(&directory).expect("remove test directory");
     }
 }

@@ -360,7 +360,6 @@ pub(super) fn accept_session_in_domain(
     connection_limiter: &mut ConnectionLimiter,
     remote_addr: SocketAddr,
     max_clients: usize,
-    client_timeout_secs: u64,
     clock: &crate::time_source::ProtocolClock,
 ) -> Result<(SessionId, Arc<SessionStats>, AssignedClientIps), AcceptError> {
     if !connection_limiter.check(remote_addr.ip()) {
@@ -386,15 +385,9 @@ pub(super) fn accept_session_in_domain(
     };
 
     let session = if let Some(v6) = client_ipv6 {
-        Session::new_dual_stack_with_clock(
-            remote_addr,
-            client_ip,
-            Some(v6),
-            client_timeout_secs,
-            clock,
-        )
+        Session::new_dual_stack_with_clock(remote_addr, client_ip, Some(v6), clock)
     } else {
-        Session::new_with_clock(remote_addr, client_ip, client_timeout_secs, clock)
+        Session::new_with_clock(remote_addr, client_ip, clock)
     };
     let session_id = session.id();
     let stats = Arc::clone(session.stats());
@@ -448,35 +441,6 @@ pub(super) fn remove_session_from_domain(
     }
     connection_limiter.remove(session.remote_addr().ip());
     Some(session)
-}
-
-fn collect_expired_session_ids(sessions: &SessionManager) -> Vec<SessionId> {
-    sessions
-        .iter()
-        .filter_map(|(session_id, session)| session.is_expired().then_some(*session_id))
-        .collect()
-}
-
-pub(super) fn reap_expired_sessions_from_domain(
-    sessions: &mut SessionManager,
-    ip_pool: &mut IpPool,
-    mut ipv6_pool: Option<&mut Ipv6Pool>,
-    connection_limiter: &mut ConnectionLimiter,
-) -> Vec<Session> {
-    let expired_ids = collect_expired_session_ids(sessions);
-    let mut removed = Vec::with_capacity(expired_ids.len());
-    for session_id in expired_ids {
-        if let Some(session) = remove_session_from_domain(
-            sessions,
-            ip_pool,
-            ipv6_pool.as_deref_mut(),
-            connection_limiter,
-            session_id,
-        ) {
-            removed.push(session);
-        }
-    }
-    removed
 }
 
 /// Whether a background task left a DNS answer or a relay response for this client.
@@ -1096,6 +1060,8 @@ impl LiveServerState {
                 self.maybe_sync_blacklist(metrics).await;
             }
         }
+        // Before the client loop, so that it still sends the close frames.
+        self.close_sessions_with_expired_qkeys();
         self.drain_client_fanout(metrics);
         let addresses = self.take_key_addrs();
         for &addr in &addresses {
@@ -1132,7 +1098,6 @@ impl LiveServerState {
         }
         self.restore_key_addrs(addresses);
         self.enforce_qkey_auth_timeouts(metrics);
-        self.reap_expired_sessions(accept_loop, metrics);
         self.reconcile(accept_loop, metrics);
         Ok(())
     }
@@ -1524,80 +1489,6 @@ impl LiveServerState {
             let active_ids: std::collections::HashSet<crate::transport::ConnectionId> =
                 self.clients.values().map(|conn| *conn.conn.source_id()).collect();
             router.sync_conn_ids(self.shard_id, &active_ids);
-            self.domain.retain_snapshots_for_addrs(&router.addr_keyset());
-        } else {
-            self.domain.retain_snapshots_for_clients(&self.clients);
-        }
-        self.sync_active_metrics(metrics);
-    }
-
-    /// Per-remote teardown shared by session reaping and the sharded
-    /// `ExpireRemotes` command: closes and drops the local connection,
-    /// completes pending QKey auth, dissociates tracker state and updates
-    /// accept bookkeeping. Domain session removal happens on the
-    /// coordinator before this runs.
-    pub(super) fn expire_remote(
-        &mut self,
-        addr: SocketAddr,
-        session_id: SessionId,
-        accept_loop: &AcceptLoop,
-        metrics: &Metrics,
-    ) {
-        if let Some(mut conn) = self.clients.remove(&addr) {
-            let conn_id = *conn.conn.source_id();
-            if let Err(error) = conn.conn.close(true, 0x0, b"session_timeout") {
-                log::warn!("Client close after session timeout failed for {}: {:?}", addr, error);
-            }
-            if let Some(mut state) = self.qkey_auth.remove(&conn_id) {
-                if !state.authed {
-                    complete_qkey_auth_state(
-                        &self.auth_rate_limiter,
-                        metrics,
-                        &mut state,
-                        crate::implementations::server::limits::AuthTerminal::Failed,
-                    );
-                }
-            }
-        }
-        self.dissociate_qkey_for_session(Some(session_id));
-        accept_loop.record_closed(addr);
-        if let Some(router) = &self.shard_router {
-            router.unregister(addr, self.shard_id);
-        }
-    }
-
-    pub fn reap_expired_sessions(&mut self, accept_loop: &AcceptLoop, metrics: &Metrics) {
-        // Worker shards never reap the shared session registry: the
-        // coordinator drains it once and ships `ExpireRemotes` to owners.
-        if self.shard_router.is_some() && self.shard_id != COORDINATOR_SHARD_ID {
-            return;
-        }
-        let expired_remotes = self.domain.reap_expired_remotes();
-        if expired_remotes.is_empty() {
-            return;
-        }
-        let mut routed: std::collections::HashMap<usize, Vec<(SocketAddr, SessionId)>> =
-            std::collections::HashMap::new();
-        for (addr, session_id) in expired_remotes {
-            let owner = self.shard_router.as_ref().and_then(|router| router.owner_of(&addr));
-            if let Some(owner) = owner {
-                if owner != self.shard_id {
-                    // The owner's `expire_remote` performs accept bookkeeping.
-                    routed.entry(owner).or_default().push((addr, session_id));
-                    continue;
-                }
-            }
-            self.expire_remote(addr, session_id, accept_loop, metrics);
-        }
-        if let Some(router) = &self.shard_router {
-            for (shard, remotes) in routed {
-                if router.send(shard, ShardMessage::ExpireRemotes { remotes }).is_err() {
-                    log::warn!(
-                        "dropping ExpireRemotes for closed shard {} during session reap",
-                        shard
-                    );
-                }
-            }
             self.domain.retain_snapshots_for_addrs(&router.addr_keyset());
         } else {
             self.domain.retain_snapshots_for_clients(&self.clients);

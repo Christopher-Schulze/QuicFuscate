@@ -9,6 +9,8 @@ pub struct ServerRuntime {
     pub(super) engine_config: EngineConfig,
     /// Server-specific configuration
     pub(super) server_config: ServerConfig,
+    /// Effective public address, shared with the QKey issuance paths.
+    pub(super) public_address: Arc<parking_lot::RwLock<String>>,
     /// Validated assignment settings used by every live client session.
     pub(super) assignment_settings: ServerAssignmentSettings,
     /// Memory pool
@@ -183,7 +185,7 @@ pub(super) struct SharedServerDomain {
     pub(super) clock: ProtocolClock,
     pub(super) sessions: Arc<RwLock<SessionManager>>,
     pub(super) forwarding_policy: Arc<ClientIsolationManager>,
-    ip_pool: Arc<parking_lot::Mutex<IpPool>>,
+    pub(super) ip_pool: Arc<parking_lot::Mutex<IpPool>>,
     /// IPv6 address pool (None = IPv6 disabled). Allocated lazily from ServerConfig.
     pub(super) ipv6_pool: Option<Arc<parking_lot::Mutex<Ipv6Pool>>>,
     pub(super) connection_limiter: Arc<parking_lot::Mutex<ConnectionLimiter>>,
@@ -211,7 +213,6 @@ pub(super) struct SharedServerDomain {
     #[cfg(feature = "rate_limiter")]
     pub(super) blacklist: Arc<crate::implementations::server::limits::BlacklistSync>,
     max_clients: usize,
-    client_timeout_secs: u64,
 }
 
 #[cfg(feature = "rate_limiter")]
@@ -523,7 +524,6 @@ impl SharedServerDomain {
                 .map_err(|error| error.to_string())?,
             ),
             max_clients: server_config.max_clients,
-            client_timeout_secs: server_config.client_timeout_secs,
         })
     }
 
@@ -547,7 +547,6 @@ impl SharedServerDomain {
             &mut limiter,
             remote_addr,
             self.max_clients,
-            self.client_timeout_secs,
             &self.clock,
         );
         if let Ok((session_id, _, addresses)) = accepted.as_ref() {
@@ -569,26 +568,6 @@ impl SharedServerDomain {
             session_id,
         );
         if let Some(session) = removed.as_ref() {
-            self.forwarding_policy.release_client(AssignedClientIps {
-                ipv4: session.client_ip(),
-                ipv6: session.client_ipv6(),
-            });
-        }
-        removed
-    }
-
-    pub(super) fn reap_expired(&self) -> Vec<Session> {
-        let mut sessions = self.sessions.write();
-        let mut pool = self.ip_pool.lock();
-        let mut v6_pool = self.ipv6_pool.as_ref().map(|p| p.lock());
-        let mut limiter = self.connection_limiter.lock();
-        let removed = reap_expired_sessions_from_domain(
-            &mut sessions,
-            &mut pool,
-            v6_pool.as_deref_mut(),
-            &mut limiter,
-        );
-        for session in &removed {
             self.forwarding_policy.release_client(AssignedClientIps {
                 ipv4: session.client_ip(),
                 ipv6: session.client_ipv6(),
@@ -785,6 +764,8 @@ impl SharedServerDomain {
 pub(super) struct ServerAdminControlPlane {
     pub(super) actions: mpsc::UnboundedSender<AdminAction>,
     pub(super) listen_addr: String,
+    /// Effective public address; a configuration reload can change it.
+    pub(super) public_address: Arc<parking_lot::RwLock<String>>,
     pub(super) cover_targets: Vec<String>,
     pub(super) qkeys: Arc<std::sync::Mutex<QKeyRegistry>>,
     pub(super) graceful_shutdown: Arc<GracefulShutdown>,
@@ -1163,26 +1144,30 @@ impl ServerAdminCore {
         AdminResponse::ok_with_data(serde_json::json!({ "ips": ips }))
     }
 
-    pub fn issue_unix_qkey(&self) -> String {
+    pub fn issue_unix_qkey(&self) -> AdminResponse {
+        let public_address = self.control_plane.public_address.read().clone();
         let mut registry = self.control_plane.qkeys.lock().unwrap_or_else(|e| e.into_inner());
         match issue_unix_admin_qkey(
             &mut registry,
             &self.control_plane.listen_addr,
+            &public_address,
             &self.control_plane.cover_targets,
         ) {
-            Ok(qkey) => qkey,
-            Err(e) => {
-                log::warn!("QKey issuance failed: {}", e);
-                String::new()
+            Ok(qkey) => AdminResponse::ok_with_data(serde_json::json!({ "qkey": qkey })),
+            Err(error) => {
+                log::warn!("QKey issuance failed: {error}");
+                AdminResponse::error(error)
             }
         }
     }
 
     pub fn issue_http_qkey(&self, req: &IssueQKeyRequest) -> AdminResponse {
+        let public_address = self.control_plane.public_address.read().clone();
         let mut registry = self.control_plane.qkeys.lock().unwrap_or_else(|e| e.into_inner());
         let issued = match issue_http_admin_qkey(
             &mut registry,
             &self.control_plane.listen_addr,
+            &public_address,
             &self.control_plane.cover_targets,
             req,
         ) {
@@ -1275,7 +1260,7 @@ impl AdminHandler for ServerAdminRuntimeHandler {
         self.core.reload()
     }
 
-    fn handle_qkey(&self) -> String {
+    fn handle_qkey(&self) -> AdminResponse {
         self.core.issue_unix_qkey()
     }
 

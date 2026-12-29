@@ -27,6 +27,9 @@ Optional:
   --assets PATH       Source admin web assets directory (default: ./assets/web-admin)
   --config PATH       Config destination (default: /etc/quicfuscate/quicfuscate.toml)
   --listen ADDR       QUIC listen addr (default: 0.0.0.0:4433)
+  --public-address A  Address clients dial, written into every QKey: host or host:port,
+                      IPv6 in brackets. Without it, a server on a wildcard listen
+                      address refuses to issue QKeys
   --admin-web ADDR    Admin web bind (default: 127.0.0.1:9000)
   --admin-user USER   Admin username (default: admin)
   --admin-password PW Admin password (default: random)
@@ -36,6 +39,7 @@ Optional:
 Example:
   sudo ./scripts/install/install-server-linux.sh \
     --binary ./target/release/quicfuscate \
+    --public-address vpn.example.com \
     --cert /etc/letsencrypt/live/example/fullchain.pem \
     --key  /etc/letsencrypt/live/example/privkey.pem
 EOF
@@ -287,6 +291,7 @@ main() {
   local cert=""
   local key=""
   local listen="0.0.0.0:4433"
+  local public_address=""
   local admin_web="127.0.0.1:9000"
   local admin_user="admin"
   local admin_password=""
@@ -314,6 +319,7 @@ main() {
       --key) key="${2:-}"; shift 2 ;;
       --config) config_dst="${2:-}"; shift 2 ;;
       --listen) listen="${2:-}"; shift 2 ;;
+      --public-address) public_address="${2:-}"; shift 2 ;;
       --admin-web) admin_web="${2:-}"; shift 2 ;;
       --admin-user) admin_user="${2:-}"; shift 2 ;;
       --admin-password) admin_password="${2:-}"; shift 2 ;;
@@ -496,6 +502,8 @@ main() {
       printf '# QuicFuscate service environment.\n'
       printf '# This file contains admin credentials. Keep permissions tight.\n\n'
       printf 'QUICFUSCATE_LISTEN=%s\n' "$(systemd_env_value QUICFUSCATE_LISTEN "$listen")"
+      printf 'QUICFUSCATE_PUBLIC_ADDRESS=%s\n' \
+        "$(systemd_env_value QUICFUSCATE_PUBLIC_ADDRESS "$public_address")"
       printf 'QUICFUSCATE_CERT=%s\n' "$(systemd_env_value QUICFUSCATE_CERT "$cert")"
       printf 'QUICFUSCATE_KEY=%s\n' "$(systemd_env_value QUICFUSCATE_KEY "$key")"
       printf 'QUICFUSCATE_CONFIG=%s\n' "$(systemd_env_value QUICFUSCATE_CONFIG "$config_dst")"
@@ -534,6 +542,14 @@ main() {
       printf '\n# Authenticated QKey registry encryption key.\nQUICFUSCATE_QKEY_ENC_KEY_FILE=%s\n' \
         "$qkey_key_file" >>"$env_dst"
     fi
+    if [[ -n "$public_address" ]]; then
+      if grep -Eq '^[[:space:]]*QUICFUSCATE_PUBLIC_ADDRESS=' "$env_dst"; then
+        echo "warn: --public-address ignored; edit QUICFUSCATE_PUBLIC_ADDRESS in $env_dst" >&2
+      else
+        printf '\n# Address clients dial, written into every issued QKey.\nQUICFUSCATE_PUBLIC_ADDRESS=%s\n' \
+          "$(systemd_env_value QUICFUSCATE_PUBLIC_ADDRESS "$public_address")" >>"$env_dst"
+      fi
+    fi
   fi
 
   if [[ ! -f "$qkey_store" ]]; then
@@ -568,6 +584,28 @@ main() {
   else
     echo "warn: systemctl not found; unit installed at $unit_dst" >&2
   fi
+
+  print_missing_public_address_step "$env_dst" "$config_dst"
+}
+
+# A wildcard or loopback listener does not know how clients reach it and refuses to issue
+# QKeys until it is told. The effective values may come from an earlier install.
+print_missing_public_address_step() {
+  local env_path="$1" config_path="$2"
+  if grep -Eq '^[[:space:]]*QUICFUSCATE_PUBLIC_ADDRESS="?[^"[:space:]]' "$env_path" \
+    || grep -Eq '^[[:space:]]*public_address[[:space:]]*=[[:space:]]*"[^"]' "$config_path"; then
+    return 0
+  fi
+  if ! grep -Eq '^[[:space:]]*QUICFUSCATE_LISTEN="?(0\.0\.0\.0|\[::\]|127\.|\[::1\])' "$env_path"; then
+    return 0
+  fi
+  cat <<EOF
+
+One step is left before clients can connect: tell the server its public address.
+  1. Set QUICFUSCATE_PUBLIC_ADDRESS in $env_path, for example "vpn.example.com".
+  2. Run: systemctl restart quicfuscate.service
+Until then the server refuses to issue QKeys.
+EOF
 }
 
 main "$@"

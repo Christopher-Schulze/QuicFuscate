@@ -25,9 +25,6 @@ pub(super) enum ShardMessage {
     CloseSessions {
         addrs: Vec<SocketAddr>,
     },
-    ExpireRemotes {
-        remotes: Vec<(SocketAddr, SessionId)>,
-    },
     /// Successful standalone reload swapped the construction transport
     /// profile; shards replace their spawn-time copy for subsequent
     /// `acquire` calls (scope stays `NextConnectionOnly`).
@@ -299,11 +296,6 @@ async fn handle_shard_message(
         ShardMessage::CloseSessions { addrs } => {
             for addr in addrs {
                 state.close_revoked_remote(addr);
-            }
-        }
-        ShardMessage::ExpireRemotes { remotes } => {
-            for (addr, session_id) in remotes {
-                state.expire_remote(addr, session_id, &ctx.accept_loop, &ctx.metrics);
             }
         }
         ShardMessage::Downlink { target, session_id, packet, kind } => {

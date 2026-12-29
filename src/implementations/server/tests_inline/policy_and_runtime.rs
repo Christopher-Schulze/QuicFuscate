@@ -350,6 +350,7 @@ fn test_enforce_qkey_auth_timeouts_updates_exported_auth_failed_metrics() {
             expected_token_sha256: "deadbeef".to_string(),
             bandwidth_policy: None,
             traffic_analysis_policy: None,
+            expires_at: None,
             authed: false,
             post_handshake_started_at: Some(
                 Instant::now() - (QKEY_AUTH_TIMEOUT + Duration::from_secs(1)),
@@ -417,6 +418,7 @@ fn test_qkey_auth_success_associates_session_and_revocation_closes_client() {
             expected_token_sha256: "deadbeef".to_string(),
             bandwidth_policy: Some(qkey_policy.clone()),
             traffic_analysis_policy: Some(traffic_analysis_policy),
+            expires_at: None,
             authed: false,
             post_handshake_started_at: Some(Instant::now()),
             auth_attempt: Some(auth_attempt),
@@ -505,6 +507,7 @@ fn failed_qkey_auth_never_activates_pending_traffic_analysis_policy() {
             expected_token_sha256: "deadbeef".to_string(),
             bandwidth_policy: None,
             traffic_analysis_policy: Some(pending_policy),
+            expires_at: None,
             authed: false,
             post_handshake_started_at: Some(Instant::now()),
             auth_attempt: Some(auth_attempt),
@@ -560,6 +563,7 @@ fn test_pending_qkey_auth_cannot_complete_after_revocation() {
             expected_token_sha256: "deadbeef".to_string(),
             bandwidth_policy: None,
             traffic_analysis_policy: None,
+            expires_at: None,
             authed: false,
             post_handshake_started_at: Some(Instant::now()),
             auth_attempt: Some(auth_attempt),
@@ -893,6 +897,7 @@ fn blocked_ip_handler(
         ServerAdminControlPlane {
             actions: tx,
             listen_addr: "127.0.0.1:4433".to_string(),
+            public_address: Arc::default(),
             cover_targets: vec![],
             qkeys: Arc::new(std::sync::Mutex::new(QKeyRegistry::new_in_memory(16, None))),
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
@@ -993,6 +998,7 @@ fn test_server_admin_core_block_unblock_ip() {
         ServerAdminControlPlane {
             actions: tx,
             listen_addr: "127.0.0.1:4433".to_string(),
+            public_address: Arc::default(),
             cover_targets: vec![],
             qkeys,
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
@@ -1047,6 +1053,7 @@ fn test_server_admin_core_list_blocked_ips() {
         ServerAdminControlPlane {
             actions: tx,
             listen_addr: "127.0.0.1:4433".to_string(),
+            public_address: Arc::default(),
             cover_targets: vec![],
             qkeys,
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
@@ -1152,4 +1159,107 @@ fn test_normalize_qkey_fec_accepts_valid_presets() {
     assert_eq!(normalize_qkey_fec(Some("zero")).unwrap(), "off");
     assert_eq!(normalize_qkey_fec(None).unwrap(), "auto");
     assert_eq!(normalize_qkey_fec(Some("  ")).unwrap(), "auto");
+}
+
+// --- Public server address in issued QKeys ---
+
+const QKEY_ADDRESS_OPTIONS: [&str; 2] = ["connection.public_address", "--public-address"];
+
+fn qkey_admin_core(listen: &str) -> (ServerAdminCore, Arc<parking_lot::RwLock<String>>) {
+    let public_address = Arc::new(parking_lot::RwLock::new(String::new()));
+    let (tx, _rx) = mpsc::unbounded_channel::<AdminAction>();
+    let core = ServerAdminCore::new(
+        Arc::new(Metrics::new()),
+        Arc::new(parking_lot::RwLock::new(std::collections::HashSet::new())),
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        Arc::new(RwLock::new(SessionManager::new(16))),
+        ServerAdminControlPlane {
+            actions: tx,
+            listen_addr: listen.to_string(),
+            public_address: Arc::clone(&public_address),
+            cover_targets: vec![],
+            qkeys: Arc::new(std::sync::Mutex::new(QKeyRegistry::new_in_memory(16, None))),
+            graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
+        },
+        #[cfg(feature = "rate_limiter")]
+        GeoIpStatus::Disabled,
+    );
+    (core, public_address)
+}
+
+fn issue_request(port: Option<u16>) -> IssueQKeyRequest {
+    IssueQKeyRequest {
+        name: None,
+        port,
+        ttl_seconds: None,
+        stealth: None,
+        fec: None,
+        sni_strategy: None,
+        sni_domain: None,
+        bandwidth_policy: None,
+        traffic_analysis_policy: None,
+    }
+}
+
+fn issued_remote(response: AdminResponse) -> String {
+    let data = response.data.unwrap_or_else(|| panic!("no QKey: {:?}", response.message));
+    let qkey = data["qkey"].as_str().expect("QKey string");
+    qf_engine_types::parse(qkey).expect("an issued QKey must be importable").remote
+}
+
+#[test]
+fn a_server_without_a_dialable_address_refuses_to_issue_on_every_path() {
+    for listen in ["0.0.0.0:4433", "[::]:4433", "127.0.0.1:4433", "[::1]:4433"] {
+        let (core, public_address) = qkey_admin_core(listen);
+        let unix = core.issue_unix_qkey();
+        let http = core.issue_http_qkey(&issue_request(Some(8443)));
+        for response in [&unix, &http] {
+            assert!(!response.success && response.data.is_none());
+        }
+        assert_eq!(unix.message, http.message, "all paths report the same error");
+        let message = unix.message.expect("the refusal must explain itself");
+        assert!(message.contains(listen), "{message}");
+        for option in QKEY_ADDRESS_OPTIONS {
+            assert!(message.contains(option), "{message}");
+        }
+        assert!(!core.qkeys().lock().unwrap().has_entries().unwrap(), "nothing is registered");
+
+        *public_address.write() = "vpn.example.com".to_string();
+        assert_eq!(issued_remote(core.issue_unix_qkey()), "vpn.example.com:4433");
+    }
+}
+
+#[test]
+fn an_issued_qkey_names_exactly_the_configured_endpoint() {
+    let (core, public_address) = qkey_admin_core("0.0.0.0:4433");
+    for (configured, requested_port, expected) in [
+        ("vpn.example.com", None, "vpn.example.com:4433"),
+        ("vpn.example.com:8443", None, "vpn.example.com:8443"),
+        ("vpn.example.com:8443", Some(9443), "vpn.example.com:9443"),
+        ("203.0.113.7", None, "203.0.113.7:4433"),
+        ("[2001:db8::7]", None, "[2001:db8::7]:4433"),
+        ("[2001:db8::7]:443", None, "[2001:db8::7]:443"),
+        ("127.0.0.1", None, "127.0.0.1:4433"),
+    ] {
+        *public_address.write() = configured.to_string();
+        let response = core.issue_http_qkey(&issue_request(requested_port));
+        assert_eq!(issued_remote(response), expected, "{configured} {requested_port:?}");
+    }
+}
+
+#[test]
+fn the_command_line_address_wins_over_the_configured_one() {
+    let mut engine = EngineConfig::default();
+    engine.connection.public_address = "configured.example.com".to_string();
+    let effective = |command_line: &str| {
+        let server =
+            ServerConfig { public_address: command_line.to_string(), ..ServerConfig::default() };
+        let runtime = ServerRuntime::new(engine.clone(), server).expect("server runtime");
+        let address = runtime.public_address.read().clone();
+        address
+    };
+    assert_eq!(effective("flag.example.com"), "flag.example.com");
+    // The service unit always passes the option; empty means not configured.
+    assert_eq!(effective(""), "configured.example.com");
+    assert_eq!(effective(" "), "configured.example.com");
 }
