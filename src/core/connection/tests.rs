@@ -99,10 +99,7 @@ fn server_constructor_rejects_missing_or_inconsistent_handshake_cids() {
 fn invalid_tls_provider_budget_rejects_client_and_server_construction() {
     let local = "127.0.0.1:29101".parse().unwrap();
     let peer = "127.0.0.1:29102".parse().unwrap();
-    let runtime_owner = Arc::new(
-        StealthRuntimeOwner::new(crate::reality::RealityConfig::default())
-            .expect("test stealth runtime owner"),
-    );
+    let runtime_owner = Arc::new(StealthRuntimeOwner::new());
     let mut client_config =
         crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
     client_config.set_max_send_udp_payload_size(1199);
@@ -279,19 +276,9 @@ fn test_tls_connection_pair_with(
 }
 
 #[test]
-fn core_emits_protected_crypto_close_before_probe_fallback() {
-    let receiver_stealth = StealthConfig {
-        reality_cover_targets: vec!["127.0.0.1:443".to_string()],
-        ..StealthConfig::default()
-    };
+fn core_emits_protected_crypto_close() {
     let (mut sender, mut receiver) =
-        test_tls_connection_pair(StealthConfig::default(), receiver_stealth);
-    receiver
-        .stealth_manager
-        .reality_proxy
-        .as_ref()
-        .expect("configured Reality proxy")
-        .send_cached_response(sender.local_addr, b"queued cover response".to_vec());
+        test_tls_connection_pair(StealthConfig::default(), StealthConfig::default());
     let mut packet = [0u8; 2048];
     assert_eq!(
         receiver.conn.process_crypto_frame(
@@ -311,7 +298,6 @@ fn core_emits_protected_crypto_close_before_probe_fallback() {
         Ok(length)
     );
     assert!(receiver.conn.is_closed());
-    assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 0);
     assert_eq!(
         receiver.conn.local_error(),
         Some(&crate::error::ConnectionError::CryptoBufferExceeded)
@@ -333,11 +319,10 @@ fn core_emits_protected_crypto_close_before_probe_fallback() {
         sender.conn.remote_error(),
         Some(crate::error::ConnectionError::PeerConnectionClosed { error_code: 0x0d, .. })
     ));
-    assert!(receiver.stealth_manager.poll_fallback().is_some());
 }
 
 #[test]
-fn tls_terminal_failure_suppresses_later_probe_fallback() {
+fn packets_after_a_terminal_tls_failure_are_ignored() {
     let mut receiver = test_connection();
     let result = receiver.conn.process_crypto_frame(
         qf_transport_types::QuicEncryptionLevel::Initial,
@@ -352,11 +337,10 @@ fn tls_terminal_failure_suppresses_later_probe_fallback() {
         receiver.recv_on_path_mut(&mut probe, receiver.peer_addr, receiver.local_addr),
         Ok(probe.len())
     );
-    assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 0);
 }
 
 #[test]
-fn protected_live_error_and_unauthenticated_probe_take_distinct_core_paths() {
+fn only_the_peer_can_close_a_connection() {
     let (mut sender, mut receiver) =
         test_tls_connection_pair(StealthConfig::default(), StealthConfig::default());
 
@@ -366,7 +350,6 @@ fn protected_live_error_and_unauthenticated_probe_take_distinct_core_paths() {
         Ok(probe.len())
     );
     assert!(!receiver.conn.is_closed());
-    assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 1);
 
     let mut packet = [0u8; 2048];
     let mut deliver = |frame, closed| {
@@ -380,7 +363,6 @@ fn protected_live_error_and_unauthenticated_probe_take_distinct_core_paths() {
             Ok(length)
         );
         assert_eq!(receiver.conn.is_closed(), closed);
-        assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 1);
     };
     deliver(crate::transport::Frame::Ping { mtu_probe: None }, false);
     // Only the peer can have sent it, so breaking the protocol closes the connection.

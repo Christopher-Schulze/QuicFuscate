@@ -23,7 +23,7 @@ Current task status and evidence ownership are canonical only in `docs/todo.md`,
 - Stealth and protocol
   - [Stealth](#stealth)
   - [TLS, Personas and ECH](#tls-personas-and-ech)
-  - [REALITY and Probe Handling](#reality-and-probe-handling)
+  - [Probe Relay](#probe-relay)
   - [HTTP/3 and MASQUE Reference](#http3-and-masque-reference)
   - [Bounded N-Hop MASQUE Circuits](#bounded-n-hop-masque-circuits)
   - [Cryptography Design](#cryptography-design)
@@ -106,7 +106,7 @@ Start here for a security review. Read the row for your subsystem, then the name
 | Payload cipher | `crates/qf-crypto/`, `src/core/connection/private_packet_protection.rs` | AES-128-GCM from rustls, or AEGIS-128L after authentication; see "Cryptography Design" |
 | Authentication | `src/implementations/server/live_state/qkey_auth.rs`, `qkey_registry.rs` | the QKey secret is sent only in encrypted HTTP/3. No tunnel data is accepted before it is verified |
 | Admission | `src/implementations/server/limits/`, `ddos.rs` | rate limits, Retry and blocklists run before expensive work |
-| Probe fallback | `src/stealth/manager.rs`, `crates/qf-reality/` | only packets that fail before AEAD opening are relayed |
+| Probe relay | `src/implementations/server/probe_relay.rs` | only senders without a client connection and without a valid QKey reach the cover host |
 | Inner IP traffic | `src/stealth/fingerprint.rs`, `src/implementations/server/` | source addresses must match the assignment. Header normalization runs once and never touches sealed QUIC |
 | Host state | `src/implementations/client/killswitch.rs`, `src/implementations/server/routing.rs` | only resources owned by QuicFuscate are changed or removed |
 | Privileges | `crates/qf-privilege/` | a server started as root drops privileges after setup and verifies the result, unless `--no-drop-privileges` is set |
@@ -566,7 +566,7 @@ Global options: `-v`, `--verbose` asks for level `debug` (see [Server Runtime Lo
 | `--cc-algorithm` | `bbr3` | `reno`, `cubic`, `bbr2`, `bbr3` |
 | `--doh-provider URL` | from file, else `https://cloudflare-dns.com/dns-query` | DoH endpoint |
 | `--disable-doh` | from file, else the mode | No client DNS proxy |
-| `--cover-target HOST[:PORT]` | from file, else the mode | Reality cover target, repeatable or comma-separated. `--front-domain` is a deprecated alias |
+| `--cover-target HOST[:PORT]` | from file, else the mode | Cover target, repeatable or comma-separated. `--front-domain` is a deprecated alias |
 | `--disable-cover` | off | No cover targets. `--disable-fronting` is a deprecated alias |
 | `--disable-http3` | off | No HTTP/3 masquerading |
 | `--pool-capacity`, `--pool-block` | `1024`, `4096` | Memory pool blocks and block size in bytes |
@@ -752,17 +752,6 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | `QUICFUSCATE_STEALTH_DEESCALATION_QUIET_PERIOD_SEC` | 300 | Quiet seconds before the level drops |
 | `QUICFUSCATE_MASQUE_PROXY` | first cover target, else the connection host | Authority of the CONNECT-IP request |
 | `QUICFUSCATE_MASQUE_DATAGRAM` | off | Drains MASQUE datagrams without an active TUN sink |
-
-#### Reality Variables
-
-| Variable | Default | Effect |
-|---|---|---|
-| `QUICFUSCATE_REALITY_TARGETS` | built-in set | Probe relay targets as `host:port` list. One bad entry rejects the whole list. |
-| `QUICFUSCATE_REALITY_ENABLED` | off | Captures a TLS flight of the cover host and serves it to probes. The relay fallback itself does not need it. |
-| `QUICFUSCATE_REALITY_COVER_HOST` | `www.cloudflare.com` | Captured host |
-| `QUICFUSCATE_REALITY_COVER_PORT` | 443 | Port of the captured host |
-| `QUICFUSCATE_REALITY_CACHE_TTL` | 3600 | Seconds until the captured flight is refreshed |
-| `QUICFUSCATE_REALITY_FALLBACK_SYNTHETIC` | on | Only changes a log line after a failed capture |
 
 #### Brain Variables
 
@@ -1632,7 +1621,7 @@ It controls two things and nothing else:
 | Output | Bounds |
 |---|---|
 | ACK-eliciting threshold | 1 to 12, one step per change, at most one change per `policy_cooldown_ms` |
-| MASQUE/Reality preference | At most one change per 800 ms. Used only in `dynamic` |
+| MASQUE preference | At most one change per 800 ms. Used only in `dynamic` |
 
 It does not control FEC, timing, padding, cover traffic, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the Brain.
 
@@ -1645,7 +1634,7 @@ Invalid combinations fall back to the defaults with a warning. Level changes are
 Two separate mechanisms react to probes:
 
 - The pattern detector looks for one byte pattern, a TLS record that starts with `16 03 01 00 00`. It exists when padding, timing or `dynamic` is enabled. A QUIC probe cannot be told apart from a real Initial by bytes, so no QUIC pattern exists.
-- Packets that fail before they open go to the REALITY fallback. See [REALITY Activation Conditions](#reality-activation-conditions).
+- A sender without a QKey reaches the cover host. See [Probe Relay](#probe-relay).
 
 Detected patterns raise a level only in `dynamic`:
 
@@ -1676,7 +1665,7 @@ profile_slots = ["chrome@windows", "firefox@macos", "safari@ios"]
 - The standalone binary offers `--profile-seq` and `--profile-interval`. A sequence without an interval only sets the persona to its first entry.
 - A mode change on a running client does not start or stop the rotation worker. It takes effect with the next start.
 
-The rotation worker, the cover refresh worker and the REALITY session cleanup belong to `StealthRuntimeOwner`. It needs a running Tokio runtime and fails to start without one. Shutdown cancels and joins all workers within 5 s, then aborts the rest.
+The rotation worker belongs to `StealthRuntimeOwner`. It needs a running Tokio runtime and fails to start without one. Shutdown cancels and joins all workers within 5 s, then aborts the rest.
 
 ### Outer IP and UDP Header Shaping
 
@@ -1807,65 +1796,31 @@ Known limits (TODO-1081):
 - The log line "ECH enabled" appears before the persona check, so it does not prove that ECH was used.
 - The QuicFuscate server does not terminate ECH.
 
-## REALITY and Probe Handling
+## Probe Relay
 
-`crates/qf-reality` handles packets that do not belong to a valid connection. It does not implement the Xray REALITY protocol. It is not proven that a probe sees a believable web server (TODO-1080).
+A censor can send its own QUIC packets to a suspicious server and look at the answer. With a cover host, the server passes such senders on: they get the genuine answers of that host, from the address of this server. This is not the Xray REALITY protocol, which works on TCP.
 
-### REALITY Activation Conditions
+### When a Sender Is Relayed
 
-`StealthManager` creates a `RealityProxy` when one of these is true:
+All of this must hold:
 
-- `dynamic_enabled` is true, which means `mode = "dynamic"`.
-- `reality_cover_targets` is not empty after all overrides.
+1. `stealth.reality_cover_targets` is written in the server file, or `--cover-target` is given. The first entry is the cover host; without a port it is 443. The built-in list of `Stealth MAX` is not used, because the owners of those hosts did not agree.
+2. The sender belongs to no client connection, neither by address nor by connection ID.
+3. The packet is no Initial with the ID of a valid QKey. Unknown, expired and revoked keys count as invalid.
 
-| Mode | Fallback without explicit targets |
-|---|---|
-| `dynamic` | On, with the built-in resolver addresses |
-| `Stealth MAX` | On, with the built-in CDN list |
-| `stealth`, `performance`, `manual` | Off |
+Blocklists, GeoIP and rate limits come first. Version negotiation is left to the cover host too. Without a cover host the server answers version negotiation and stays silent otherwise.
 
-In `off` an explicit target list also creates the proxy. The shipped Linux server config uses `performance` without targets, so its fallback is off.
+### Relay Behavior
 
-A packet goes to the fallback only when all of this holds:
+- Each source address and port gets its own UDP socket to the cover host. Packets pass unchanged in both directions.
+- A relay ends after 30 s without traffic. At most 512 run at once and 32 packets per sender wait; the rest is dropped.
+- `quicfuscate_probe_relay_sessions_total` counts them.
 
-1. It reached an existing connection object, and that connection is not closed.
-2. The transport rejected it before it was decrypted.
-3. The error is not a TLS error.
+### Choosing a Cover Host
 
-A packet that opened and then failed is not a probe. The check does not test the role, so a client with a proxy can relay undecryptable packets too.
+Use a host that speaks HTTP/3 on UDP 443 and that you own or may relay to. The relay sends foreign packets from your server address and uses your bandwidth. The certificate that a prober sees is the one of the cover host, so clients should use a server name that fits it. That is not checked.
 
-### Cover Target Sources
-
-The first match wins:
-
-1. Valid entries of `reality_cover_targets`. A name without a port gets port 443. Invalid entries are rejected by validation, or dropped with a warning.
-2. `QUICFUSCATE_REALITY_TARGETS`, a comma-separated `host:port` list. One bad entry rejects the whole list.
-3. Built-in: `1.1.1.1:443`, `8.8.8.8:443`, `9.9.9.9:443`.
-
-Targets are used in round-robin order. Use hosts that you own or may relay to. The relay sends third-party traffic from your server address and uses your bandwidth. The built-in CDN list of `Stealth MAX` and the built-in resolvers are not under your control.
-
-### Probe Relay Behavior
-
-- One relay session per source address and port, each with its own UDP socket. Packets are forwarded unchanged in both directions.
-- A session ends after 30 s without traffic. Stale entries are removed after 300 s by a sweep every 60 s. The limit is 10000 sessions; further sources are rejected.
-- Queues hold 32 packets per session and 128 responses per connection. Overflow drops packets.
-- The response is sent before other output and bypasses padding, timing and FEC.
-
-Known limits (TODO-1080):
-
-- The response goes to the peer address of the connection, not to the address of the probe.
-- A send buffer that is too small loses the response.
-- The relay socket is IPv4 only.
-
-### Cached Cover Handshake
-
-The cache is a separate, optional feature. It is off by default.
-
-`QUICFUSCATE_REALITY_ENABLED` turns it on. The other `QUICFUSCATE_REALITY_*` variables set host, port and refresh time, see [Configuration Reference (Full)](#configuration-reference-full).
-
-A worker connects to the cover host over TCP, records its TLS answer and refreshes it after the TTL. A failed capture is retried after 60 s. Timeouts are 10 s for connect, 15 s for the handshake and 5 s for the capture.
-
-When fresh material exists, a probe gets this recording instead of the relay. The recording is TLS over TCP sent in a UDP packet. It is not a valid QUIC answer. Leave this feature off unless you test it. Without a `RealityProxy` nothing is sent at all.
+Limits: a recorded Initial of a real client still names a valid QKey and is answered by this server. The QKey ID in the clear Initial is itself a marker (TODO-1094). How convincing the relay is against a real censor is not measured.
 
 ## HTTP/3 and MASQUE Reference
 
@@ -2111,7 +2066,7 @@ The negotiation runs in capsule `0x41` on the accepted MASQUE flow. It starts af
 | Use | Implementation |
 |---|---|
 | AES-128-GCM, AES-256-GCM, AES header protection | ring through rustls or `RingAesGcm128` and `RingAesHp` |
-| ChaCha20-Poly1305 | ring. Not offered in QUIC. Used by rustls for DoH and Reality connections |
+| ChaCha20-Poly1305 | ring. Not offered in QUIC. Used by rustls for DoH connections |
 | AEGIS-128L | `aegis` 0.9.18 through `LibAegis128L` |
 | SHA-256, HMAC, HKDF | ring |
 | TLS handshake, X25519, P-256, P-384 | rustls with ring |
@@ -2364,7 +2319,7 @@ Metrics start with `quicfuscate_io_uring_`, for example `quicfuscate_io_uring_fa
 
 `TransportObserver` (`crates/qf-transport-types/src/observer.rs`) has four callbacks: `on_ack`, `on_packet_recv`, `on_ecn_update` and `apply_policy`. `apply_policy` gets a narrow target that can only change the ACK threshold, and only if the operator allows it.
 
-The Brain is the only observer of a product connection. `QUICFUSCATE_BRAIN=0` leaves it out. It sets the ACK threshold and the MASQUE/Reality preference.
+The Brain is the only observer of a product connection. `QUICFUSCATE_BRAIN=0` leaves it out. It sets the ACK threshold and the MASQUE preference.
 
 ## TUN Data Path
 
@@ -3306,7 +3261,7 @@ Assets: server TLS key, admin credentials and sessions, QKey registry and revoca
 
 Out of scope: an attacker with root on the server or client, global traffic correlation, and a hosting provider that can read process memory. A dedicated server IP stays attributable even when an outer hop is used.
 
-Known residual risks: probe detection can raise false positives under extreme loss or jitter, and a wrong Reality cover target produces an SNI and certificate mismatch because the list is not checked against real certificates.
+Known residual risks: probe detection can raise false positives under extreme loss or jitter, and a wrong cover target produces an SNI and certificate mismatch because the list is not checked against real certificates.
 
 ### Deployment Hardening Guide
 

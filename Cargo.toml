@@ -19,7 +19,6 @@ members = [
     "crates/qf-metrics",
     "crates/qf-pki",
     "crates/qf-privilege",
-    "crates/qf-reality",
     "crates/qf-stealth",
     "crates/qf-simd",
     "crates/qf-telemetry",
@@ -71,7 +70,6 @@ qf-memory-pool = { path = "crates/qf-memory-pool" }
 qf-metrics = { path = "crates/qf-metrics" }
 qf-pki = { path = "crates/qf-pki" }
 qf-privilege = { path = "crates/qf-privilege" }
-qf-reality = { path = "crates/qf-reality" }
 qf-stealth = { path = "crates/qf-stealth" }
 qf-simd = { path = "crates/qf-simd" }
 qf-telemetry = { path = "crates/qf-telemetry" }
@@ -183,7 +181,7 @@ internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 # pq = ["dep:pqcrypto-mlkem", "dep:pqcrypto-mldsa"]
 
 # --- Test-only features ---
-rust-tests = ["qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-reality/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
+rust-tests = ["qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
 process-probes = ["client", "server", "rate_limiter", "rust-tests"]
 benches = ["qf-crypto/benches", "qf-fec/benches", "dep:maybenot-simulator"]
 masque-tests = []
@@ -332,11 +330,6 @@ required-features = ["rust-tests"]
 [[test]]
 name = "rt-qftls-profiles"
 path = "scripts/tests/rust/rt-qftls-profiles.rs"
-required-features = ["rust-tests"]
-
-[[test]]
-name = "rt-reality-targets"
-path = "scripts/tests/rust/rt-reality-targets.rs"
 required-features = ["rust-tests"]
 
 [[test]]

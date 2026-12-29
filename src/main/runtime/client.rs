@@ -266,10 +266,7 @@ pub(super) async fn run_client(
     )
     .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))?;
     let mut prepared_dns = None;
-    let stealth_runtime = Arc::new(
-        StealthRuntimeOwner::from_env()
-            .map_err(|error| std::io::Error::other(format!("invalid Reality config: {error}")))?,
-    );
+    let stealth_runtime = Arc::new(StealthRuntimeOwner::new());
 
     // Without a configuration file the QKey names the mode, as in the desktop app.
     let qkey_mode = qkey

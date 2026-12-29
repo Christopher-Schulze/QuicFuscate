@@ -621,6 +621,8 @@ pub static PACKETS_SENT: Counter = Counter::new();
 pub static PACKETS_RECEIVED: Counter = Counter::new();
 /// Total QUIC packets detected as lost.
 pub static PACKETS_LOST: Counter = Counter::new();
+/// Senders without a QKey that were passed to the cover host.
+pub static PROBE_RELAY_SESSIONS: Counter = Counter::new();
 /// Total QUIC connection path migrations.
 pub static PATH_MIGRATIONS: Counter = Counter::new();
 /// Total stealth-encoded packets produced.

@@ -169,10 +169,6 @@ pub mod metrics;
 /// Performance optimization subsystem - memory pools, crypto planning, transport tuning.
 /// TLS provider system - rustls integration with custom ClientHello and ALPN handling.
 pub mod qftls;
-/// REALITY fallback reverse proxy for censorship-resistant server fronting.
-pub mod reality {
-    pub use qf_reality::*;
-}
 /// Cryptographically secure random number generation with hardware entropy sources.
 pub mod rng;
 mod secret;

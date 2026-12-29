@@ -335,6 +335,15 @@ impl ServerRuntime {
                                         }
                                     }
                                 }
+                                if runtime_parts.live_state.relay_probe(
+                                    &socket,
+                                    from,
+                                    &datagram[..len],
+                                    &qkey_registry,
+                                    &stealth_settings,
+                                ) {
+                                    break 'one;
+                                }
                                 if let Some(response) = version_negotiation {
                                     match socket.send_to(&response, from).await {
                                         Ok(sent) => metrics.record_egress_datagram(sent),

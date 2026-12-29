@@ -394,6 +394,15 @@ async fn process_shard_datagram(
             }
         }
     }
+    if state.relay_probe(
+        &ctx.socket,
+        from,
+        &datagram[..len],
+        &ctx.qkey_registry,
+        &ctx.stealth_settings,
+    ) {
+        return Ok(None);
+    }
     if let Some(response) = version_negotiation {
         match ctx.socket.send_to(&response, from).await {
             Ok(sent) => metrics.record_egress_datagram(sent),

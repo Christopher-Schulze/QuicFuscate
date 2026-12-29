@@ -973,10 +973,7 @@ mod tests {
 
     #[test]
     fn client_connection_prefers_runtime_owner_next_session_snapshot() {
-        let owner = Arc::new(
-            StealthRuntimeOwner::new(crate::reality::RealityConfig::default())
-                .expect("runtime owner"),
-        );
+        let owner = Arc::new(StealthRuntimeOwner::new());
         let shared = Arc::new(std::sync::Mutex::new(crate::stealth::StealthConfig::default()));
         owner.start(Some(shared.clone()), Vec::new(), 0).expect("publish next-session snapshot");
         {

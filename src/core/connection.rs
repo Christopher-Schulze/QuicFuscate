@@ -1053,7 +1053,7 @@ impl QuicFuscateConnection {
         to: SocketAddr,
     ) -> Result<(), crate::error::ConnectionError> {
         let captured = self.capture_fec_source(data);
-        self.deliver_wire_payload(data, from, to, true)?;
+        self.deliver_wire_payload(data, from, to)?;
         let tag = self.conn.take_received_fec_tag();
         let mut next_frame = self.conn.take_received_fec_frame();
         // FEC frames are observed one by one below, not as a source packet.
@@ -1119,8 +1119,8 @@ impl QuicFuscateConnection {
         }
     }
 
-    /// Open recovered packets like received ones. They are neither captured
-    /// again nor passed to the probe fallback.
+    /// Open recovered packets like received ones. They are not captured
+    /// again.
     fn deliver_recovered_quic_packets(
         &mut self,
         recovered: &mut Vec<FecPacket>,
@@ -1141,21 +1141,19 @@ impl QuicFuscateConnection {
             data[0] = *first;
             data[1..protected_start].copy_from_slice(connection_id.as_ref());
             data[protected_start..].copy_from_slice(protected);
-            self.deliver_wire_payload(data, from, to, false)?;
+            self.deliver_wire_payload(data, from, to)?;
             self.conn.take_received_fec_tag();
         }
         Ok(())
     }
 
     /// Stealth pre-processing + `conn.recv` for one QUIC datagram already
-    /// staged in mutable memory. Only failures before QUIC packet opening
-    /// may enter probe fallback; a local close remains available for send.
+    /// staged in mutable memory. A local close remains available for send.
     fn deliver_wire_payload(
         &mut self,
         data: &mut [u8],
         from: SocketAddr,
         to: SocketAddr,
-        probe_fallback: bool,
     ) -> Result<(), crate::error::ConnectionError> {
         if self.conn.is_closed() {
             return Ok(());
@@ -1180,16 +1178,14 @@ impl QuicFuscateConnection {
                 | crate::error::ConnectionError::PeerCertificateUnsupported),
             ) => Err(error),
             Err(error) if packet_opened => {
-                debug!(
-                    "transport::recv rejected protected packet without probe fallback: {error:?}"
-                );
+                debug!("transport::recv rejected protected packet: {error:?}");
                 Ok(())
             }
             Err(error) => {
-                debug!("transport::recv failed (possible probe) len={}: {:?}", data.len(), error);
-                if probe_fallback {
-                    self.stealth_manager.handle_fallback(data, from);
-                }
+                debug!(
+                    "transport::recv dropped a packet it cannot open, len={}: {error:?}",
+                    data.len()
+                );
                 Ok(())
             }
         }

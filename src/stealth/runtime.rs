@@ -1,13 +1,10 @@
 use super::*;
-use crate::reality::{CoverHandshakeCache, RealityConfig, RealityProxy};
 use std::future::Future;
-use std::sync::Weak;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub const STEALTH_RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-const REALITY_SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 static NEXT_STEALTH_RUNTIME_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 struct OwnedStealthWorker {
@@ -34,7 +31,7 @@ impl Drop for ActiveWorkerGuard {
 ///
 /// A runtime creates one owner per generation and passes its handle to every
 /// connection it constructs. Connection personas remain immutable, while the
-/// owner holds shared Reality material and the only refresh/rotation workers.
+/// owner holds the only rotation worker.
 pub struct StealthRuntimeOwner {
     generation: u64,
     shutdown: Arc<AtomicBool>,
@@ -42,9 +39,6 @@ pub struct StealthRuntimeOwner {
     worker_state: parking_lot::Mutex<StealthWorkerState>,
     active_workers: Arc<AtomicUsize>,
     mutation_gate: Arc<parking_lot::Mutex<()>>,
-    reality_cache: Option<Arc<CoverHandshakeCache>>,
-    reality_proxies: Arc<parking_lot::Mutex<Vec<Weak<RealityProxy>>>>,
-    cleanup_worker_started: AtomicBool,
     next_session_stealth_config: parking_lot::Mutex<Option<Arc<std::sync::Mutex<StealthConfig>>>>,
 }
 
@@ -55,14 +49,17 @@ pub struct StealthShutdownReport {
     pub workers_force_stopped: usize,
 }
 
+impl Default for StealthRuntimeOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StealthRuntimeOwner {
-    /// Construct one owner from an already resolved and validated Reality configuration.
-    pub fn new(reality_config: RealityConfig) -> Result<Self, String> {
-        reality_config.validate()?;
+    /// Construct the owner of one runtime generation.
+    pub fn new() -> Self {
         let (cancel_tx, _) = watch::channel(false);
-        let reality_cache =
-            reality_config.enabled.then(|| Arc::new(CoverHandshakeCache::new(reality_config)));
-        Ok(Self {
+        Self {
             generation: NEXT_STEALTH_RUNTIME_GENERATION.fetch_add(1, Ordering::Relaxed),
             shutdown: Arc::new(AtomicBool::new(false)),
             cancel_tx,
@@ -72,16 +69,8 @@ impl StealthRuntimeOwner {
             }),
             active_workers: Arc::new(AtomicUsize::new(0)),
             mutation_gate: Arc::new(parking_lot::Mutex::new(())),
-            reality_cache,
-            reality_proxies: Arc::new(parking_lot::Mutex::new(Vec::new())),
-            cleanup_worker_started: AtomicBool::new(false),
             next_session_stealth_config: parking_lot::Mutex::new(None),
-        })
-    }
-
-    /// Construct one owner from the process' effective Reality environment.
-    pub fn from_env() -> Result<Self, String> {
-        Self::new(RealityConfig::from_env())
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -90,10 +79,6 @@ impl StealthRuntimeOwner {
 
     pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn cover_cache(&self) -> Option<Arc<CoverHandshakeCache>> {
-        self.reality_cache.clone()
     }
 
     /// Return the current configuration snapshot for the next connection.
@@ -111,24 +96,7 @@ impl StealthRuntimeOwner {
         *shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
     }
 
-    /// Register a proxy for the owner's periodic, packet-independent session sweep.
-    pub(crate) fn register_reality_proxy(self: &Arc<Self>, proxy: &Arc<RealityProxy>) {
-        if self.is_shutdown() {
-            return;
-        }
-        self.reality_proxies.lock().push(Arc::downgrade(proxy));
-        if self.is_started() {
-            if let Err(error) = self.ensure_cleanup_worker() {
-                log::warn!(
-                    "stealth runtime generation {} could not start Reality cleanup: {}",
-                    self.generation,
-                    error
-                );
-            }
-        }
-    }
-
-    /// Start the shared Reality refresh, proxy cleanup, and profile rotation workers.
+    /// Start the profile rotation worker.
     pub fn start(
         self: &Arc<Self>,
         stealth_config: Option<Arc<std::sync::Mutex<StealthConfig>>>,
@@ -149,9 +117,8 @@ impl StealthRuntimeOwner {
         if self.is_shutdown() {
             return Err(format!("stealth runtime generation {} is shut down", self.generation));
         }
-        let needs_runtime = self.reality_cache.is_some()
-            || !self.reality_proxies.lock().is_empty()
-            || (stealth_config.is_some() && profiles.len() > 1 && profile_interval_secs > 0);
+        let needs_runtime =
+            stealth_config.is_some() && profiles.len() > 1 && profile_interval_secs > 0;
         if needs_runtime && tokio::runtime::Handle::try_current().is_err() {
             return Err("stealth background workers require an active Tokio runtime".to_string());
         }
@@ -168,15 +135,6 @@ impl StealthRuntimeOwner {
         *self.next_session_stealth_config.lock() = stealth_config.clone();
 
         let result = (|| {
-            if let Some(cache) = self.reality_cache.clone() {
-                let cancel = self.cancel_tx.subscribe();
-                self.spawn_owned("reality-cover-refresh", async move {
-                    cache.refresh_loop(cancel).await;
-                })?;
-            }
-            if !self.reality_proxies.lock().is_empty() {
-                self.ensure_cleanup_worker()?;
-            }
             if let Some(stealth_config) = stealth_config {
                 if profiles.len() > 1 && profile_interval_secs > 0 {
                     self.spawn_profile_rotation(
@@ -199,14 +157,9 @@ impl StealthRuntimeOwner {
             }
             state.started = false;
             self.active_workers.store(0, Ordering::Release);
-            self.cleanup_worker_started.store(false, Ordering::Release);
             return Err(error);
         }
         Ok(())
-    }
-
-    fn is_started(&self) -> bool {
-        self.worker_state.lock().started
     }
 
     fn spawn_owned<F>(&self, name: &'static str, future: F) -> Result<(), String>
@@ -288,41 +241,6 @@ impl StealthRuntimeOwner {
         })
     }
 
-    fn ensure_cleanup_worker(&self) -> Result<(), String> {
-        if self.cleanup_worker_started.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
-        let mut cancel = self.cancel_tx.subscribe();
-        let proxies = self.reality_proxies.clone();
-        let result = self.spawn_owned("reality-session-cleanup", async move {
-            let mut interval = tokio::time::interval(REALITY_SESSION_CLEANUP_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    changed = cancel.changed() => {
-                        if changed.is_err() || *cancel.borrow() {
-                            return;
-                        }
-                    }
-                    _ = interval.tick() => {
-                        let mut registered = proxies.lock();
-                        registered.retain(|weak| {
-                            let Some(proxy) = weak.upgrade() else {
-                                return false;
-                            };
-                            proxy.cleanup_stale_sessions_now();
-                            true
-                        });
-                    }
-                }
-            }
-        });
-        if result.is_err() {
-            self.cleanup_worker_started.store(false, Ordering::Release);
-        }
-        result
-    }
-
     pub fn worker_count(&self) -> usize {
         self.active_workers.load(Ordering::Acquire)
     }
@@ -368,14 +286,6 @@ impl StealthRuntimeOwner {
         }
         self.active_workers.store(0, Ordering::Release);
         *self.next_session_stealth_config.lock() = None;
-        let mut proxies = self.reality_proxies.lock();
-        proxies.retain(|weak| {
-            let Some(proxy) = weak.upgrade() else {
-                return false;
-            };
-            proxy.shutdown_sessions();
-            false
-        });
         let report = StealthShutdownReport {
             generation: self.generation,
             workers_joined: joined,
@@ -419,29 +329,21 @@ mod runtime_owner_tests {
 
     #[test]
     fn runtime_generations_are_unique() {
-        let first = StealthRuntimeOwner::new(RealityConfig::default()).unwrap();
-        let second = StealthRuntimeOwner::new(RealityConfig::default()).unwrap();
+        let first = StealthRuntimeOwner::new();
+        let second = StealthRuntimeOwner::new();
         assert!(second.generation() > first.generation());
     }
 
     #[test]
-    fn one_owner_exposes_one_shared_cover_cache() {
-        let owner =
-            StealthRuntimeOwner::new(RealityConfig { enabled: true, ..RealityConfig::default() })
-                .unwrap();
-        let first = owner.cover_cache().unwrap();
-        let second = owner.cover_cache().unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-    }
-
-    #[test]
     fn start_without_runtime_returns_error_without_spawning() {
-        let owner = Arc::new(
-            StealthRuntimeOwner::new(RealityConfig { enabled: true, ..RealityConfig::default() })
-                .expect("valid reality configuration"),
-        );
+        let owner = Arc::new(StealthRuntimeOwner::new());
+        let config = Arc::new(std::sync::Mutex::new(StealthConfig::default()));
+        let profiles = vec![
+            FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Windows),
+            FingerprintProfile::new(BrowserProfile::Firefox, OsProfile::Linux),
+        ];
 
-        let error = owner.start(None, Vec::new(), 0).expect_err("runtime is required");
+        let error = owner.start(Some(config), profiles, 1).expect_err("runtime is required");
 
         assert!(error.contains("active Tokio runtime"));
         assert_eq!(owner.worker_count(), 0);
@@ -449,7 +351,7 @@ mod runtime_owner_tests {
 
     #[tokio::test]
     async fn profile_rotation_is_cancelled_and_joined() {
-        let owner = Arc::new(StealthRuntimeOwner::new(RealityConfig::default()).unwrap());
+        let owner = Arc::new(StealthRuntimeOwner::new());
         let config = Arc::new(std::sync::Mutex::new(StealthConfig::default()));
         let profiles = vec![
             FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Windows),
@@ -463,29 +365,5 @@ mod runtime_owner_tests {
         assert_eq!(owner.worker_count(), 0);
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert_eq!(config.lock().unwrap().initial_browser, before);
-    }
-
-    #[tokio::test]
-    async fn reality_refresh_is_bounded_and_cancellable() {
-        let owner = Arc::new(
-            StealthRuntimeOwner::new(RealityConfig {
-                enabled: true,
-                cover_host: "192.0.2.1".to_string(),
-                cache_ttl: 1,
-                ..RealityConfig::default()
-            })
-            .unwrap(),
-        );
-        owner.start(None, Vec::new(), 0).unwrap();
-        tokio::task::yield_now().await;
-        let result = tokio::time::timeout(
-            Duration::from_secs(1),
-            owner.shutdown(STEALTH_RUNTIME_SHUTDOWN_TIMEOUT),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(result.workers_joined, 1);
-        assert_eq!(owner.worker_count(), 0);
     }
 }

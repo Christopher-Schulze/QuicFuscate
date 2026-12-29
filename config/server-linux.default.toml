@@ -83,11 +83,11 @@ mode = "performance"
 # - manual:       operator picks each flag and the payload cipher.
 # dynamic_wire_image = "stealth"   # "stealth" (default) or "performance"; only for mode = "dynamic"
 
-# Hosts that receive probe traffic without a valid tunnel secret. Not limited to
-# manual mode: a non-empty list enables the fallback, "dynamic" enables it even
-# with an empty list. "Stealth MAX" brings a built-in list. --cover-target and
-# --disable-cover override this key. The certificate relation is not checked.
-# reality_cover_targets = []      # cover hosts whose certificate this hop presents/relays
+# Cover host for senders without a QKey, for example the scanner of a censor. They
+# are relayed to the first entry and get its genuine answers. Use a host that speaks
+# HTTP/3 and that you own or may relay to. Without an entry there is no relay.
+# --cover-target and --disable-cover override this key.
+# reality_cover_targets = ["www.example.com:443"]
 
 # Per-feature settings. The mode name alone gives the full mode. A key you write
 # overrides exactly this one value of the mode preset, and a command-line flag
@@ -217,27 +217,6 @@ lock_blocks = true
 # Required production mode: abort before TLS/service readiness if process-wide
 # locking cannot be established.
 memory_lock_failure_policy = "fail-closed"
-
-# ==============================================================================
-# REALITY-GRADE TLS MIMIKRY (TODO-415 Phase 1)
-# ==============================================================================
-# When enabled, the server caches TLS handshake material from a cover site
-# and replays it to clients/probes, making the proxy indistinguishable from
-# the real cover site at the TLS layer (similar to XTLS-Reality).
-#
-# Env overrides:
-#   QUICFUSCATE_REALITY_ENABLED=true/false
-#   QUICFUSCATE_REALITY_COVER_HOST=www.cloudflare.com
-#   QUICFUSCATE_REALITY_COVER_PORT=443
-#   QUICFUSCATE_REALITY_CACHE_TTL=3600
-#   QUICFUSCATE_REALITY_FALLBACK_SYNTHETIC=true
-
-# [reality]
-# enabled = false
-# cover_host = "www.cloudflare.com"
-# cover_port = 443
-# cache_ttl = 3600
-# fallback_to_synthetic = true
 
 # ==============================================================================
 # DDoS PROTECTION: SUSTAINED ADMISSION, GEOIP, AND BLACKLIST

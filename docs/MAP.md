@@ -15,7 +15,7 @@ Current task status and evidence ownership are canonical only in `docs/todo.md`,
 
 ## System Overview
 
-QuicFuscate is a Cargo workspace with one product package, 31 leaf crates, two Svelte applications and a Tauri host.
+QuicFuscate is a Cargo workspace with one product package, 30 leaf crates, two Svelte applications and a Tauri host.
 
 ```text
  quicfuscate CLI      desktop app (Tauri)      embedded engine user
@@ -89,9 +89,9 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | 7 | QUIC version | ordered v2/v1 policy -> `crates/qf-transport-version` -> `src/transport/packet/version_negotiation.rs` -> authenticated check in `src/transport/connection/lifecycle/tls_and_crypto.rs` |
 | 8 | Recovery and congestion | `src/transport/connection/` -> `crates/qf-transport-recovery` -> `crates/qf-transport-cc`. `OutboundPacer` in `src/core/connection/types.rs` gates emission |
 | 9 | FEC control | ACK and loss feedback from transport -> `src/core/` -> `AdaptiveFec` in `crates/qf-fec`. Mode changes on a live connection go through `QuicFuscateEngine::set_fec_mode` |
-| 10 | Brain | observer callbacks -> `StealthBrain` in `src/brain.rs` -> `reality_armed` in `crates/qf-stealth`. Output is limited to the ACK threshold and the MASQUE/REALITY preference |
+| 10 | Brain | observer callbacks -> `StealthBrain` in `src/brain.rs` -> `reality_armed` in `crates/qf-stealth`. Output is limited to the ACK threshold and the MASQUE preference |
 | 11 | Stealth profile | `StealthConfig` -> `StealthManager` in `src/stealth/manager.rs`, frozen per connection. `StealthRuntimeOwner` in `src/stealth/runtime.rs` owns the shared background workers |
-| 12 | Probe fallback | receive failure before AEAD opening -> `StealthManager::handle_fallback` -> cached cover flight or `RealityProxy` in `crates/qf-reality` -> `poll_fallback` in the send path |
+| 12 | Probe relay | `LiveServerState::relay_probe` in both server receive loops -> `src/implementations/server/probe_relay.rs` -> cover host -> server socket |
 | 13 | 0-RTT replay | single-use rustls tickets plus the shared `StrikeRegister` in `crates/qf-transport-anti-replay`, checked in `src/transport/connection/recv.rs` before the packet number is accepted |
 | 14 | Client assignment | `crates/qf-control-plane` capsule -> `IoDriver::negotiate_assignment` -> TUN opens with the assigned addresses and MTU |
 | 15 | Circuits | `CircuitConfig` in `crates/qf-engine-types/src/circuit.rs` -> `src/implementations/client/circuit_runtime.rs`, one QUIC session per hop. The relay side is `src/implementations/server/masque_relay.rs` |
@@ -157,7 +157,6 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-metrics` | bounded HTTP server for telemetry text |
 | `qf-pki` | CA hierarchy, server certificate creation and reuse; library only, the server does not call it |
 | `qf-privilege` | privilege drop and verification |
-| `qf-reality` | probe relay and cached cover handshake |
 | `qf-simd` | architecture-specific SIMD kernels |
 | `qf-stealth` | personas, stealth configuration, wire budget, cover traffic, probe detection |
 | `qf-telemetry` | counters, gauges and text export |
@@ -206,7 +205,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 |-- assets/              logo; web-admin/ is generated and ignored
 |-- benches/             Criterion benchmarks
 |-- config/              sample and default configuration, pinned tool versions
-|-- crates/              34 leaf crates
+|-- crates/              30 leaf crates
 |-- docs/                DOCUMENTATION.md, MAP.md, CONTRIBUTING.md
 |-- examples/            Rust examples
 |-- packages/            shared frontend packages

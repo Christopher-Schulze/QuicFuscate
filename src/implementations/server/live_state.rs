@@ -37,6 +37,7 @@ pub struct LiveServerState {
     /// Present only when the runtime fans RX across N>1 shards.
     pub(super) shard_router: Option<Arc<ShardRouter>>,
     next_stats_log: Instant,
+    probe_relay: super::probe_relay::ProbeRelay,
     /// Reused snapshot of client addresses for the per-tick flush loop;
     /// taken with `mem::take` so iteration can call `&mut self` methods.
     key_addrs_scratch: Vec<SocketAddr>,
@@ -507,6 +508,7 @@ impl LiveServerState {
             revocation_manager,
             qkey_tracker,
             next_stats_log: clock.now(),
+            probe_relay: Default::default(),
             key_addrs_scratch: Vec::new(),
             #[cfg(feature = "rate_limiter")]
             blacklist_sync: BlacklistSyncOwner::new_with_clock(&clock),
@@ -561,6 +563,7 @@ impl LiveServerState {
             shard_id,
             shard_router: Some(router),
             next_stats_log: self.clock.now(),
+            probe_relay: Default::default(),
             key_addrs_scratch: Vec::new(),
             #[cfg(feature = "rate_limiter")]
             blacklist_sync: BlacklistSyncOwner {
@@ -615,6 +618,66 @@ impl LiveServerState {
     #[cfg(feature = "rate_limiter")]
     pub(crate) fn geoip_status(&self) -> crate::implementations::server::limits::GeoIpStatus {
         self.domain.geoip_status()
+    }
+
+    /// Pass a sender that belongs to no client and names no valid QKey to the cover
+    /// host. Returns whether the packet is done.
+    pub(super) fn relay_probe(
+        &self,
+        socket: &Arc<tokio::net::UdpSocket>,
+        from: SocketAddr,
+        packet: &[u8],
+        qkeys: &std::sync::Mutex<QKeyRegistry>,
+        settings: &std::sync::Mutex<qf_engine_types::StealthSettings>,
+    ) -> bool {
+        if !require_qkey_for_new_clients()
+            || self.clients.contains_key(&from)
+            || find_live_client_by_dcid(&self.clients, from, packet).is_some()
+        {
+            return false;
+        }
+        let settings = settings.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(cover) = super::probe_relay::cover_host(&settings) else {
+            return false;
+        };
+        drop(settings);
+        if self.names_valid_qkey(from.ip(), packet, qkeys) {
+            return false;
+        }
+        self.probe_relay.forward(socket, &cover, from, packet);
+        true
+    }
+
+    /// Whether an Initial names a QKey of this server, directly or in the token of
+    /// a Retry.
+    fn names_valid_qkey(
+        &self,
+        ip: IpAddr,
+        packet: &[u8],
+        qkeys: &std::sync::Mutex<QKeyRegistry>,
+    ) -> bool {
+        let Ok((header, _)) = crate::transport::packet::parse_header(packet, 0) else {
+            return false;
+        };
+        if header.ty != crate::transport::PacketType::Initial {
+            return false;
+        }
+        let Some(token) = header.token else {
+            return false;
+        };
+        #[cfg(feature = "rate_limiter")]
+        if crate::implementations::server::ddos::RetryTokenManager::is_retry_token(&token) {
+            return self
+                .retry_token_manager
+                .as_ref()
+                .is_some_and(|manager| manager.validate(&token, ip, &header.dcid).is_ok());
+        }
+        #[cfg(not(feature = "rate_limiter"))]
+        let _ = ip;
+        let mut qkeys = qkeys.lock().unwrap_or_else(|error| error.into_inner());
+        qkeys
+            .lookup_initial_id_token(&token)
+            .is_some_and(|record| !self.revocation_manager.is_revoked(&record.id))
     }
 
     #[cfg(feature = "rate_limiter")]

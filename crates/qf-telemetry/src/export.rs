@@ -307,6 +307,8 @@ pub fn export_telemetry_text() -> String {
         );
     } // end fec
 
+    let _ = writeln!(out, "quicfuscate_probe_relay_sessions_total {}", PROBE_RELAY_SESSIONS.get());
+
     // MASQUE
     let _ = writeln!(out, "quicfuscate_masque_active {}", get(&MASQUE_ACTIVE));
     let _ = writeln!(out, "quicfuscate_masque_hint {}", get(&MASQUE_HINT));

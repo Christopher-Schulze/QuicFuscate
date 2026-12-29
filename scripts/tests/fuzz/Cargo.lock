@@ -2240,19 +2240,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qf-reality"
-version = "0.6.1"
-dependencies = [
- "log",
- "parking_lot",
- "qf-common",
- "rustls-native-certs",
- "tokio",
- "tokio-rustls",
- "webpki-roots 0.26.11",
-]
-
-[[package]]
 name = "qf-simd"
 version = "0.6.1"
 dependencies = [
@@ -2417,7 +2404,6 @@ dependencies = [
  "qf-metrics",
  "qf-pki",
  "qf-privilege",
- "qf-reality",
  "qf-simd",
  "qf-stealth",
  "qf-telemetry",

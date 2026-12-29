@@ -1874,12 +1874,6 @@ mod assignment_close_tests {
             "assignment ended before fault injection after draining {drained_before_error} packets"
         );
 
-        let manager = connection.lock().physical().stealth_manager();
-        manager
-            .reality_proxy
-            .as_ref()
-            .expect("configured Reality proxy")
-            .send_cached_response(server_addr, b"queued cover response".to_vec());
         let frame = crate::transport::Frame::Crypto {
             offset: 65_536,
             data: std::borrow::Cow::Borrowed(b"x"),
@@ -1901,10 +1895,8 @@ mod assignment_close_tests {
         assert_eq!(
             local_error,
             Some(crate::error::ConnectionError::CryptoBufferExceeded),
-            "assignment={result:?}, closed={closed}, fallback_invocations={}",
-            manager.fallback_invocations_for_test()
+            "assignment={result:?}, closed={closed}"
         );
-        assert_eq!(manager.fallback_invocations_for_test(), 0);
 
         let close_length =
             tokio::time::timeout(Duration::from_secs(1), server_socket.recv(&mut packet))
@@ -1921,7 +1913,6 @@ mod assignment_close_tests {
             server.conn.remote_error(),
             Some(crate::error::ConnectionError::PeerConnectionClosed { error_code: 0x0d, .. })
         ));
-        assert_eq!(manager.poll_fallback().expect("cover retained").data, b"queued cover response");
         assert!(tokio::time::timeout(Duration::from_millis(30), server_socket.recv(&mut packet))
             .await
             .is_err());

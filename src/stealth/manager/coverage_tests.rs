@@ -60,8 +60,6 @@ mod stealth_coverage_tests {
         assert!(m.flow_shaper.is_some());
         assert!(m.cover_traffic.is_some());
         assert!(m.cover_header_emission_allowed());
-        // Reality proxy enabled in Intelligent mode
-        assert!(m.reality_proxy.is_some());
     }
 
     #[test]
@@ -81,18 +79,6 @@ mod stealth_coverage_tests {
         assert!(m.flow_shaper.is_some());
         assert!(m.cover_traffic.is_some());
         assert!(m.cover_targets.is_some());
-        // StealthMax presets populate Reality cover targets (TODO-1048), so the
-        // probe-fallback relay is armed for this mode.
-        assert!(m.reality_proxy.is_some());
-    }
-
-    #[test]
-    fn cover_cache_is_none_when_reality_disabled() {
-        // QUICFUSCATE_REALITY_ENABLED defaults to false, so the cover cache
-        // should not be initialized.
-        let m = make_manager(StealthConfig::dynamic());
-        assert!(m.cover_cache.is_none(), "cover_cache should be None when reality is disabled");
-        assert!(m.cover_handshake_material().is_none(), "no material when cache is absent");
     }
 
     #[test]

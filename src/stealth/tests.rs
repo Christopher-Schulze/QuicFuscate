@@ -54,7 +54,6 @@ fn stealth_manager_constructs_without_a_tokio_runtime() {
     );
 
     assert_eq!(manager.mode(), StealthMode::Dynamic);
-    assert!(manager.reality_proxy.is_some());
 }
 
 #[test]

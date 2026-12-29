@@ -232,10 +232,7 @@ impl ClientRuntime {
             )
             .map_err(|error| EngineError::Config(format!("memory pool: {error}")))?,
         );
-        let stealth_runtime =
-            Arc::new(StealthRuntimeOwner::from_env().map_err(|error| {
-                EngineError::Config(format!("Invalid Reality config: {error}"))
-            })?);
+        let stealth_runtime = Arc::new(StealthRuntimeOwner::new());
 
         Ok(Self {
             config,
@@ -303,17 +300,11 @@ impl ClientRuntime {
 
         let runtime_owner = match self.stealth_runtime.as_ref() {
             Some(owner) if !owner.is_shutdown() => owner.clone(),
-            _ => match StealthRuntimeOwner::from_env() {
-                Ok(owner) => {
-                    let owner = Arc::new(owner);
-                    self.stealth_runtime = Some(owner.clone());
-                    owner
-                }
-                Err(error) => {
-                    self.state = ClientState::Error;
-                    return Err(EngineError::Config(format!("Invalid Reality config: {error}")));
-                }
-            },
+            _ => {
+                let owner = Arc::new(StealthRuntimeOwner::new());
+                self.stealth_runtime = Some(owner.clone());
+                owner
+            }
         };
 
         let stealth_config =

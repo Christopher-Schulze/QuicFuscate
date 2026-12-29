@@ -36,18 +36,7 @@ pub struct StealthManager {
     intelligent_level_hints: Arc<qf_transport_types::IntelligentLevelHints>,
     /// Optimization manager for memory pools
     _optimization_manager: Arc<OptimizationManager>,
-    /// Reality Fallback Proxy for active probe handling
-    pub(crate) reality_proxy: Option<Arc<crate::reality::RealityProxy>>,
-    /// Receiver for upstream responses (Reality Fallback)
-    pub(crate) fallback_rx:
-        Arc<Mutex<tokio::sync::mpsc::Receiver<crate::reality::FallbackResponse>>>,
-    #[cfg(test)]
-    fallback_invocations: AtomicUsize,
-    /// Cover handshake cache for reality-grade TLS mimikry (TODO-415).
-    /// When enabled, holds cached TLS handshake material from a cover site
-    /// that can be replayed to probes for byte-identical mimikry.
-    pub(crate) cover_cache: Option<Arc<crate::reality::CoverHandshakeCache>>,
-    /// Shared runtime owner for background Reality and profile workers.
+    /// Shared runtime owner of the profile worker.
     _background_owner: Option<Arc<StealthRuntimeOwner>>,
 }
 
@@ -150,50 +139,6 @@ impl StealthManager {
             None
         };
 
-        // REALITY PROXY INITIALIZATION (TODO-1048): the probe fallback relays
-        // to cover targets whenever Dynamic mode or explicit cover targets are
-        // configured. StealthMax presets populate the target list; other modes
-        // opt in by setting stealth.reality_cover_targets.
-        let (tx, rx) = tokio::sync::mpsc::channel(128);
-        let reality_proxy = if config.dynamic_enabled || !config.reality_cover_targets.is_empty() {
-            Some(Arc::new(crate::reality::RealityProxy::new_with_targets(
-                tx,
-                &env_snapshot,
-                &config.reality_cover_targets,
-            )))
-        } else {
-            None
-        };
-
-        if let (Some(owner), Some(proxy)) = (runtime_owner.as_ref(), reality_proxy.as_ref()) {
-            owner.register_reality_proxy(proxy);
-        }
-
-        if reality_proxy.is_some() {
-            log::info!("Reality Proxy (Reverse Proxy) initialized for Active Probe fallback.");
-        }
-
-        // COVER HANDSHAKE CACHE INITIALIZATION (TODO-415)
-        // Runtime-owned managers share one cache. Direct constructors keep a
-        // local cache without spawning an unowned worker.
-        let cover_cache = runtime_owner
-            .as_ref()
-            .and_then(|owner| owner.cover_cache())
-            .or_else(|| {
-                let reality_config =
-                    crate::reality::RealityConfig::from_env_with_snapshot(&env_snapshot);
-                if reality_config.enabled {
-                    log::info!(
-                        "Cover handshake cache initialized for {} (TTL={}s) without a runtime worker",
-                        reality_config.cover_host,
-                        reality_config.cache_ttl
-                    );
-                    Some(Arc::new(crate::reality::CoverHandshakeCache::new(reality_config)))
-                } else {
-                    None
-                }
-            });
-
         let intelligent_level_hints = Arc::new(qf_transport_types::IntelligentLevelHints::new());
 
         Self {
@@ -217,11 +162,6 @@ impl StealthManager {
             )),
             intelligent_level_hints,
             _optimization_manager: optimization_manager,
-            reality_proxy,
-            fallback_rx: Arc::new(Mutex::new(rx)),
-            #[cfg(test)]
-            fallback_invocations: AtomicUsize::new(0),
-            cover_cache,
             _background_owner: runtime_owner,
         }
     }
@@ -1013,62 +953,5 @@ impl StealthManager {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.maybe_escalate_masque_intelligent();
-    }
-
-    /// Forwards an invalid/probe packet to the Reality Proxy.
-    ///
-    /// When reality-grade TLS mimikry is enabled (TODO-415) and the cover cache
-    /// has fresh material, the probe is served the cached cover-site ServerHello
-    /// directly - no upstream relay needed. Otherwise, falls back to the
-    /// `RealityProxy` relay path.
-    pub(crate) fn handle_fallback(&self, packet: &[u8], source: std::net::SocketAddr) {
-        #[cfg(test)]
-        self.fallback_invocations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // Phase 1 (TODO-415): serve cached cover material directly to probes.
-        if let Some(material) = self.cover_handshake_material() {
-            log::debug!(
-                "Serving cached cover handshake ({} bytes) to probe from {}",
-                material.server_hello.len(),
-                source
-            );
-            if let Some(proxy) = &self.reality_proxy {
-                // Phase 3 (TODO-415): serve the full cached TLS flight (ServerHello +
-                // encrypted flight) directly to probes. This is byte-identical to
-                // what the real cover site would return - the probe sees a valid
-                // TLS 1.3 handshake response but cannot complete the key exchange
-                // (no private key), exactly matching the XTLS-Reality approach.
-                // Synchronous try_send - no tokio::spawn needed per probe.
-                let raw_flight = material.raw_flight.clone();
-                proxy.send_cached_response(source, raw_flight);
-            }
-            return;
-        }
-        if let Some(proxy) = &self.reality_proxy {
-            proxy.forward_probe(packet, source);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fallback_invocations_for_test(&self) -> usize {
-        self.fallback_invocations.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Returns cached cover-site TLS handshake material if reality-grade mimikry
-    /// is enabled and the cache has fresh material. Returns `None` if disabled,
-    /// cache empty, or material stale - caller should fall back to synthetic TLS.
-    pub(crate) fn cover_handshake_material(
-        &self,
-    ) -> Option<std::sync::Arc<crate::reality::CoverMaterial>> {
-        self.cover_cache.as_ref()?.get()
-    }
-
-    /// Polls for upstream responses to route back to the scanner.
-    pub(crate) fn poll_fallback(&self) -> Option<crate::reality::FallbackResponse> {
-        if let Ok(mut rx) = self.fallback_rx.try_lock() {
-            if let Ok(resp) = rx.try_recv() {
-                return Some(resp);
-            }
-        }
-        None
     }
 }

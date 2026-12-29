@@ -182,10 +182,7 @@ impl ServerRuntime {
 
         let domain = SharedServerDomain::try_new_with_clock(&server_config, &clock)
             .map_err(EngineError::Config)?;
-        let stealth_runtime =
-            Arc::new(StealthRuntimeOwner::from_env().map_err(|error| {
-                EngineError::Config(format!("Invalid Reality config: {error}"))
-            })?);
+        let stealth_runtime = Arc::new(StealthRuntimeOwner::new());
 
         Ok(Self {
             clock: clock.clone(),
@@ -636,9 +633,7 @@ impl ServerRuntime {
         }
 
         if self.stealth_runtime.is_shutdown() {
-            self.stealth_runtime = Arc::new(StealthRuntimeOwner::from_env().map_err(|error| {
-                EngineError::Config(format!("Invalid Reality config: {error}"))
-            })?);
+            self.stealth_runtime = Arc::new(StealthRuntimeOwner::new());
         }
 
         self.set_state(ServerState::Starting);

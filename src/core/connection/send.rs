@@ -523,27 +523,6 @@ impl QuicFuscateConnection {
             }
         }
 
-        // --- REALITY FALLBACK RESPONSE POLLING ---
-        // Check if there are any responses from upstream to send back (bypass stealth scheduler)
-        if let Some(resp) = self.stealth_manager.poll_fallback() {
-            if buf.len() < resp.data.len() {
-                return Err(buffer_too_short());
-            }
-            buf[..resp.data.len()].copy_from_slice(&resp.data);
-            return Ok((
-                resp.data.len(),
-                crate::transport::SendInfo {
-                    from: self.local_addr,
-                    to: self.peer_addr,
-                    at: now,
-                    congestion_controlled: false,
-                    path_control: false,
-                    bulk_only: false,
-                    fec: FecRole::None,
-                },
-            ));
-        }
-
         // --- ASYNC STEALTH SCHEDULER ---
         // If we are currently throttled by the StealthManager (Brain), yield immediately.
         //

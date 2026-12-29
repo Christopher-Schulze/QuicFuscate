@@ -214,13 +214,13 @@ mode = "dynamic"
 # apply to all other modes.
 # dynamic_wire_image = "stealth"
 
-# Reality cover targets - hosts or host:port entries that receive probe traffic
-# without a valid tunnel secret. Not limited to manual mode: a non-empty list
-# enables the fallback, and "dynamic" enables it even with an empty list
-# (built-in targets). "Stealth MAX" brings a built-in list, and an empty list here
-# switches it off. --cover-target and --disable-cover override this key.
-# List only hosts whose certificate this hop legitimately presents or relays.
-# This is not checked, so a wrong entry gives an SNI/certificate mismatch.
+# Cover targets, as host or host:port.
+# Server: senders without a QKey, for example the scanner of a censor, are relayed to
+# the first entry and get its genuine answers. Without an entry there is no relay.
+# Client: names used for cover requests inside the encrypted connection.
+# "Stealth MAX" brings a client list; an empty list here switches it off.
+# --cover-target and --disable-cover override this key. List only hosts that you own
+# or may relay to.
 # The old enable_domain_fronting flag was removed in TODO-1048: setting it to
 # true is a configuration error because it produced such mismatches.
 # reality_cover_targets = ["cover.example.com:443"]

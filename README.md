@@ -66,14 +66,14 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
 
 ## Highlights
 - Censorship-resistant runtime with browser-grade traffic observables
-  (rustls-backed RealTLS, HTTP/3/QPACK shaping, Reality cover targets, DoH, profile-coherent timing/padding; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists)
+  (rustls-backed RealTLS, HTTP/3/QPACK shaping, cover targets, DoH, profile-coherent timing/padding; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists)
 - Adaptive SIMD dispatch (AVX2/AVX-512/NEON) with runtime CPU feature detection for optimal performance paths
 - Handshake and stealth modes use rustls AES-128-GCM. `off` and `performance` pin libaegis AEGIS-128L for the post-auth payload. `manual` can choose either.
   PFS by default via ephemeral X25519 key exchange
 - Adaptive FEC: a sliding-window code over GF(2^8) that costs nothing on a clean link and adapts its repair rate to the measured loss
 - Zero-copy I/O with tunable memory pool and optional io_uring UDP fast path (Linux)
-- Active-probe mitigation with detector-driven escalation and Reality fallback proxying to avoid protocol disclosure under active scans
-- Adaptive StealthBrain control loop for the ACK policy and the MASQUE and Reality preference
+- Active-probe mitigation: senders without a QKey are relayed to a cover host of your choice and get its genuine QUIC answers
+- Adaptive StealthBrain control loop for the ACK policy and the MASQUE preference
 - Server-authoritative control plane: Admin Web/API issues and revokes QKeys; server-side enforcement applies embedded stealth/FEC policy at runtime
 - Modular script suite: build/utils, test runners (incl. fuzz), benchmarks (Criterion, FEC CSV),
   TLS fingerprint verification, and in-tree tooling (no external quiche dependency)
@@ -123,7 +123,7 @@ Rule of thumb:
 ### Stealth Techniques
 - **Curated Browser Fingerprints**: Curated browser/OS persona metadata (Chrome, Firefox, Safari, Edge) drives the real rustls ClientHello; deterministic in-memory metadata remains available for compatibility and audit inspection without an on-disk profile requirement<br>
 - **Native TLS handshake profile selection**: Applies fingerprint-aligned TLS profiles to the real rustls handshake<br>
-- **Reality Cover Targets**: Probe traffic without a valid tunnel secret is answered from a cached cover-site handshake or relayed to a configured cover host
+- **Cover Host**: Senders without a valid QKey are relayed to the configured cover host and see its genuine answers
   - Domain fronting is removed. The client SNI comes from the QKey or the configuration<br>
   - Risk/Tradeoff: a target the hop cannot serve or relay produces relay failures, not a certificate mismatch<br>
 - **HTTP/3 Masquerading**: Disguises traffic as standard HTTP/3 web traffic
@@ -135,7 +135,7 @@ Rule of thumb:
 - **DNS-over-HTTPS (DoH)**: Resolves DNS via HTTPS to hide queries from on-path resolvers<br>
 - **Encrypted Client Hello (ECH)**: On the shared outer hop, the client reads the ECHConfigList from the hop's DNS HTTPS record over the same DoH path and lets rustls encrypt the inner ClientHello; absent a record, nothing is emitted (HPKE via `qf-hpke`, pure-Rust `hpke-rs` backend - no C toolchain)<br>
 - **QPACK Header Shaping**: Encodes persona-shaped HTTP/3 headers with QPACK<br>
-- **Active Probe Detection + Reality Fallback**: Detects probe-like traffic patterns and relays suspicious flows through a legitimate upstream path to preserve realistic network behavior under active scanning<br>
+- **Active Probe Relay**: A scanner reaches the configured cover host through the server address and never sees a QuicFuscate answer<br>
 - **Profile Cycling**: Optional rotation across browser/OS profiles. A new profile applies to the next connection, never to a running one<br>
 - **Cross-Layer Profile Coherence**: One active browser/OS profile coordinates TLS handshake selection, HTTP/3/QPACK shaping, MASQUE behavior, and cover-target selection for a homogeneous observable fingerprint<br>
 - **Spin Bit Controls**: Configuration-level controls exist; runtime wiring is currently partial and intentionally gated
@@ -160,7 +160,7 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 ### Adaptive Runtime Intelligence (StealthBrain)
 - **Telemetry-Driven Policy Engine**: Consumes ACK delay windows, ECN, delivery/loss dynamics, IAT/size divergence, and reorder signals to adapt transport and stealth behavior in real time<br>
 - **ACK Policy Optimization**: Adjusts the ACK threshold with cooldowns and step limits to avoid oscillation<br>
-- **Cross-Layer Hints**: Emits the MASQUE and Reality preference. Packet shape is fixed per connection<br>
+- **Cross-Layer Hints**: Emits the MASQUE preference. Packet shape is fixed per connection<br>
 - **Escalation Coordination**: Feeds probe pressure into the stealth escalation gates. The cover schedule is fixed when the connection starts
 
 ### Server-Authoritative Control Plane (QKey + Admin Web)
@@ -193,7 +193,7 @@ flowchart LR
   transport["transport/\nconnection, packet, recovery, cc/, h3, anti_replay"]
   stealth["stealth/ + qftls.rs\nStealth, Native TLS profile injection"]
   data["crypto/ + fec\nAEAD, key exchange, adaptive sliding-window FEC"]
-  control["brain.rs + reality.rs + engine/\nPolicy loop, probe fallback, control-plane API"]
+  control["brain.rs + engine/\nPolicy loop, control-plane API"]
   runtime["implementations/ + optimize/\nRuntime wiring, SIMD, memory, telemetry"]
 
   apps --> core
@@ -283,8 +283,8 @@ Development focuses on hardening and operational validation across all runtime s
 QuicFuscate uses a modular, consolidated layout:
 - `src/core.rs` (QUIC session and I/O), `src/crypto/` (AEAD and handshake glue),
 - `crates/qf-fec/` (controller, encoder, receiver, field arithmetic),
-- `src/stealth/` (DoH, HTTP/3 masquerading, fingerprinting, Reality cover-target rotation, QPACK helpers, active-probe detection).
-- `src/reality.rs` (probe-time fallback proxying that preserves realistic upstream responses under active scanning).
+- `src/stealth/` (DoH, HTTP/3 masquerading, fingerprinting, cover-target rotation, QPACK helpers, active-probe detection).
+- `src/implementations/server/probe_relay.rs` (relays senders without a QKey to the cover host).
 - `src/qftls.rs` (RealTLS rustls provider).
 - `src/engine/` (embedded control plane API: lifecycle, commands/events, stats, runtime orchestration).
 - `src/implementations/` (client/server runtime wiring, admin HTTP, QKey registry, platform integration).
@@ -300,8 +300,8 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 | Encryption          | rustls AES-128-GCM. `off` and `performance` use libaegis AEGIS-128L for the post-auth payload. `manual` can select either |
 | Key Exchange        | X25519 (ephemeral); Perfect Forward Secrecy by default                      |
 | Error Correction    | Adaptive sliding-window FEC over GF(2^8)                                   |
-| Stealth/Obfuscation | rustls-backed RealTLS, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
-| Adaptive Intelligence | StealthBrain policy engine (ACK threshold, MASQUE and Reality preference) |
+| Stealth/Obfuscation | rustls-backed RealTLS, HTTP/3/QPACK shaping, cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe relay to a cover host; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
+| Adaptive Intelligence | StealthBrain policy engine (ACK threshold, MASQUE preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
 | Platforms           | Linux, macOS, Windows                                                      |
 | Architecture        | x86_64, ARM64                                                              |
@@ -433,7 +433,7 @@ Important flags (selection):
   --fec-mode <mode>       FEC mode (auto|off)
   --fec-config <path>     Load Adaptive FEC settings from TOML
   --doh-provider <url>    Custom DNS-over-HTTPS resolver
-  --cover-target <t>      Reality cover target, host or host:port (repeatable or comma-separated; --front-domain is a deprecated alias)
+  --cover-target <t>      Cover target, host or host:port (repeatable or comma-separated; --front-domain is a deprecated alias)
   --disable-doh           Disable DNS over HTTPS
   --split-tunnel          Route only the tunnel subnet (client; default is all traffic)
   --public-address <a>    Address clients dial, written into issued QKeys (server)

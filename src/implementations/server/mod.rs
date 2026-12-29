@@ -39,6 +39,7 @@ mod live_auth;
 mod live_state;
 pub mod masque_relay;
 pub mod metrics;
+mod probe_relay;
 mod qkey_issue;
 mod qkey_name;
 pub mod qkey_registry;
