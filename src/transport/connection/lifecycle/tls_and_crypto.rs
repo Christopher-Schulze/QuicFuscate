@@ -525,6 +525,7 @@ impl Connection {
         self.pending_probe_spaces.clear();
         self.stream_transmission_by_pn.clear();
         self.lost_stream_transmission_by_pn.clear();
+        self.sent_controls.clear();
         self.stream_retransmit_queue.clear();
         self.zero_rtt_streams.clear();
         self.zero_rtt_received_streams.clear();

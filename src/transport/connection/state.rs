@@ -165,6 +165,8 @@ pub struct Connection {
     // Reliable STREAM ownership. Packet maps hold compact transmission IDs while
     // payload bytes remain owned exactly once until any packet copy is ACKed.
     pub(super) stream_transmissions: HashMap<u64, StreamTransmission>,
+    /// Control frames of unacknowledged 1-RTT packets that a loss must not swallow.
+    pub(super) sent_controls: HashMap<u64, Vec<Frame<'static>>>,
     pub(super) stream_retransmit_queue: VecDeque<u64>,
     pub(super) stream_transmission_by_pn: BTreeMap<u64, u64>,
     pub(super) lost_stream_transmission_by_pn: BTreeMap<u64, Vec<u64>>,
