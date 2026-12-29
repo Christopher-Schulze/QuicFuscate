@@ -2,6 +2,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 use std::sync::atomic::AtomicBool;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -354,10 +355,32 @@ fn login_admin(addr: std::net::SocketAddr, password: &str) -> AdminLoginSession 
 }
 
 fn test_auth(password: &str, requires_password_change: bool) -> Option<Arc<RwLock<AdminAuth>>> {
-    Some(Arc::new(RwLock::new(
+    // Hash each common starting state once. Every server still owns its mutable copy and
+    // exercises the normal credential verification, update and session paths.
+    static STANDARD: OnceLock<AdminAuth> = OnceLock::new();
+    static CHANGE_REQUIRED: OnceLock<AdminAuth> = OnceLock::new();
+    let create = || {
         AdminAuth::new("admin".to_string(), password.to_string(), requires_password_change)
-            .expect("auth fixture"),
-    )))
+            .expect("auth fixture")
+    };
+    let auth = match (password, requires_password_change) {
+        ("123", false) => STANDARD.get_or_init(create).clone(),
+        ("123", true) => CHANGE_REQUIRED.get_or_init(create).clone(),
+        _ => create(),
+    };
+    Some(Arc::new(RwLock::new(auth)))
+}
+
+#[test]
+fn auth_fixtures_isolate_mutation_and_preserve_the_change_requirement() {
+    for required in [false, true] {
+        let first = test_auth("123", required).expect("first server");
+        first.write().user = "changed".to_owned();
+        let second = test_auth("123", required).expect("second server");
+        let state = second.read();
+        assert_eq!(state.user(), "admin");
+        assert_eq!(state.requires_password_change(), required);
+    }
 }
 
 fn test_sessions() -> Arc<Mutex<SessionStore>> {
