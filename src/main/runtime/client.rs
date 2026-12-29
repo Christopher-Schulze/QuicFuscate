@@ -275,7 +275,10 @@ pub(super) async fn run_client(
     // Without a configuration file the QKey names the mode, as in the desktop app.
     let qkey_mode = qkey
         .and_then(|raw| quicfuscate::engine::qkey::parse(raw.trim()).ok())
-        .and_then(|parsed| StealthMode::from_name(parsed.stealth?.trim()));
+        .and_then(|parsed| parsed.stealth)
+        .map(|name| StealthMode::from_qkey_name(&name))
+        .transpose()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
     let (fec_cfg, stealth_config, stealth_settings, opt_cfg, _) = load_runtime_profiles(
         config_path,
         fec_config,

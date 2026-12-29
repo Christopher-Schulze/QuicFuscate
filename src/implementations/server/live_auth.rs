@@ -347,7 +347,11 @@ pub fn apply_qkey_policy_overrides(
     let qkey_mode = record
         .stealth
         .as_deref()
-        .and_then(|name| qf_engine_types::StealthMode::from_name(name.trim()))
+        .and_then(|name| {
+            qf_engine_types::StealthMode::from_qkey_name(name)
+                .map_err(|error| log::warn!("the server keeps its own mode: {error}"))
+                .ok()
+        })
         .filter(|mode| *mode != settings.stealth.mode);
     if let Some(mode) = qkey_mode {
         let mut projected = settings.to_runtime_config_for_mode(mode).unwrap_or_else(|error| {

@@ -1309,16 +1309,7 @@ fn build_client_engine_config_with_circuit(
 
     // Apply server-issued QKey policy for connection behavior.
     if let Some(ref stealth) = qk.stealth {
-        let mode = stealth.trim();
-        cfg.stealth.mode = match mode {
-            "off" => quicfuscate::engine::StealthMode::Off,
-            "performance" => quicfuscate::engine::StealthMode::Performance,
-            "stealth" => quicfuscate::engine::StealthMode::Stealth,
-            "Stealth MAX" => quicfuscate::engine::StealthMode::StealthMax,
-            "manual" => quicfuscate::engine::StealthMode::Manual,
-            "dynamic" => quicfuscate::engine::StealthMode::Dynamic,
-            _ => quicfuscate::engine::StealthMode::Dynamic,
-        };
+        cfg.stealth.mode = quicfuscate::engine::StealthMode::from_qkey_name(stealth)?;
     }
     if let Some(ref fec) = qk.fec {
         let mode = fec.trim().to_ascii_lowercase();
@@ -2671,6 +2662,21 @@ mod tests {
                 cfg.stealth.to_runtime_config(&cfg.fingerprint_rotation).expect("runtime");
             assert_eq!(runtime, StealthConfig::from_mode(mode));
         }
+    }
+
+    #[test]
+    fn config_builder_keeps_the_level_of_old_qkeys_and_rejects_unknown_ones() {
+        let build = |stealth: &str| {
+            let qk = quicfuscate::engine::qkey::generate(
+                &quicfuscate::engine::qkey::QKeyConfig::new("127.0.0.1:4433", "example.com")
+                    .with_token(&"a".repeat(64))
+                    .with_stealth(stealth),
+            );
+            build_client_engine_config(&qk, None, None).map(|cfg| cfg.stealth.mode)
+        };
+        assert_eq!(build("max"), Ok(quicfuscate::engine::StealthMode::StealthMax));
+        assert_eq!(build("auto"), Ok(quicfuscate::engine::StealthMode::Dynamic));
+        assert!(build("turbo").is_err_and(|error| error.contains("'turbo'")));
     }
 
     #[test]

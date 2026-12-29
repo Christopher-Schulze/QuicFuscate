@@ -461,3 +461,17 @@ fn public_address_accepts_only_endpoints_a_client_can_dial() {
         assert!(error.to_string().contains("connection.public_address"), "{error}");
     }
 }
+
+#[test]
+fn a_qkey_of_an_old_release_keeps_its_stealth_level() {
+    for (name, mode) in [
+        ("Stealth MAX", StealthMode::StealthMax),
+        (" stealth ", StealthMode::Stealth),
+        ("max", StealthMode::StealthMax),
+        ("MAX", StealthMode::StealthMax),
+        ("auto", StealthMode::Dynamic),
+    ] {
+        assert_eq!(StealthMode::from_qkey_name(name), Ok(mode), "{name}");
+    }
+    assert!(StealthMode::from_qkey_name("turbo").unwrap_err().contains("'turbo'"));
+}

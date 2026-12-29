@@ -166,6 +166,21 @@ impl StealthMode {
             .find(|mode| mode.as_str() == name)
     }
 
+    /// The mode that a QKey names. Releases up to September 2026 issued `auto` and
+    /// `max` for today's `dynamic` and `Stealth MAX`.
+    pub fn from_qkey_name(name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        Self::from_name(name)
+            .or_else(|| match name.to_ascii_lowercase().as_str() {
+                "auto" => Some(Self::Dynamic),
+                "max" => Some(Self::StealthMax),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                format!("the QKey names the unknown stealth mode '{name}'; update QuicFuscate or request a new QKey")
+            })
+    }
+
     fn is_default(&self) -> bool {
         *self == Self::default()
     }

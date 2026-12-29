@@ -5,6 +5,8 @@ fn test_normalize_qkey_stealth_accepts_valid_presets() {
     assert_eq!(normalize_qkey_stealth(Some("Stealth MAX")).unwrap(), "Stealth MAX");
     assert_eq!(normalize_qkey_stealth(Some("manual")).unwrap(), "manual");
     assert_eq!(normalize_qkey_stealth(Some("off")).unwrap(), "off");
+    assert_eq!(normalize_qkey_stealth(Some("stealth")).unwrap(), "stealth");
+    assert_eq!(normalize_qkey_stealth(Some("performance")).unwrap(), "performance");
     assert_eq!(normalize_qkey_stealth(None).unwrap(), "dynamic");
 }
 
@@ -534,7 +536,7 @@ fn a_qkey_mode_gives_the_same_image_on_server_and_client() {
 fn a_qkey_without_a_known_mode_keeps_the_server_configuration() {
     let settings =
         qf_engine_types::StealthSettings::for_mode(qf_engine_types::StealthMode::StealthMax);
-    for stealth_name in [None, Some("auto")] {
+    for stealth_name in [None, Some("turbo")] {
         let record: QKeyRecord =
             serde_json::from_value(serde_json::json!({ "stealth": stealth_name }))
                 .expect("QKey record");

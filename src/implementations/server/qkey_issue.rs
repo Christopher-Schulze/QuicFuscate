@@ -224,13 +224,12 @@ pub(super) fn normalize_qkey_name(name: Option<&str>) -> Result<Option<String>, 
 
 pub(super) fn normalize_qkey_stealth(stealth: Option<&str>) -> Result<&'static str, String> {
     let stealth_raw = stealth.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("dynamic");
-    match stealth_raw {
-        "dynamic" => Ok("dynamic"),
-        "Stealth MAX" => Ok("Stealth MAX"),
-        "manual" => Ok("manual"),
-        "off" => Ok("off"),
-        _ => Err("Invalid stealth preset. Valid: dynamic, Stealth MAX, manual, off".to_string()),
-    }
+    qf_engine_types::StealthMode::from_name(stealth_raw).map(|mode| mode.as_str()).ok_or_else(
+        || {
+            "Invalid stealth preset. Valid: dynamic, stealth, Stealth MAX, performance, manual, off"
+                .to_string()
+        },
+    )
 }
 
 pub(super) fn normalize_qkey_fec(fec: Option<&str>) -> Result<&'static str, String> {

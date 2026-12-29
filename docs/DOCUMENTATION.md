@@ -1219,7 +1219,7 @@ The frontend is `apps/svelte-admin/`. The server delivers the built files from `
 | Configuration | Admin login, reload, drain and shutdown, stealth and FEC preset, manual stealth flags with cover targets, congestion control, MTU 1200 to 9000, QKey management, reference guide |
 | Logs | Live log with logging mode, copy, rotate and clear |
 
-- Stealth presets are `dynamic`, `performance`, `stealth`, `Stealth MAX`, `manual` and `off`. QKeys accept only `dynamic`, `Stealth MAX`, `manual` and `off`.
+- Stealth presets are `dynamic`, `performance`, `stealth`, `Stealth MAX`, `manual` and `off`. QKeys accept the same names; the panel offers `dynamic`, `Stealth MAX`, `manual` and `off`.
 - The panel edits the server TOML. Some keys have no effect on a CLI server, see [CLI Precedence over TOML](#cli-precedence-over-toml).
 - Status refreshes every 1.2 seconds, clients every 5 and metrics every 15 seconds while the page is visible.
 - Drain and shutdown need `QUICFUSCATE_ENABLE_ADMIN_SHUTDOWN=1`. Without it both routes return 404.
@@ -1456,7 +1456,7 @@ The config name is the only accepted spelling. `anti-dpi`, `auto`, `base` and `m
 
 `config/quicfuscate.toml` ships `dynamic`. `config/server-linux.default.toml` ships `performance`. A standalone client or server started without `--config` uses the `stealth` preset.
 
-QKeys carry the mode as a string. All six names are accepted by consumers, but the server issues only `dynamic`, `Stealth MAX`, `manual` and `off`. The desktop app maps an unknown value to `dynamic`. The server ignores an unknown value and keeps its own mode (TODO-1100). The standalone client with `--qkey` runs the stored mode when no `--config` is given. With a file, the mode of the file wins.
+QKeys carry the mode as a string. `auto` and `max` of older releases mean `dynamic` and `Stealth MAX`. Clients refuse a QKey with an unknown mode and name it. The server keeps its own mode in that case and logs a warning. The standalone client with `--qkey` runs the stored mode when no `--config` is given. With a file, the mode of the file wins.
 
 ### Stealth Preset Values
 
