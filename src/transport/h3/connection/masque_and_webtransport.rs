@@ -823,36 +823,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Build a compressed UDP capsule (custom type 0x21) when beneficial.
-    pub fn encode_udp_compress_capsule(
-        &self,
-        conn: &super::super::super::Connection,
-        payload: &[u8],
-    ) -> Option<Vec<u8>> {
-        let pol = crate::compress::global_policy_with_snapshot(conn.environment_snapshot());
-        if !pol.enabled || payload.len() < pol.min_len {
-            return None;
-        }
-        if !crate::compress::CompressionManager::looks_textual(payload) {
-            return None;
-        }
-        let rtt = conn.rtt().as_millis() as f32;
-        let bw = conn.delivery_rate();
-        let cm = crate::compress::CompressionManager::new(crate::compress::CompressionConfig {
-            min_len: pol.min_len,
-            max_level: pol.level,
-        });
-        if !cm.should_compress(payload.len(), rtt, 0.0, bw) {
-            return None;
-        }
-        let pool = conn.dgram_pool_or_global();
-        if let Some((blk, used)) = cm.compress_to_pool(&pool, payload) {
-            let capsule = Self::encode_capsule(0x21, &blk[..used]);
-            return Some(capsule);
-        }
-        None
-    }
-
     pub fn masque_established(&self, stream_id: u64) -> bool {
         self.streams.get(&stream_id).map(|st| st.masque_established).unwrap_or(false)
     }

@@ -624,7 +624,7 @@ The server must run with `--admin-socket`. The CLI connects to `/var/run/quicfus
 
 | Command | Effect |
 |---------|--------|
-| `status` | Server status. See the limitation below |
+| `status` | Version, uptime, clients, traffic and GeoIP state |
 | `clients` | List sessions with address, time and traffic |
 | `kick <id>` | Disconnect a session ID or remote address |
 | `block <ip>`, `unblock <ip>` | Change the live block list. Not written to disk, unlike the web panel |
@@ -632,9 +632,7 @@ The server must run with `--admin-socket`. The CLI connects to `/var/run/quicfus
 | `qkey` | Issue a QKey with preset `dynamic` and default lifetime |
 | `shutdown` | Drain and stop |
 
-Limitation: `status` currently fails with an unknown-field error, because the CLI rejects status fields that the server sends. Use `GET /api/status` until this is fixed.
-
-The protocol is one JSON line per direction. Requests are limited to 8 KiB, values to 256 bytes, and a client has 5 seconds to send. Responses are limited to 1 MiB. Unknown commands, unknown fields and malformed responses are errors with a nonzero exit code.
+The protocol is one JSON line per direction. Requests are limited to 8 KiB, values to 256 bytes, and a client has 5 seconds to send. Responses are limited to 1 MiB. Unknown commands, unknown request fields and malformed responses are errors with a nonzero exit code. The CLI ignores response fields it does not know.
 
 ## Configuration
 
@@ -1482,7 +1480,6 @@ The message `VPN heartbeat timed out` means that nothing arrived for the configu
 | 404 for drain or shutdown | Set `QUICFUSCATE_ENABLE_ADMIN_SHUTDOWN=1` |
 | Saved setting has no effect | It applies only to new connections, needs a restart, or a CLI flag wins. See [CLI Precedence over TOML](#cli-precedence-over-toml) |
 | `quicfuscate-ctl`: connection refused or no such file | Start the server with `--admin-socket` in a directory that the service account can write, and set the same path in `QUICFUSCATE_CTL_SOCKET` |
-| `quicfuscate-ctl status`: unknown field | Known limitation, see [Admin CLI quicfuscate-ctl](#admin-cli-quicfuscate-ctl) |
 
 ### Log Levels and Common Messages
 

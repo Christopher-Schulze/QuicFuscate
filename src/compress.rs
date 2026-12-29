@@ -6,9 +6,3 @@ pub use qf_compress::{
     set_global_policy, submit_sample, CompressionAnalysis, CompressionConfig, CompressionManager,
     CompressionPolicy, ContentClass,
 };
-
-pub(crate) fn global_policy_with_snapshot(
-    environment: &qf_common::env_utils::EnvSnapshot,
-) -> CompressionPolicy {
-    qf_compress::global_policy_with_snapshot(environment)
-}

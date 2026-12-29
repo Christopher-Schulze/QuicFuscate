@@ -1033,3 +1033,37 @@ fn raw_non_h3_stream_data_is_rejected() {
     let result = server_h3.poll(&mut server);
     assert!(matches!(result, Err(Error::ExcessiveLoad)));
 }
+
+#[test]
+fn body_bytes_arrive_unchanged_whatever_they_contain() {
+    let (mut client, mut server, recv_info, mut client_h3, mut server_h3) =
+        make_paired_h3_connections();
+    // No content type, like the tunnel fallback request.
+    let headers = [
+        Header::new(b":method", b"POST"),
+        Header::new(b":scheme", b"https"),
+        Header::new(b":authority", b"example.com"),
+        Header::new(b":path", b"/tun"),
+    ];
+    let text = b"plain text of an unencrypted transfer ".repeat(40);
+    let binary: Vec<u8> = (0..1280u32).map(|index| (index * 167 % 251) as u8).collect();
+    let bodies = [&text[..255], &text[..256], &text[..1250], &text[..1280], &binary[..]];
+
+    let mut packet = [0u8; 2048];
+    let mut chunk = [0u8; 4096];
+    for body in bodies {
+        // A long path used to change the body on its way.
+        client.rtt = std::time::Duration::from_millis(100);
+        let stream_id = client_h3.send_request(&mut client, &headers, false).expect("request");
+        assert_eq!(client_h3.send_body(&mut client, stream_id, body, true), Ok(body.len()));
+        let mut received = Vec::new();
+        for _ in 0..16 {
+            pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet);
+            while let Ok(Some(_)) = server_h3.poll(&mut server) {}
+            while let Ok(length @ 1..) = server_h3.recv_body(&mut server, stream_id, &mut chunk) {
+                received.extend_from_slice(&chunk[..length]);
+            }
+        }
+        assert!(received == body, "{} sent bytes, {} received bytes", body.len(), received.len());
+    }
+}

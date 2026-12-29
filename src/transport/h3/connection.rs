@@ -1,5 +1,4 @@
 use super::*;
-use crate::optimize::PooledBlock;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[cfg(test)]
@@ -595,78 +594,20 @@ impl Connection {
         if stream_state.fin_sent {
             return Err(Error::Done);
         }
-        // Adaptive compression - policy + content-type aware
-        let mut to_send = body;
-        let mut owned_buf: Option<(PooledBlock, usize)> = None;
-        // Policy & Dictionary
-        let pol = crate::compress::global_policy_with_snapshot(conn.environment_snapshot());
-        if pol.enabled {
-            // Extract content-type header from stream state
-            let ctype = stream_state._headers.iter().find_map(|h| {
-                if h.name() == b"content-type" {
-                    Some(String::from_utf8_lossy(h.value()).to_string())
-                } else {
-                    None
-                }
-            });
-            let looks_text = crate::compress::CompressionManager::looks_textual(body);
-            let should_try =
-                pol.allows_content_type(ctype.as_deref()) && (ctype.is_some() || looks_text);
-            if should_try && body.len() >= pol.min_len {
-                let rtt = conn.rtt().as_millis() as f32;
-                let bw = conn.delivery_rate();
-                let cm =
-                    crate::compress::CompressionManager::new(crate::compress::CompressionConfig {
-                        min_len: pol.min_len,
-                        max_level: pol.level,
-                    });
-                if cm.should_compress(body.len(), rtt, 0.0, bw) {
-                    // Dictionaries: try a matching dict; otherwise use the default compressor.
-                    if let Some(ct) = ctype.as_ref() {
-                        // Training hook.
-                        crate::compress::submit_sample(ct, body);
-                        crate::compress::maybe_train(ct);
-                        if let Some((dict, ver)) = crate::compress::get_dict(ct) {
-                            let pool = &crate::compress::body_pool();
-                            if let Some((blk, used)) = crate::compress::compress_with_dict(
-                                pool, body, pol.level, &dict, ver,
-                            ) {
-                                owned_buf = Some((blk, used));
-                            }
-                        } else {
-                            let pool = &crate::compress::body_pool();
-                            if let Some((blk, used)) = cm.compress_to_pool(pool, body) {
-                                owned_buf = Some((blk, used));
-                            }
-                        }
-                    } else {
-                        let pool = &crate::compress::body_pool();
-                        if let Some((blk, used)) = cm.compress_to_pool(pool, body) {
-                            owned_buf = Some((blk, used));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((blk, used)) = &owned_buf {
-            to_send = &blk[..*used];
-            // The RAII owner remains live until the transport has consumed the frame bytes.
-        }
         // DATA frame = type byte 0x00 + varint payload length, sent vectored so
         // the body never gets copied into a contiguous frame buffer.
         let mut frame_hdr = [0u8; 9];
         frame_hdr[0] = 0x00;
         let hdr_len =
-            1 + qf_transport_pn::varint::write_varint(to_send.len() as u64, &mut frame_hdr[1..])
+            1 + qf_transport_pn::varint::write_varint(body.len() as u64, &mut frame_hdr[1..])
                 .map_err(|_| Error::InternalError)?;
-        let parts: [&[u8]; 2] = [&frame_hdr[..hdr_len], to_send];
+        let parts: [&[u8]; 2] = [&frame_hdr[..hdr_len], body];
         let sent =
             conn.stream_send_parts(stream_id, &parts, fin).map_err(|_| Error::InternalError)?;
         // Telemetry
         crate::optimize::telemetry::H3_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::optimize::telemetry::H3_DATA_BYTES
-            .fetch_add(to_send.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        drop(owned_buf);
+            .fetch_add(body.len() as u64, std::sync::atomic::Ordering::Relaxed);
         stream_state.sent_bytes += sent;
         stream_state.fin_sent = fin;
         if fin {

@@ -68,7 +68,7 @@ pub struct Connection {
     pub(super) dgram_pool: Arc<crate::optimize::MemoryPool>,
     pub(super) dgram_send_max_size: usize,
     pub(super) timeout_count: u32,
-    pub(super) rtt: Duration,
+    pub(in crate::transport) rtt: Duration,
     pub(super) cwnd: usize,
     pub(super) bytes_in_flight: usize,
     pub(super) path_id: u64,

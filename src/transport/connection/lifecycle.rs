@@ -388,16 +388,6 @@ impl Connection {
     pub fn enable_datagrams(&mut self, recv_q: usize, send_q: usize) {
         self.config.enable_dgram(recv_q, send_q);
     }
-    pub(crate) fn dgram_pool_or_global(&self) -> Arc<crate::optimize::MemoryPool> {
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            self.dgram_pool.clone()
-        }
-        #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            crate::optimize::global_pool()
-        }
-    }
     pub(super) fn total_send_buffered_bytes(&self) -> usize {
         self.send_buffered_bytes
     }

@@ -171,7 +171,6 @@ fn print_usage() {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ResponseEnvelope {
     success: bool,
     message: Option<String>,
@@ -179,23 +178,13 @@ struct ResponseEnvelope {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StatusStealth {
-    http3: u64,
-    tls13: u64,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StatusGeoIp {
     status: String,
     active: bool,
 }
 
+/// The part of the server status that this tool prints. The server may send more.
 #[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-// Every field is part of the wire contract under deny_unknown_fields; not all are read.
-#[allow(dead_code)]
 struct StatusData {
     version: String,
     uptime_secs: u64,
@@ -203,29 +192,7 @@ struct StatusData {
     clients_total: u64,
     bytes_in: u64,
     bytes_out: u64,
-    #[serde(default)]
-    connections_accepted: Option<u64>,
-    #[serde(default)]
-    connections_rejected: Option<u64>,
-    #[serde(default)]
-    auth_attempts: Option<u64>,
-    #[serde(default)]
-    auth_succeeded: Option<u64>,
-    #[serde(default)]
-    auth_failed: Option<u64>,
-    #[serde(default)]
-    auth_backoff_rejected: Option<u64>,
-    #[serde(default)]
-    auth_blocked_rejected: Option<u64>,
-    #[serde(default)]
-    auth_capacity_rejected: Option<u64>,
-    #[serde(default)]
-    auth_state_tracked_ips: Option<u64>,
-    #[serde(default)]
-    stealth: Option<StatusStealth>,
-    #[serde(default)]
-    fec_recovered: Option<u64>,
-    #[serde(default)]
+    /// Absent when the server was built without the rate limiter.
     geoip: Option<StatusGeoIp>,
 }
 
@@ -250,7 +217,6 @@ impl StatusData {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ClientData {
     id: String,
     ip: String,
@@ -287,7 +253,6 @@ impl ClientData {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct QKeyData {
     qkey: String,
 }
@@ -451,12 +416,6 @@ fn format_output(response: ParsedResponse) -> Result<(), Box<dyn std::error::Err
                 format_bytes(status.bytes_in),
                 format_bytes(status.bytes_out)
             );
-            if let Some(stealth) = status.stealth {
-                println!("Stealth: {} HTTP/3, {} TLS 1.3", stealth.http3, stealth.tls13);
-            }
-            if let Some(fec) = status.fec_recovered {
-                println!("FEC Recovered: {} packets", fec);
-            }
             if let Some(geoip) = status.geoip {
                 println!(
                     "GeoIP: {} ({})",
@@ -584,20 +543,10 @@ mod tests {
                 "uptime_secs": 65,
                 "clients_active": 2,
                 "clients_total": 5,
-                "connections_accepted": 5,
-                "connections_rejected": 1,
-                "auth_attempts": 4,
-                "auth_succeeded": 2,
-                "auth_failed": 1,
-                "auth_backoff_rejected": 0,
-                "auth_blocked_rejected": 0,
-                "auth_capacity_rejected": 0,
-                "auth_state_tracked_ips": 1,
                 "bytes_in": 2048,
                 "bytes_out": 4096,
-                "stealth": { "http3": 1, "tls13": 2 },
-                "fec_recovered": 3,
-                "geoip": { "status": "disabled", "active": false }
+                "geoip": { "status": "disabled", "active": false },
+                "field_of_a_newer_server": { "nested": true }
             }
         })
         .to_string()
@@ -646,15 +595,11 @@ mod tests {
     }
 
     #[test]
-    fn response_shapes_reject_missing_wrong_typed_and_unexpected_fields() {
+    fn response_shapes_reject_missing_and_wrong_typed_fields() {
         let invalid_responses = [
             (r#"{"success":true,"data":{"version":"0.4.4"}}"#, ExpectedResponse::Status),
             (
                 r#"{"success":true,"data":{"version":"0.4.4","uptime_secs":"65","clients_active":0,"clients_total":0,"bytes_in":0,"bytes_out":0}}"#,
-                ExpectedResponse::Status,
-            ),
-            (
-                r#"{"success":true,"data":{"version":"0.4.4","uptime_secs":0,"clients_active":0,"clients_total":0,"bytes_in":0,"bytes_out":0,"unexpected":true}}"#,
                 ExpectedResponse::Status,
             ),
             (r#"{"success":true,"data":{"qkey":42}}"#, ExpectedResponse::QKey),
