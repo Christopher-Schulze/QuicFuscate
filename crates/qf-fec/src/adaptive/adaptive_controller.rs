@@ -53,7 +53,6 @@ pub struct AdaptiveFec {
     simd_level: SimdLevel,
     /// Reused queue for streaming repair emission to avoid per-packet allocations
     stream_repair_scratch: VecDeque<FecPacket>,
-    red_ppm_hint: u32,
     /// Interleave depth (default 4 for burst protection)
     interleave_depth: usize,
     /// Connection-local seed shared by the sender and receiver fountain paths.
@@ -67,7 +66,6 @@ pub struct AdaptiveFec {
 pub enum FecSwitchReason {
     Adaptive,
     ForceOnPolicy,
-    StreamingHint,
 }
 
 impl FecSwitchReason {
@@ -79,9 +77,6 @@ impl FecSwitchReason {
             }
             FecSwitchReason::ForceOnPolicy => {
                 qf_telemetry::FEC_SWITCH_REASON_FORCE_ON.fetch_add(1, Ordering::Relaxed);
-            }
-            FecSwitchReason::StreamingHint => {
-                qf_telemetry::FEC_SWITCH_REASON_STREAMING_HINT.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -190,7 +185,6 @@ impl AdaptiveFec {
             simd_enabled: false,
             simd_level: SimdLevel::None,
             stream_repair_scratch: VecDeque::with_capacity(16),
-            red_ppm_hint: 0,
             interleave_depth,
             fountain_seed: DEFAULT_FOUNTAIN_SEED,
             telemetry: FecTelemetrySnapshot::new(telemetry_enabled, control_policy, mode, k),
@@ -270,17 +264,8 @@ impl AdaptiveFec {
             } else {
                 let base = n.saturating_sub(k);
                 if base > 0 {
-                    // Extra repairs scale with redundancy hint (ppm)
-                    let extra = if mode == FecMode::Light {
-                        0
-                    } else if self.red_ppm_hint > 120_000 {
-                        ((self.red_ppm_hint - 120_000) / 50_000) as usize
-                    } else {
-                        0
-                    };
-                    let due = base + extra.min(4);
-                    let total = due.min(repair_limit);
-                    skipped = due - total;
+                    let total = base.min(repair_limit);
+                    skipped = base - total;
                     let free = output.capacity().saturating_sub(output.len());
                     if free < total {
                         output.reserve_exact(total - free);
@@ -577,19 +562,6 @@ impl AdaptiveFec {
         }
         self.stream_every_limit = every.clamp(1, 32);
         self.stream_every = self.stream_every_limit;
-    }
-    /// Set redundancy hint in parts-per-million (100_000 = 1.0x). Influences streaming burst.
-    #[doc(hidden)]
-    pub fn set_redundancy_ppm(&mut self, ppm: u32) {
-        if self.control_policy == FecControlPolicy::Off {
-            return;
-        }
-        self.red_ppm_hint = ppm;
-    }
-
-    /// Get current redundancy hint in parts-per-million (TODO-428).
-    pub fn redundancy_ppm(&self) -> u32 {
-        self.red_ppm_hint
     }
 }
 

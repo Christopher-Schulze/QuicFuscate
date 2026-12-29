@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::optimize::brain as brain_accel;
-use qf_fec::{BrainFecHints, KalmanFilter};
 use qf_transport_types::{TransportObserver, TransportPolicyTarget};
 
 mod state;
@@ -60,50 +59,15 @@ pub(crate) fn reorder_ratio_from_window(recent_packets: f64, recent_reorders: f6
 pub(crate) use qf_transport_types::IntelligentLevelHints;
 pub use qf_transport_types::StealthBrainConfig;
 
-/// Thin aggregator that forwards `TransportObserver` calls to multiple observers.
-pub(crate) struct CombinedObserver {
-    observers: Vec<Arc<dyn TransportObserver>>,
-}
-
-impl CombinedObserver {
-    /// Wraps the given observers into a single `Arc<CombinedObserver>`.
-    pub(crate) fn new(observers: Vec<Arc<dyn TransportObserver>>) -> Arc<Self> {
-        Arc::new(Self { observers })
-    }
-}
-
-impl TransportObserver for CombinedObserver {
-    fn on_ack(&self, ack_delay: u64, ranges: &[(u64, u64)]) {
-        for o in &self.observers {
-            o.on_ack(ack_delay, ranges);
-        }
-    }
-    fn on_packet_recv(&self, pn: u64, pt_len: usize) {
-        for o in &self.observers {
-            o.on_packet_recv(pn, pt_len);
-        }
-    }
-    fn on_ecn_update(&self, ect0: u64, ect1: u64, ce: u64) {
-        for o in &self.observers {
-            o.on_ecn_update(ect0, ect1, ce);
-        }
-    }
-    fn apply_policy(&self, conn: &mut dyn TransportPolicyTarget) {
-        for o in &self.observers {
-            o.apply_policy(conn);
-        }
-    }
-}
-
 #[inline]
 fn elapsed_since(instant: Instant) -> Duration {
     crate::time_source::now_instant().checked_duration_since(instant).unwrap_or_default()
 }
 
 // ===== Brain ==================================================================
-/// Sensor-fusion engine that observes transport signals and steers the two
-/// remaining actuators (TODO-1060): the FEC repair-ratio hint and the
-/// Reality/MASQUE armed bit, plus the congestion-driven ACK threshold.
+/// Sensor-fusion engine that observes transport signals and steers two things
+/// (TODO-1060): the Reality/MASQUE armed bit and the congestion-driven ACK
+/// threshold.
 ///
 /// Consumes ACK delays, ECN counters, packet sizes, and inter-arrival times.
 /// The bandit/pattern generator that tuned padding, timing and CC profiles
@@ -112,7 +76,6 @@ fn elapsed_since(instant: Instant) -> Duration {
 pub struct StealthBrain {
     cfg: StealthBrainConfig,
     st: RwLock<StealthBrainState>,
-    fec_hints: Arc<BrainFecHints>,
     level_hints: Arc<IntelligentLevelHints>,
     // Lock-free buffers for observer callbacks - drained in apply_policy's single write lock.
     // Each per-packet counter and every histogram bin sits on its own cacheline:
@@ -152,11 +115,9 @@ impl StealthBrain {
         let packet_time_base = crate::time_source::now_instant();
         let size_bins = cfg.size_bins.max(1);
         let iat_bins = cfg.iat_bins.max(1);
-        let fec_hints = Arc::new(BrainFecHints::new());
         Arc::new(Self {
             st: RwLock::new(StealthBrainState::new(&cfg)),
             cfg,
-            fec_hints,
             level_hints,
             pending_ecn: CachePadded::new(AtomicU64::new(0)),
             pending_ack: CachePadded::new(Mutex::new(PendingAckSamples::default())),
@@ -171,10 +132,6 @@ impl StealthBrain {
         })
     }
 
-    /// Returns the FEC hint state for this connection's observer.
-    pub(crate) fn fec_hints(&self) -> Arc<BrainFecHints> {
-        Arc::clone(&self.fec_hints)
-    }
     fn bin_index(val: usize, max_val: usize, bins: usize) -> usize {
         if bins == 0 {
             return 0;
@@ -248,33 +205,6 @@ impl StealthBrain {
             }
         }
         t
-    }
-
-    fn update_probing_budget(st: &mut StealthBrainState, cfg: &StealthBrainConfig) {
-        // Refill tokens roughly once per minute
-        if elapsed_since(st.last_probe) >= Duration::from_secs(60) {
-            st.probe_tokens = cfg.probe_max_per_min;
-            st.last_probe = crate::time_source::now_instant();
-        }
-    }
-
-    fn maybe_emit_dpi_probe(&self, st: &mut StealthBrainState) {
-        // Extremely conservative: spend at most one token per cooldown window
-        if st.probe_tokens == 0 {
-            return;
-        }
-        if elapsed_since(st.last_policy_change).as_millis() < self.cfg.policy_cooldown_ms as u128 {
-            return;
-        }
-        // Side-effect free in MVP: only adjust hints, no active packet crafting here.
-        // We vary the FEC interval hint slightly to observe CE/Drops reaction.
-        let hint = self.fec_hints.interval_pkts();
-        let varied =
-            if hint > 0 { (hint as i64 + 1 - ((hint & 1) as i64 * 2)).max(1) as u64 } else { 8 };
-        self.fec_hints.set_interval_pkts(varied);
-        st.probe_tokens -= 1;
-        st.last_policy_change = crate::time_source::now_instant();
-        trace!("brain: emitted probe; fec_interval_hint={} pkts", varied);
     }
 }
 
@@ -378,7 +308,6 @@ impl TransportObserver for StealthBrain {
                     crate::optimize::telemetry::STEALTH_SIGNAL_RTT_SPIKES
                         .fetch_add(1, Ordering::Relaxed);
                 }
-                Self::update_probing_budget(&mut st, &self.cfg);
             }
 
             // Decay histograms to emphasize recent behavior and derive divergence directly
@@ -415,58 +344,11 @@ impl TransportObserver for StealthBrain {
             let rr = reorder_ratio_from_window(st.reorder_recent_packets, st.reorder_recent_count);
             let ce_ratio_recent = ce_ratio_recent_local;
             let ack_us = st.ack_delay_ewma_us;
-            let ack_us_long = st.ack_delay_long_ewma_us;
             let jitter_us = st.rtt_jitter_ewma_us;
             let reorder_ratio = rr;
             let cooldown_ok = elapsed_since(st.last_policy_change)
                 > Duration::from_millis(self.cfg.policy_cooldown_ms);
-            let ce_filtered = if let Some(kf) = st.kalman_ce.as_mut() {
-                kf.update(ce_ratio_recent as f32) as f64
-            } else {
-                ce_ratio_recent
-            };
-            let ce_effective = ce_filtered.max(ce_ratio_recent).min(0.5);
-            let jitter_ratio =
-                if ack_us_long > 0.0 { (jitter_us / ack_us_long).min(0.5) } else { 0.0 };
-            // TODO-1060: the sensors feed exactly two actuators — the
-            // repair-ratio hint inside the byte cap and the Reality/MASQUE
-            // armed bit. No packet shape is derived anywhere: the wire image
-            // was frozen at connect (TODO-1059).
             let rtt_spike_weight = (signal_rtt_spikes as f64).min(8.0);
-            let hints = qf_stealth::derive_intelligent_actuators(
-                qf_stealth::IntelligentStealthInputs {
-                    ce_effective,
-                    ce_ratio_recent,
-                    ack_us,
-                    jitter_ratio,
-                    reorder_ratio,
-                    rtt_spike_weight,
-                    size_div,
-                    iat_div,
-                    signal_rst,
-                    signal_tos,
-                    signal_other,
-                    probe_level: self.level_hints.probe_level(),
-                },
-                &mut st.repair_state,
-            );
-            let ppm_u64 = hints.repair_ratio_ppm as u64;
-            let interval_u64 = hints.repair_interval_pkts;
-
-            let ppm_changed = (ppm_u64 as i64 - st.repair_state.last_red_ppm as i64).abs()
-                > ((st.repair_state.last_red_ppm / 40).max(1500)) as i64;
-            let interval_changed = interval_u64 != st.repair_state.last_fec_interval;
-            let due = now.duration_since(st.last_fec_update) > Duration::from_millis(300);
-
-            let (fec_hint_ppm, fec_hint_interval) = if ppm_changed || interval_changed || due {
-                st.repair_state.last_red_ppm = ppm_u64;
-                st.repair_state.last_fec_interval = interval_u64;
-                st.last_fec_update = now;
-                (Some(ppm_u64 as u32), Some(interval_u64))
-            } else {
-                (None, None)
-            };
-
             // ACK threshold is a pure congestion feature: tighter under CE
             // pressure and path jitter, looser on clean paths. It changes
             // *when* ACKs are emitted, never the packet length set or the
@@ -480,7 +362,17 @@ impl TransportObserver for StealthBrain {
                 4
             }
             .clamp(self.cfg.ack_min, self.cfg.ack_max);
-            let prefer_masque_brain = hints.reality_armed;
+            let prefer_masque_brain =
+                qf_stealth::reality_armed(qf_stealth::IntelligentStealthInputs {
+                    ce_ratio_recent,
+                    reorder_ratio,
+                    rtt_spike_weight,
+                    size_div,
+                    iat_div,
+                    signal_rst,
+                    signal_tos,
+                    probe_level: self.level_hints.probe_level(),
+                });
             let loss_pressure = ce_ratio_recent.min(1.0) as f32;
             let jitter_pressure =
                 (jitter_us / (self.cfg.jitter_max_us.max(1) as f64)).min(1.0) as f32;
@@ -570,23 +462,8 @@ impl TransportObserver for StealthBrain {
                 st.last_ack_thr = thr;
                 st.last_policy_change = now;
             }
-            Self::update_probing_budget(&mut st, &self.cfg);
-            self.maybe_emit_dpi_probe(&mut st);
-            PolicyActuatorSnap {
-                ce_ratio_recent,
-                fec_hint_ppm,
-                fec_hint_interval,
-                thr,
-                do_ack,
-                prefer_masque_effective,
-            }
+            PolicyActuatorSnap { ce_ratio_recent, thr, do_ack, prefer_masque_effective }
         };
-        if let Some(interval) = actuators.fec_hint_interval {
-            self.fec_hints.set_interval_pkts(interval);
-        }
-        if let Some(ppm) = actuators.fec_hint_ppm {
-            self.fec_hints.set_redundancy_ppm(ppm);
-        }
         let ce_scaled = (actuators.ce_ratio_recent * 1000.0).clamp(0.0, 1000.0) as u32;
         self.loss_rate.store(ce_scaled, Ordering::Relaxed);
         // Connection-owned preference. The global telemetry counter below is observability only
@@ -602,11 +479,9 @@ impl TransportObserver for StealthBrain {
         }
 
         trace!(
-            "brain: policy ack_thr={}{} fec_ppm={:?} fec_every={:?} reality_armed={} ce_recent={:.3}",
+            "brain: policy ack_thr={}{} reality_armed={} ce_recent={:.3}",
             actuators.thr,
             if actuators.do_ack { "*" } else { "" },
-            actuators.fec_hint_ppm,
-            actuators.fec_hint_interval,
             actuators.prefer_masque_effective,
             actuators.ce_ratio_recent,
         );
@@ -875,19 +750,16 @@ mod time_source_tests {
     }
 
     #[test]
-    fn brain_writes_repair_hints_and_ack_threshold_only() {
+    fn slow_acks_lower_the_ack_threshold() {
         let base_instant = Instant::now();
         let base_system = UNIX_EPOCH + Duration::from_secs(30);
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual.clone());
 
         let brain = StealthBrain::new(StealthBrainConfig::default());
-        let fec_hints = brain.fec_hints();
         let mut conn = test_connection(4464, 4465);
         conn.set_ack_eliciting_threshold(7);
 
-        // Long ACK delay pushes the congestion-driven threshold down and
-        // emits the smoothed repair-ratio hint.
         brain.on_ack(20_000, &[]);
         manual.advance(Duration::from_millis(400));
         brain.apply_policy(&mut conn);
@@ -896,10 +768,6 @@ mod time_source_tests {
             conn.ack_eliciting_threshold() < 7,
             "congestion-driven ACK threshold must react to slow ACK cadence"
         );
-        let ppm = fec_hints.redundancy_ppm();
-        let every = fec_hints.interval_pkts();
-        assert!((80_000..=320_000).contains(&ppm), "repair ppm in bounds: {ppm}");
-        assert!((2..=20).contains(&every), "repair interval in bounds: {every}");
     }
 
     #[test]

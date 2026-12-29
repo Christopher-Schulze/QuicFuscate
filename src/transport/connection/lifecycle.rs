@@ -307,7 +307,6 @@ impl Connection {
             ecn_ce: 0,
             recovery,
             fec_escalation_threshold: 0.05,
-            fec_ctrl_delta: FecControlDelta::default(),
             fec_cb_sent_packets: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             fec_cb_lost_packets: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             fec_cb_sent_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),

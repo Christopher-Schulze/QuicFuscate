@@ -22,7 +22,6 @@ pub(crate) use qf_fec::target::{
     FecProtectionTarget, ADAPTIVE_WINDOW,
 };
 pub use qf_fec::AdaptiveFec;
-pub(crate) use qf_fec::BrainFecHints;
 #[cfg(test)]
 pub(crate) use qf_fec::Encoder4;
 #[cfg(any(test, feature = "rust-tests", feature = "benches"))]
@@ -46,8 +45,6 @@ pub(crate) use qf_fec::{fec_simd_level_for_features, SimdLevel};
 pub use qf_fec::{ActiveFecPolicyChange, FecPolicyChange, FecTelemetrySnapshot};
 pub use qf_fec::{EngineFecMode, EngineFecSection, FecConfig};
 pub use qf_fec::{FecControlPolicy, FecMode, FecPacket};
-#[cfg(test)]
-pub(crate) use qf_fec::{FecObserverPlatformHints, FecObserverProfilePolicy, TransportProfile};
 #[cfg(test)]
 pub(crate) use qf_fec::{LossEstimator, ModeManager};
 #[cfg(test)]
@@ -78,7 +75,6 @@ pub(crate) use crate::optimize::CpuProfile;
 pub(crate) use qf_fec::runtime_plan::{FecAmbientInputs, FecRuntimePlan};
 #[cfg(test)]
 pub(crate) use qf_fec::FecComputeProfile;
-use qf_transport_types::TransportObserver;
 
 pub use qf_fec::decoders::{Decoder16, FecDecoderConfigError, MAX_DECODER_SOURCE_COUNT};
 pub use qf_fec::Encoder16;
@@ -117,7 +113,6 @@ mod policy_tests;
 
 #[cfg(any(test, feature = "rust-tests", feature = "benches"))]
 pub use codecs_and_observers::FecDecoder8;
-pub(crate) use codecs_and_observers::FecTransportObserver;
 #[cfg(test)]
 pub(crate) use decoders::{multiply_gf256_with_scratch, Decoder4, WiedemannScratch};
 #[cfg(any(test, feature = "rust-tests", feature = "benches"))]

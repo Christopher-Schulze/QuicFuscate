@@ -74,55 +74,6 @@ fn brain_runtime_permissions_lock_operator_overrides() {
     assert!(!permissions.ack_threshold);
 }
 
-#[test]
-fn intelligent_actuators_stay_inside_cap_and_arm_reality_under_pressure() {
-    // Clean path: baseline repair ratio, reality disarmed.
-    let mut state = qf_stealth::IntelligentRepairState::default();
-    let hints = qf_stealth::derive_intelligent_actuators(
-        qf_stealth::IntelligentStealthInputs {
-            ce_effective: 0.0005,
-            ce_ratio_recent: 0.0005,
-            ack_us: 2_400.0,
-            jitter_ratio: 0.0,
-            reorder_ratio: 0.0,
-            rtt_spike_weight: 0.0,
-            size_div: 0.2,
-            iat_div: 0.3,
-            signal_rst: 0,
-            signal_tos: 0,
-            signal_other: 0,
-            probe_level: 0,
-        },
-        &mut state,
-    );
-    assert!(!hints.reality_armed);
-    assert!((80_000..=320_000).contains(&hints.repair_ratio_ppm));
-
-    // Loss + divergence: repair ratio climbs (EMA-smoothed, still bounded)
-    // and the Reality/MASQUE armed bit flips.
-    let hints = qf_stealth::derive_intelligent_actuators(
-        qf_stealth::IntelligentStealthInputs {
-            ce_effective: 0.12,
-            ce_ratio_recent: 0.12,
-            ack_us: 14_500.0,
-            jitter_ratio: 0.3,
-            reorder_ratio: 0.03,
-            rtt_spike_weight: 5.0,
-            size_div: 1.6,
-            iat_div: 1.1,
-            signal_rst: 0,
-            signal_tos: 1,
-            signal_other: 1,
-            probe_level: 0,
-        },
-        &mut state,
-    );
-    assert!(hints.reality_armed);
-    assert!(hints.repair_ratio_ppm > 100_000);
-    assert!((80_000..=320_000).contains(&hints.repair_ratio_ppm));
-    assert!((2..=20).contains(&hints.repair_interval_pkts));
-}
-
 // --- FlowShaper Jitter Tests ---
 
 #[test]
@@ -495,8 +446,7 @@ fn test_dynamic_wire_image_frozen_under_probe_escalation() {
     assert!(perms.ack_threshold, "no operator override → ACK threshold unlocked");
     assert!(!mgr.masque_preferred());
 
-    // Eight probes inside the window escalate to level 2 — the repair-ratio
-    // hint (probe level) is allowed to move.
+    // Eight probes inside the window escalate to level 2.
     for _ in 0..8 {
         mgr.record_probe_for_test();
     }
@@ -504,11 +454,10 @@ fn test_dynamic_wire_image_frozen_under_probe_escalation() {
     assert_eq!(
         mgr.intelligent_level_hints().probe_level(),
         2,
-        "repair-ratio hint must follow the probe level"
+        "the Brain must see the probe level"
     );
 
-    // The Reality/MASQUE armed bit may flip — this is the second allowed
-    // actuator.
+    // The Reality/MASQUE armed bit may flip.
     mgr.escalate_to_level(2);
     mgr.sync_masque_preference_with_hint_for_test(1);
     assert!(mgr.masque_preferred(), "reality/masque armed may flip under pressure");
@@ -540,13 +489,13 @@ fn test_dynamic_performance_image_keeps_gates_closed_under_escalation() {
 
     assert!(!mgr.cover_header_emission_allowed(), "image gates never re-open mid-connection");
     assert!(!mgr.webtransport_cover_enabled());
-    // Repair hint still moved — allowed inside the byte cap.
+    // The Brain still sees the probe level.
     assert_eq!(mgr.intelligent_level_hints().probe_level(), 2);
 }
 
 /// De-escalation returns the probe level to 0 — and nothing else changed.
 #[test]
-fn test_de_escalation_only_resets_repair_hint() {
+fn test_de_escalation_keeps_the_image_gates_open() {
     let mgr = StealthManager::new(
         StealthConfig::dynamic(),
         Arc::new(OptimizationManager::new()),
@@ -666,56 +615,6 @@ fn test_de_escalation_after_quiet_period() {
     assert_eq!(mgr.escalation_level(), 0, "level should be 0 after second de-escalation");
 
     std::env::remove_var("QUICFUSCATE_STEALTH_DEESCALATION_QUIET_PERIOD_SEC");
-}
-
-/// Repair ratio in IntelligentActuatorHints climbs with pressure and stays
-/// bounded — it never touches the frozen wire shape (TODO-1060).
-#[test]
-fn test_repair_ratio_scales_with_pressure_not_shape() {
-    use qf_stealth::{
-        derive_intelligent_actuators, IntelligentRepairState, IntelligentStealthInputs,
-    };
-
-    let mut state = IntelligentRepairState::default();
-    let clean = derive_intelligent_actuators(
-        IntelligentStealthInputs {
-            ce_effective: 0.0,
-            ce_ratio_recent: 0.0,
-            ack_us: 5_000.0,
-            jitter_ratio: 0.0,
-            reorder_ratio: 0.0,
-            rtt_spike_weight: 0.0,
-            size_div: 0.0,
-            iat_div: 0.0,
-            signal_rst: 0,
-            signal_tos: 0,
-            signal_other: 0,
-            probe_level: 0,
-        },
-        &mut state,
-    );
-    let pressured = derive_intelligent_actuators(
-        IntelligentStealthInputs {
-            ce_effective: 0.15,
-            ce_ratio_recent: 0.15,
-            ack_us: 15_000.0,
-            jitter_ratio: 0.4,
-            reorder_ratio: 0.05,
-            rtt_spike_weight: 4.0,
-            size_div: 1.5,
-            iat_div: 1.2,
-            signal_rst: 0,
-            signal_tos: 1,
-            signal_other: 1,
-            probe_level: 0,
-        },
-        &mut state,
-    );
-
-    assert!(pressured.repair_ratio_ppm > clean.repair_ratio_ppm);
-    assert!((80_000..=320_000).contains(&pressured.repair_ratio_ppm));
-    assert!(pressured.repair_interval_pkts <= clean.repair_interval_pkts);
-    assert!(pressured.reality_armed);
 }
 
 // --- ChaffGenerator tests (TODO-455) ---

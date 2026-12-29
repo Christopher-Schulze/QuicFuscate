@@ -2,8 +2,8 @@
 use super::config::PmtuPolicy;
 use super::{
     anti_replay, cid, config::Config, config::TrafficAnalysisDefense, frames, packet, pnspace,
-    rand, recovery, udpfast, version, ConnectionId, EcnCounts, EcnMark, FecControlDelta, Frame,
-    PacketType, PathStats, RecvInfo, SendInfo, Stats, Stream, TransportObserver, INITIAL_WINDOW,
+    rand, recovery, udpfast, version, ConnectionId, EcnCounts, EcnMark, Frame, PacketType,
+    PathStats, RecvInfo, SendInfo, Stats, Stream, TransportObserver, INITIAL_WINDOW,
     MAX_CONN_ID_LEN, MAX_STREAM_SIZE, MIN_CLIENT_INITIAL_LEN, PROTOCOL_VERSION,
     PROTOCOL_VERSION_V2,
 };

@@ -25,83 +25,6 @@ impl AdaptiveFec {
 
     // Removed packet_to_fec_packet (unused).
 
-    /// Bandwidth-aware overhead control (TODO-428).
-    ///
-    /// Adjusts FEC redundancy based on bandwidth scarcity signals. When bandwidth
-    /// is scarce (high RTT, low throughput), FEC overhead is reduced to preserve
-    /// useful throughput. When bandwidth is plentiful, FEC can use full redundancy.
-    ///
-    /// Signals:
-    /// - `rtt_trend`: +1.0 if RTT increasing (congestion), -1.0 if decreasing, 0.0 stable
-    /// - `cwnd_trend`: +1.0 if cwnd growing, -1.0 if shrinking, 0.0 stable
-    /// - `throughput_trend`: +1.0 if throughput increasing, -1.0 if decreasing, 0.0 stable
-    ///
-    /// The function adjusts `red_ppm_hint` to guide streaming repair emission.
-    /// It never reduces redundancy below the minimum required for current loss level.
-    pub fn bandwidth_aware_overhead_adjustment(
-        &mut self,
-        rtt_trend: f32,
-        cwnd_trend: f32,
-        throughput_trend: f32,
-    ) {
-        if self.control_policy == FecControlPolicy::Off {
-            self.red_ppm_hint = 0;
-            return;
-        }
-        // Reject non-finite trend inputs by treating them as neutral.
-        let clamp_trend = |v: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
-        let rtt_trend = clamp_trend(rtt_trend);
-        let cwnd_trend = clamp_trend(cwnd_trend);
-        let throughput_trend = clamp_trend(throughput_trend);
-
-        // Combine signals: negative sum = bandwidth scarce, positive = plentiful
-        let signal = rtt_trend + cwnd_trend + throughput_trend;
-
-        // Current loss estimate from estimator
-        let current_loss = self.loss_estimator.smoothed_loss().clamp(0.0, 1.0);
-
-        // Minimum redundancy for current loss level (parts-per-million)
-        // At 0% loss: 0 ppm (Zero mode)
-        // At 5% loss: ~50,000 ppm (5% overhead)
-        // At 25% loss: ~300,000 ppm (30% overhead)
-        // At 50% loss: ~600,000 ppm (60% overhead)
-        let min_ppm: u32 = match current_loss {
-            l if l < 0.01 => 0,
-            l if l < 0.05 => 50_000,
-            l if l < 0.10 => 100_000,
-            l if l < 0.25 => 300_000,
-            l if l < 0.50 => 600_000,
-            _ => 1_000_000,
-        };
-
-        // Target redundancy based on bandwidth signal
-        // Scarce bandwidth (signal < -1.5): reduce to minimum
-        // Plentiful bandwidth (signal > 1.5): increase to maximum
-        // Neutral: use moderate overhead
-        let target_ppm = if signal < -1.5 {
-            // Bandwidth scarce: minimize overhead
-            min_ppm
-        } else if signal > 1.5 {
-            // Bandwidth plentiful: full redundancy
-            min_ppm.saturating_mul(2)
-        } else {
-            // Neutral: moderate overhead (1.5x minimum)
-            (min_ppm as f32 * 1.5) as u32
-        };
-
-        // Smooth adjustment: move 25% toward target each call
-        let current = self.red_ppm_hint;
-        let adjusted = if target_ppm > current {
-            current + ((target_ppm - current) / 4).max(10_000)
-        } else if target_ppm < current {
-            current.saturating_sub(((current - target_ppm) / 4).max(10_000))
-        } else {
-            current
-        };
-
-        self.red_ppm_hint = adjusted;
-    }
-
     /// Report observed packet loss to update the estimator and drive adaptive mode switching.
     pub fn report_loss(&mut self, lost: usize, total: usize) {
         let observed_lost = lost.min(total) as u64;
@@ -505,23 +428,6 @@ impl AdaptiveFec {
                 );
             });
         }
-    }
-
-    #[doc(hidden)]
-    pub fn force_streaming_mode(&mut self) {
-        if self.control_policy == FecControlPolicy::Off {
-            return;
-        }
-        let target = target_from_mode(FecMode::Streaming, 64);
-        let target_mode = mode_for_target(target, self.runtime_policy.auto_gf4_enabled);
-        self.transition_to_target_with_reason(target, FecSwitchReason::StreamingHint);
-        if self.active_mode != target_mode {
-            log::debug!(
-                "Queued streaming mode until the active FEC source block reaches its boundary"
-            );
-            return;
-        }
-        log::info!("Forced switch to streaming mode for minimal latency");
     }
 
     /// Enable SIMD acceleration based on CPU features

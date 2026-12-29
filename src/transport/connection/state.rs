@@ -136,7 +136,6 @@ pub struct Connection {
     pub(super) recovery: crate::transport::recovery::Recovery,
     // Deep FEC integration hooks (transport-level hints only; core applies)
     pub(super) fec_escalation_threshold: f32,
-    pub(super) fec_ctrl_delta: FecControlDelta,
     // Recovery callback feedback counters for live FEC adaptation wiring.
     pub(super) fec_cb_sent_packets: Arc<std::sync::atomic::AtomicU64>,
     pub(super) fec_cb_lost_packets: Arc<std::sync::atomic::AtomicU64>,

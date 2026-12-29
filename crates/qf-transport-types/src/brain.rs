@@ -16,10 +16,6 @@ pub struct StealthBrainConfig {
     pub size_bins: usize,
     /// Number of bins for the inter-arrival-time histogram.
     pub iat_bins: usize,
-    /// Maximum DPI probes the brain may emit per minute.
-    pub probe_max_per_min: u32,
-    /// Minimum milliseconds between successive probe emissions.
-    pub probe_cooldown_ms: u64,
     /// Minimum milliseconds between successive policy actuator changes.
     pub policy_cooldown_ms: u64,
     /// Exponential decay factor applied to histograms each policy tick (0.8 - 1.0).
@@ -34,8 +30,6 @@ impl Default for StealthBrainConfig {
             jitter_max_us: 5000,
             size_bins: 16,
             iat_bins: 16,
-            probe_max_per_min: 2,
-            probe_cooldown_ms: 10_000,
             policy_cooldown_ms: 300,
             hist_decay: 0.98,
         }
@@ -88,12 +82,6 @@ impl StealthBrainConfig {
         if let Some(value) = environment.parse::<usize>("QUICFUSCATE_BRAIN_IAT_BINS") {
             config.iat_bins = value.clamp(8, 64);
         }
-        if let Some(value) = environment.parse::<u32>("QUICFUSCATE_BRAIN_PROBE_MAX_PER_MIN") {
-            config.probe_max_per_min = value.min(30);
-        }
-        if let Some(value) = environment.parse("QUICFUSCATE_BRAIN_PROBE_COOLDOWN_MS") {
-            config.probe_cooldown_ms = value;
-        }
         if let Some(value) = environment.parse("QUICFUSCATE_BRAIN_POLICY_COOLDOWN_MS") {
             config.policy_cooldown_ms = value;
         }
@@ -127,9 +115,6 @@ impl StealthBrainConfig {
         }
         if !(1..=64).contains(&self.size_bins) || !(1..=64).contains(&self.iat_bins) {
             return Err("histogram bin counts must be between 1 and 64".to_string());
-        }
-        if self.probe_max_per_min > 30 {
-            return Err("probe_max_per_min must not exceed 30".to_string());
         }
         if !self.hist_decay.is_finite() || !(0.80..=0.999).contains(&self.hist_decay) {
             return Err("hist_decay must be finite and between 0.80 and 0.999".to_string());

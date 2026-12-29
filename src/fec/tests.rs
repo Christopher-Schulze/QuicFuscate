@@ -3,9 +3,8 @@ use super::{
     continuous_fec_target, fec_simd_level_for_features, gf16_mul_slice,
     gf16_vector_threshold_words_for_features, low_cost_block_uses_gf4, mode_for_target,
     repair_interval, target_from_mode, AdaptiveFec, CpuProfile, Decoder8, FecAmbientInputs,
-    FecBackendFamily, FecComputeProfile, FecConfig, FecMode, FecObserverPlatformHints,
-    FecObserverProfilePolicy, FecPacket, FecRuntimePlan, FecRuntimePolicy, FecTransportObserver,
-    SimdLevel, TransportProfile, ADAPTIVE_WINDOW, GF16_AVX2_MIN_WORDS, GF16_AVX512_MIN_WORDS,
+    FecBackendFamily, FecComputeProfile, FecConfig, FecMode, FecPacket, FecRuntimePlan,
+    FecRuntimePolicy, SimdLevel, ADAPTIVE_WINDOW, GF16_AVX2_MIN_WORDS, GF16_AVX512_MIN_WORDS,
     GF16_NEON_MIN_WORDS, GF16_SSE2_MIN_WORDS, GF16_SVE2_MIN_WORDS, GF16_VBMI2_MIN_WORDS,
 };
 use crate::{fec::gf_tables, optimize::telemetry};
@@ -639,7 +638,7 @@ fn test_transition_safety_for_all_start_modes_under_replay_trace() {
         let cfg = FecConfig { initial_mode: start_mode, ..Default::default() };
         let mut fec = AdaptiveFec::new(cfg);
         if start_mode == FecMode::Streaming {
-            fec.force_streaming_mode();
+            fec.transition_to_mode(crate::fec::FecMode::Streaming);
         }
         for &lost in &replay {
             fec.report_loss(lost, 1000);

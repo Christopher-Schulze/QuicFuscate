@@ -5,8 +5,8 @@ use crate::BrainRuntimePermissions;
 /// Root-independent target that receives Brain-controlled transport mutations.
 ///
 /// TODO-1060: the only mutation left is the congestion-driven ACK-eliciting
-/// threshold. Repair-ratio and the Reality/MASQUE armed bit travel through
-/// `IntelligentLevelHints`/FEC hints, not through this trait.
+/// threshold. The Reality/MASQUE armed bit travels through
+/// `IntelligentLevelHints`, not through this trait.
 #[doc(hidden)]
 pub trait TransportPolicyTarget {
     /// Returns the operator/runtime permissions for Brain actuators.

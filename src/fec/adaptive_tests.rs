@@ -1,132 +1,10 @@
-// FEC adaptive intelligence deep optimization tests (TODO-428).
-//
-// Tests the bandwidth-aware overhead control function and validates
-// that FEC adaptive intelligence behaves correctly under various
-// bandwidth scarcity signals.
+// Mode selection of the adaptive FEC controller under measured loss.
 
 use super::test_support::{acquire_env_lock, make_pool, EnvGuard};
 use super::{AdaptiveFec, FecConfig, FecMode};
 
 // ---------------------------------------------------------------------------
-// 1. Bandwidth-aware overhead: scarce bandwidth reduces redundancy
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_bandwidth_aware_scarce_reduces_overhead() {
-    let _lock = acquire_env_lock();
-    let _g = EnvGuard::set("QUICFUSCATE_FEC_INTERLEAVE", "0");
-
-    let pool = make_pool();
-    let config = FecConfig { initial_mode: FecMode::Normal, ..FecConfig::default() };
-    let mut fec = AdaptiveFec::new(config);
-
-    // Report 10% loss to establish moderate loss level
-    fec.report_loss(10, 100);
-
-    // Set high redundancy first
-    fec.set_redundancy_ppm(500_000);
-
-    // Signal: bandwidth scarce (RTT increasing, cwnd shrinking, throughput dropping)
-    fec.bandwidth_aware_overhead_adjustment(1.0, -1.0, -1.0);
-
-    // After scarce signal, red_ppm_hint should decrease
-    // (but not below minimum for 10% loss = 100,000 ppm)
-    let ppm_after = fec.redundancy_ppm();
-    assert!(ppm_after < 500_000, "redundancy not reduced under scarce bandwidth: {}", ppm_after);
-}
-
-// ---------------------------------------------------------------------------
-// 2. Bandwidth-aware overhead: plentiful bandwidth increases redundancy
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_bandwidth_aware_plentiful_increases_overhead() {
-    let _lock = acquire_env_lock();
-    let _g = EnvGuard::set("QUICFUSCATE_FEC_INTERLEAVE", "0");
-
-    let pool = make_pool();
-    let config = FecConfig { initial_mode: FecMode::Normal, ..FecConfig::default() };
-    let mut fec = AdaptiveFec::new(config);
-
-    // Report 10% loss
-    fec.report_loss(10, 100);
-
-    // Start with low redundancy
-    fec.set_redundancy_ppm(50_000);
-
-    // Signal: bandwidth plentiful (RTT decreasing, cwnd growing, throughput increasing)
-    fec.bandwidth_aware_overhead_adjustment(-1.0, 1.0, 1.0);
-
-    // After plentiful signal, red_ppm_hint should increase
-    let ppm_after = fec.redundancy_ppm();
-    assert!(
-        ppm_after > 50_000,
-        "redundancy not increased under plentiful bandwidth: {}",
-        ppm_after
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 3. Bandwidth-aware overhead: never below minimum for loss level
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_bandwidth_aware_never_below_minimum() {
-    let _lock = acquire_env_lock();
-    let _g = EnvGuard::set("QUICFUSCATE_FEC_INTERLEAVE", "0");
-
-    let pool = make_pool();
-    let config = FecConfig { initial_mode: FecMode::Normal, ..FecConfig::default() };
-    let mut fec = AdaptiveFec::new(config);
-
-    // Report 25% loss -> minimum overhead = 300,000 ppm
-    fec.report_loss(25, 100);
-
-    // Set high redundancy
-    fec.set_redundancy_ppm(1_000_000);
-
-    // Signal: extreme bandwidth scarcity
-    fec.bandwidth_aware_overhead_adjustment(1.0, -1.0, -1.0);
-    fec.bandwidth_aware_overhead_adjustment(1.0, -1.0, -1.0);
-    fec.bandwidth_aware_overhead_adjustment(1.0, -1.0, -1.0);
-
-    // After multiple scarce signals, should converge toward minimum
-    // but never go below it
-    let ppm_after = fec.redundancy_ppm();
-    // Minimum for 25% loss is 300,000 ppm
-    assert!(
-        ppm_after >= 200_000,
-        "redundancy dropped below safe minimum for 25% loss: {}",
-        ppm_after
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 4. Bandwidth-aware overhead: zero loss = zero overhead
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_bandwidth_aware_zero_loss_zero_overhead() {
-    let _lock = acquire_env_lock();
-    let _g = EnvGuard::set("QUICFUSCATE_FEC_INTERLEAVE", "0");
-
-    let pool = make_pool();
-    let config = FecConfig { initial_mode: FecMode::Zero, ..FecConfig::default() };
-    let mut fec = AdaptiveFec::new(config);
-
-    // Report 0% loss
-    fec.report_loss(0, 100);
-
-    // Even with plentiful bandwidth, overhead should stay near zero
-    fec.bandwidth_aware_overhead_adjustment(-1.0, 1.0, 1.0);
-
-    let ppm_after = fec.redundancy_ppm();
-    // For 0% loss, min_ppm = 0, so target is 0 or very small
-    assert!(ppm_after < 50_000, "redundancy non-zero for 0% loss: {}", ppm_after);
-}
-
-// ---------------------------------------------------------------------------
-// 5. Mode selection accuracy: correct mode for each loss level
+// 1. Mode selection accuracy: correct mode for each loss level
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -193,7 +71,7 @@ fn test_mode_selection_accuracy() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Hysteresis: mode doesn't flap on small loss oscillations
+// 2. Hysteresis: mode doesn't flap on small loss oscillations
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -238,7 +116,7 @@ fn test_hysteresis_prevents_flapping() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. A pending transition must commit within one block boundary
+// 3. A pending transition must commit within one block boundary
 // ---------------------------------------------------------------------------
 //
 // Encoder windows drain only at block completion (clear_window after repairs).
@@ -273,7 +151,7 @@ fn test_pending_transition_commits_at_block_boundary() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. A single lossy batch must not escalate to the fountain rescue tier
+// 4. A single lossy batch must not escalate to the fountain rescue tier
 // ---------------------------------------------------------------------------
 //
 // In-flight packets declared lost after a settle gap produce one large lossy
@@ -281,7 +159,7 @@ fn test_pending_transition_commits_at_block_boundary() {
 // reports; a single batch may escalate to mid-tier modes but never Fountain.
 
 // ---------------------------------------------------------------------------
-// 9. Clean-link proof must de-escalate to Zero without draining sample windows
+// 5. Clean-link proof must de-escalate to Zero without draining sample windows
 // ---------------------------------------------------------------------------
 //
 // On datagram-dominated links, transport feedback arrives sparsely (~1 report

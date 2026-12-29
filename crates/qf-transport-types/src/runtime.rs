@@ -2,16 +2,6 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Pending FEC parameter changes consumed by the adaptive FEC controller.
-#[derive(Debug, Clone, Copy, Default)]
-#[doc(hidden)]
-pub struct FecControlDelta {
-    /// Override for FEC redundancy in parts-per-million.
-    pub redundancy_ppm: Option<u32>,
-    /// Force FEC into streaming mode for minimal latency.
-    pub force_streaming: bool,
-}
-
 /// Per-connection permission flag for the remaining Brain actuator.
 ///
 /// TODO-1060 removed every packet-shape actuator from the Brain: pacing,
@@ -108,14 +98,7 @@ impl IntelligentLevelHints {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrainRuntimePermissions, FecControlDelta, IntelligentLevelHints};
-
-    #[test]
-    fn default_fec_delta_is_inert() {
-        let delta = FecControlDelta::default();
-        assert_eq!(delta.redundancy_ppm, None);
-        assert!(!delta.force_streaming);
-    }
+    use super::{BrainRuntimePermissions, IntelligentLevelHints};
 
     #[test]
     fn default_brain_permissions_allow_the_congestion_actuator() {

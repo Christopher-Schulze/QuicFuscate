@@ -83,7 +83,6 @@ fn active_auto_to_off_retires_all_controller_and_codec_state_at_ack() {
     });
     let mut output = Vec::new();
     fec.on_send_into(mk_src_packet(1, 128, &pool), &mut output);
-    fec.set_redundancy_ppm(900_000);
     assert!(fec.encoder.lock().packets_in_window() > 0);
 
     let change = fec.set_control_policy(FecControlPolicy::Off);
@@ -99,7 +98,6 @@ fn active_auto_to_off_retires_all_controller_and_codec_state_at_ack() {
     assert_eq!(snapshot.mode_transitions, 1);
     assert_eq!(snapshot.policy_transitions, 1);
     assert_eq!(fec.encoder.lock().packets_in_window(), 0);
-    assert_eq!(fec.redundancy_ppm(), 0);
     assert!(!fec.is_transitioning());
     assert!(fec.emitted_ids.is_empty());
     assert!(fec.emitted_order.is_empty());
@@ -176,15 +174,12 @@ fn off_policy_rejects_every_adaptive_and_observer_control_input() {
 
     for _ in 0..32 {
         fec.report_loss(100, 100);
-        fec.force_streaming_mode();
+        fec.transition_to_mode(crate::fec::FecMode::Streaming);
         fec.set_stream_every(1);
-        fec.set_redundancy_ppm(1_000_000);
-        fec.bandwidth_aware_overhead_adjustment(1.0, 1.0, 1.0);
     }
 
     assert_eq!(fec.control_policy(), FecControlPolicy::Off);
     assert_eq!(fec.current_mode(), FecMode::Zero);
-    assert_eq!(fec.redundancy_ppm(), 0);
     assert!(!fec.is_transitioning());
     assert_eq!(fec.telemetry_snapshot().mode_transitions, 0);
     assert_eq!(fec.wire_profile(1), Err(WireError::ZeroModeMustRemainRaw));

@@ -26,8 +26,7 @@ fn parse_wire_shape_value(value: &str) -> Option<WireShape> {
 /// The single wire image `dynamic` mode freezes at connect time (TODO-1059).
 ///
 /// Once the connection is established the image never changes: escalation may
-/// only move the repair-ratio hint and the Reality/MASQUE armed bit, never the
-/// packet shape (padding set, timing, cover schedule, framing) or the AEAD.
+/// only move the Reality/MASQUE armed bit, never the packet shape (padding set, timing, cover schedule, framing) or the AEAD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicWireImage {

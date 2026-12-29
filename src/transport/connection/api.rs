@@ -1024,21 +1024,6 @@ impl Connection {
         self.config.stealth_timing_enabled = enabled;
         self.config.stealth_timing_max_jitter_us = max_jitter_us;
     }
-    /// Force AdaptiveFec into streaming mode for minimal latency
-    pub fn force_fec_streaming(&mut self) {
-        self.fec_ctrl_delta.force_streaming = true;
-    }
-    /// Set redundancy hint in parts-per-million on AdaptiveFec (if present)
-    pub fn set_fec_redundancy_ppm(&mut self, ppm: u32) {
-        self.fec_ctrl_delta.redundancy_ppm = Some(ppm);
-    }
-
-    /// Take and clear pending FEC control delta (to be consumed by core FEC)
-    pub fn take_fec_control_delta(&mut self) -> FecControlDelta {
-        let d = self.fec_ctrl_delta;
-        self.fec_ctrl_delta = FecControlDelta::default();
-        d
-    }
 
     /// Take and reset exact transport feedback for live FEC adaptation.
     pub(crate) fn take_fec_callback_feedback(&mut self) -> FecCallbackFeedback {

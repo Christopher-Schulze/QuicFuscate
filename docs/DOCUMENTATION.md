@@ -775,8 +775,6 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | `QUICFUSCATE_BRAIN_JITTER_MAX_US` | 5000 | Scale for the measured jitter signal. It adds no delay. |
 | `QUICFUSCATE_BRAIN_SIZE_BINS` | 16 | Packet-size histogram bins, 8 to 64 |
 | `QUICFUSCATE_BRAIN_IAT_BINS` | 16 | Arrival-time histogram bins, 8 to 64 |
-| `QUICFUSCATE_BRAIN_PROBE_MAX_PER_MIN` | 2 | FEC interval test steps per minute, maximum 30. No packets are sent for them. |
-| `QUICFUSCATE_BRAIN_PROBE_COOLDOWN_MS` | 10000 | Read, but not used by any decision |
 | `QUICFUSCATE_BRAIN_POLICY_COOLDOWN_MS` | 300 | Minimum time between policy changes |
 | `QUICFUSCATE_BRAIN_HIST_DECAY` | 0.98 | Histogram decay, 0.80 to 0.999 |
 
@@ -798,7 +796,7 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | `QUICFUSCATE_FEC_KERNEL` | automatic | `scalar`, `avx512vbmi2`, `avx512`, `avx2`, `neon` or `sve2` for GF(2^16). Unsupported values fall back |
 | `QUICFUSCATE_RAYON_THREADS` | Rayon default | Threads of the process-wide pool |
 
-`QUICFUSCATE_FEC_PARTIAL`, `QUICFUSCATE_FEC_WIEDEMANN_K` and `QUICFUSCATE_PROFILE` are read, but do not change live traffic. `QUICFUSCATE_FEC_AUTO_STREAM`, `QUICFUSCATE_FEC_STREAM_BURST` and `QUICFUSCATE_FEC_PARALLEL` are not read at all.
+`QUICFUSCATE_FEC_PARTIAL` and `QUICFUSCATE_FEC_WIEDEMANN_K` are read, but do not change live traffic. `QUICFUSCATE_FEC_AUTO_STREAM`, `QUICFUSCATE_FEC_STREAM_BURST` and `QUICFUSCATE_FEC_PARALLEL` are not read at all.
 
 #### Transport and I/O Variables
 
@@ -955,7 +953,6 @@ These names are in the source, but setting them changes nothing in a product bui
 |---|---|
 | `QUICFUSCATE_STEALTH_PADDING_STRATEGY`, `QUICFUSCATE_PADDING_STRATEGY` | Accepted, but the wire budget takes its shape from `stealth.padding_strategy` |
 | `QUICFUSCATE_STEALTH_ADAPTIVE_GRAN`, `QUICFUSCATE_STEALTH_MIMIC_BIAS` | Tune old padding strategies that no mode selects |
-| `QUICFUSCATE_PROFILE` | Parsed for the FEC observer, result not used |
 | `QUICFUSCATE_TLS_CH_OVERRIDE_TEMPLATE` | No TLS provider supports the override |
 
 ## Telemetry
@@ -1649,17 +1646,16 @@ The authority of a cover request is a cover target, or `cdn.cloudflare.com` when
 
 `StealthBrain` (`src/brain.rs`) reads transport signals and gives hints. It runs per connection in all modes. `QUICFUSCATE_BRAIN=0` disables it.
 
-Inputs: ACK delay, packet size and arrival histograms, ECN counters with a Kalman filter, RTT spikes, reordering, reset and anomaly counters, probe level.
+Inputs: ACK delay, packet size and arrival histograms, ECN counters, RTT spikes, reordering, reset and anomaly counters, probe level.
 
-It controls three things and nothing else:
+It controls two things and nothing else:
 
 | Output | Bounds |
 |---|---|
-| FEC hints | Repair ratio 80000 to 320000 ppm, smoothed. Interval 2 to 20 packets, one step per tick |
 | ACK-eliciting threshold | 1 to 12, one step per change, at most one change per `policy_cooldown_ms` |
 | MASQUE/Reality preference | At most one change per 800 ms. Used only in `dynamic` |
 
-It does not control timing, padding, cover traffic, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the Brain.
+It does not control FEC, timing, padding, cover traffic, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the Brain.
 
 The `QUICFUSCATE_BRAIN_*` variables in [Configuration Reference (Full)](#configuration-reference-full) tune its limits.
 
@@ -1680,7 +1676,7 @@ Detected patterns raise a level only in `dynamic`:
 | 1 to 2 | 8 probes in 120 s | `QUICFUSCATE_STEALTH_ESCALATION_PROBE_THRESHOLD_L2` |
 | One level down | 300 s without a probe or level change | `QUICFUSCATE_STEALTH_DEESCALATION_QUIET_PERIOD_SEC` |
 
-A higher level raises the FEC repair hint and can set the MASQUE preference. Level 2 keeps that preference for 20 minutes unless the level falls to 0 earlier. Padding, timing, cover and persona do not change. Metrics: `quicfuscate_stealth_probe_detected_total`, `quicfuscate_stealth_probe_switch_total`.
+A higher level can set the MASQUE preference. Level 2 keeps that preference for 20 minutes unless the level falls to 0 earlier. Padding, timing, cover and persona do not change. Metrics: `quicfuscate_stealth_probe_detected_total`, `quicfuscate_stealth_probe_switch_total`.
 
 ### Fingerprint Rotation
 
@@ -2401,10 +2397,7 @@ Metrics start with `quicfuscate_io_uring_`, for example `quicfuscate_io_uring_fa
 
 `TransportObserver` (`crates/qf-transport-types/src/observer.rs`) has four callbacks: `on_ack`, `on_packet_recv`, `on_ecn_update` and `apply_policy`. `apply_policy` gets a narrow target that can only change the ACK threshold, and only if the operator allows it.
 
-Each product connection combines two observers:
-
-- The FEC observer passes the Brain's repair hint to the FEC controller.
-- The Brain is added unless `QUICFUSCATE_BRAIN=0`. It sets the ACK threshold, FEC hints and the MASQUE/Reality preference. It does not control timing, padding, cover traffic or pacing.
+The Brain is the only observer of a product connection. `QUICFUSCATE_BRAIN=0` leaves it out. It sets the ACK threshold and the MASQUE/Reality preference.
 
 ## TUN Data Path
 
@@ -2560,8 +2553,6 @@ Repair cadence means one repair per N source packets. It applies only to Streami
 The controller sets N to 0.4 divided by the measured loss, between 1 and 16: at 5% loss one repair for 8 sources, at 20% one for 2. The loss is counted over the last 64 to 1,024 packets.
 
 `[fec] stream_every` (default 5), `stream_every` in the FEC file or `QUICFUSCATE_FEC_STREAM_EVERY` set the slowest cadence. Loss only makes it faster. While the link is clean and `force_on` keeps FEC running, this value applies.
-
-The Brain can add up to 4 repairs per block when its redundancy hint is above 120,000 ppm. Light is excluded.
 
 ### Partial Recovery
 
@@ -3182,7 +3173,7 @@ Global atomics are used where a lock on the packet path would cost too much.
 | `REPAIR_ID_COUNTER` | `crates/qf-fec` | FEC repair packet IDs |
 | `NEXT_STEALTH_RUNTIME_GENERATION` | `src/stealth/runtime.rs` | Runtime owner identity |
 
-Brain hints are not global. `BrainFecHints` and `IntelligentLevelHints` belong to one connection. New shared state should follow that pattern. Use a global only for metrics, ID counters and process-wide settings.
+Brain hints are not global. `IntelligentLevelHints` belongs to one connection. New shared state should follow that pattern. Use a global only for metrics, ID counters and process-wide settings.
 
 ## Performance Tuning
 

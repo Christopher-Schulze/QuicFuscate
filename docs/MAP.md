@@ -97,7 +97,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | 7 | QUIC version | ordered v2/v1 policy -> `crates/qf-transport-version` -> `src/transport/packet/version_negotiation.rs` -> authenticated check in `src/transport/connection/lifecycle/tls_and_crypto.rs` |
 | 8 | Recovery and congestion | `src/transport/connection/` -> `crates/qf-transport-recovery` -> `crates/qf-transport-cc`. `OutboundPacer` in `src/core/connection/types.rs` gates emission |
 | 9 | FEC control | ACK and loss feedback from transport -> `src/core/` -> `AdaptiveFec` in `crates/qf-fec`. Mode changes on a live connection go through `QuicFuscateEngine::set_fec_mode` |
-| 10 | Brain | observer callbacks -> `StealthBrain` in `src/brain.rs` -> `derive_intelligent_actuators` in `crates/qf-stealth`. Output is limited to the ACK threshold, FEC hints and the MASQUE/REALITY preference |
+| 10 | Brain | observer callbacks -> `StealthBrain` in `src/brain.rs` -> `reality_armed` in `crates/qf-stealth`. Output is limited to the ACK threshold and the MASQUE/REALITY preference |
 | 11 | Stealth profile | `StealthConfig` -> `StealthManager` in `src/stealth/manager.rs`, frozen per connection. `StealthRuntimeOwner` in `src/stealth/runtime.rs` owns the shared background workers |
 | 12 | Probe fallback | receive failure before AEAD opening -> `StealthManager::handle_fallback` -> cached cover flight or `RealityProxy` in `crates/qf-reality` -> `poll_fallback` in the send path |
 | 13 | 0-RTT replay | single-use rustls tickets plus the shared `StrikeRegister` in `crates/qf-transport-anti-replay`, checked in `src/transport/connection/recv.rs` before the packet number is accepted |

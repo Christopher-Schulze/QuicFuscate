@@ -42,14 +42,6 @@ pub fn connect_with_clock(
     crate::transport::rand::rand_bytes(&mut dcid);
     conn.set_initial_dcid(crate::transport::ConnectionId::from_ref(&dcid));
 
-    // Attach lightweight FEC transport observer to collect ECN/ACK telemetry
-    // (policy application remains optional and external)
-    {
-        let obs_arc = std::sync::Arc::new(qf_fec::FecObserver::new());
-        let obs_trait: std::sync::Arc<dyn crate::transport::TransportObserver> = obs_arc;
-        conn.set_observer(Some(obs_trait));
-    }
-
     config.set_application_protos(&[b"h3"])?;
 
     Ok(conn)
@@ -116,14 +108,6 @@ pub fn accept_with_clock_and_original(
     } else if let Some(initial_key_dcid) = initial_key_dcid {
         conn.set_original_dcid(crate::transport::ConnectionId::from_ref(initial_key_dcid));
     }
-    // Attach lightweight FEC transport observer to collect ECN/ACK telemetry
-    // (policy application remains optional and external)
-    {
-        let obs_arc = std::sync::Arc::new(qf_fec::FecObserver::new());
-        let obs_trait: std::sync::Arc<dyn crate::transport::TransportObserver> = obs_arc;
-        conn.set_observer(Some(obs_trait));
-    }
-
     config.set_application_protos(&[b"h3"])?;
 
     Ok(conn)

@@ -50,15 +50,8 @@ pub(super) struct StealthBrainState {
     pub(super) ect0: u64,
     pub(super) ect1: u64,
     pub(super) ce: u64,
-    pub(super) kalman_ce: Option<KalmanFilter>,
-    /// Repair-ratio smoother owned by `derive_intelligent_actuators`
-    /// (TODO-1060): momentum, last ppm and last interval.
-    pub(super) repair_state: qf_stealth::IntelligentRepairState,
-    pub(super) last_fec_update: Instant,
     pub(super) size: Hist,
     pub(super) iat: Hist,
-    pub(super) probe_tokens: u32,
-    pub(super) last_probe: Instant,
     pub(super) last_policy_change: Instant,
     pub(super) last_masque_hint: bool,
     pub(super) last_masque_hint_change: Instant,
@@ -83,14 +76,11 @@ pub(super) struct StealthBrainState {
 
 /// Actuator decisions produced by the consolidated mutation write-lock phase.
 ///
-/// TODO-1060: the only writable actuators are the repair-ratio hint
-/// (`fec_hint_*`), the Reality/MASQUE armed bit (`prefer_masque_effective`)
-/// and the congestion-driven ACK threshold (`thr`/`do_ack`). Everything
-/// else in the snap is sensor context for telemetry.
+/// TODO-1060: the only writable actuators are the Reality/MASQUE armed bit
+/// (`prefer_masque_effective`) and the congestion-driven ACK threshold
+/// (`thr`/`do_ack`). Everything else in the snap is sensor context for telemetry.
 pub(super) struct PolicyActuatorSnap {
     pub(super) ce_ratio_recent: f64,
-    pub(super) fec_hint_ppm: Option<u32>,
-    pub(super) fec_hint_interval: Option<u64>,
     pub(super) thr: u64,
     pub(super) do_ack: bool,
     pub(super) prefer_masque_effective: bool,
@@ -99,9 +89,6 @@ pub(super) struct PolicyActuatorSnap {
 impl StealthBrainState {
     pub(super) fn new(cfg: &StealthBrainConfig) -> Self {
         Self {
-            kalman_ce: Some(KalmanFilter::new(0.01, 0.1)),
-            repair_state: qf_stealth::IntelligentRepairState::default(),
-            last_fec_update: crate::time_source::now_instant(),
             ack_delay_ewma_us: 0.0,
             rtt_jitter_ewma_us: 0.0,
             ack_delay_sample_count: 0,
@@ -110,8 +97,6 @@ impl StealthBrainState {
             ce: 0,
             size: Hist::new(cfg.size_bins),
             iat: Hist::new(cfg.iat_bins),
-            probe_tokens: cfg.probe_max_per_min,
-            last_probe: crate::time_source::now_instant(),
             last_policy_change: crate::time_source::now_instant(),
             last_masque_hint: false,
             last_masque_hint_change: crate::time_source::now_instant(),

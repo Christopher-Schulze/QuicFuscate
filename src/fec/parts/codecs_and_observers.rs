@@ -1,47 +1,5 @@
 use super::*;
 
-// Transport integration remains a root compatibility adapter because the
-// observer implementation still updates the live Connection-owned FEC controls.
-pub(crate) struct FecTransportObserver {
-    inner: qf_fec::FecObserver,
-}
-
-impl FecTransportObserver {
-    #[cfg(test)]
-    pub(crate) fn new() -> Arc<Self> {
-        let environment = crate::env_utils::EnvSnapshot::capture();
-        Self::new_with_snapshot(&environment)
-    }
-
-    pub(crate) fn new_with_snapshot(environment: &crate::env_utils::EnvSnapshot) -> Arc<Self> {
-        Arc::new(Self { inner: qf_fec::FecObserver::new_with_snapshot(environment) })
-    }
-
-    /// Attach the Brain hints belonging to this connection.
-    pub(crate) fn attach_brain_hints(&self, hints: Arc<BrainFecHints>) {
-        self.inner.attach_brain_hints(hints);
-    }
-
-    /// Sync FEC-owned runtime hints into transport control deltas.
-    pub(crate) fn sync_runtime_hints(&self, conn: &mut crate::transport::Connection) {
-        if let Some(ppm) = self.inner.take_redundancy_hint() {
-            conn.set_fec_redundancy_ppm(ppm);
-        }
-    }
-}
-
-impl TransportObserver for FecTransportObserver {
-    fn on_ack(&self, ack_delay: u64, _ranges: &[(u64, u64)]) {
-        self.inner.on_ack(ack_delay);
-    }
-
-    fn on_packet_recv(&self, _pn: u64, _pt_len: usize) {}
-
-    fn on_ecn_update(&self, ect0: u64, ect1: u64, ce: u64) {
-        self.inner.on_ecn_update(ect0, ect1, ce);
-    }
-}
-
 /// Thin public wrapper exposing the GF(2^8) streaming decoder for transport integration.
 #[cfg(any(test, feature = "rust-tests", feature = "benches"))]
 pub struct FecDecoder8(Decoder8);

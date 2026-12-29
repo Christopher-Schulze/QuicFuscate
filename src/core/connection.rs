@@ -17,10 +17,10 @@ mod send;
 mod tests;
 mod types;
 
-use crate::brain::{CombinedObserver, StealthBrain};
+use crate::brain::StealthBrain;
 use crate::crypto::CryptoManager;
 use crate::fec::wire::{self, SourceTag, WireFecReceiver, WirePacketMeta, WireProfile};
-use crate::fec::{AdaptiveFec, FecConfig, FecPacket, FecTransportObserver};
+use crate::fec::{AdaptiveFec, FecConfig, FecPacket};
 use crate::optimize::{AlignedBox, MemoryPool, OptimizationManager, PooledBlock};
 use crate::stealth::{
     IcmpUnreachablePolicy, NormalizeResult, OsFingerprintProfile, PacketNormalizer, StealthConfig,
@@ -135,7 +135,6 @@ pub struct QuicFuscateConnection {
     maybenot: Option<maybenot::MaybenotRuntime>,
     last_telemetry: std::time::Instant,
     // Observer for transport telemetry -> FEC/ACK policy coupling.
-    transport_observer: Arc<FecTransportObserver>,
     masque_cb: Option<CapsuleHandler>,
     masque_datagram_cb: Option<DatagramHandler>,
     // Persistent MASQUE uplink state shared with the 'static datagram sink so
@@ -672,7 +671,6 @@ impl QuicFuscateConnection {
     fn new(params: ConnectionParams) -> Result<Self, crate::error::ConnectionError> {
         let clock = params.clock.clone();
         let environment = params.stealth_manager.environment_snapshot();
-        let obs = FecTransportObserver::new_with_snapshot(&environment);
         let fec_mem_pool = params.optimization_manager.memory_pool().clone();
         let mut s = Self {
             clock: clock.clone(),
@@ -731,7 +729,6 @@ impl QuicFuscateConnection {
                     .ok()
             }),
             last_telemetry: clock.now(),
-            transport_observer: obs.clone(),
             masque_cb: None,
             masque_datagram_cb: None,
             masque_datagram_auth_gate: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -770,22 +767,12 @@ impl QuicFuscateConnection {
         };
         s.fec.enable_simd_acceleration();
         s.conn.set_brain_runtime_permissions(s.stealth_manager.brain_runtime_permissions());
-        // Attach observers to transport for live telemetry callbacks
-        // Combine FEC observer with StealthBrain when enabled (default on, disable via QUICFUSCATE_BRAIN=0|false)
-        let obs_dyn: Arc<dyn crate::transport::TransportObserver> = obs.clone();
-        let brain_enabled = environment.flag("QUICFUSCATE_BRAIN", true);
-        if brain_enabled {
+        if environment.flag("QUICFUSCATE_BRAIN", true) {
             let brain = StealthBrain::new_with_level_hints(
                 crate::brain::StealthBrainConfig::from_env_with_snapshot(&environment),
                 s.stealth_manager.intelligent_level_hints(),
             );
-            obs.attach_brain_hints(brain.fec_hints());
-            let brain_dyn: Arc<dyn crate::transport::TransportObserver> = brain.clone();
-            let combined = CombinedObserver::new(vec![obs_dyn.clone(), brain_dyn]);
-            let combined_dyn: Arc<dyn crate::transport::TransportObserver> = combined.clone();
-            s.conn.set_observer(Some(combined_dyn));
-        } else {
-            s.conn.set_observer(Some(obs_dyn));
+            s.conn.set_observer(Some(brain));
         }
 
         // Enable and configure RealTLS (always on, including Performance mode)
@@ -1712,20 +1699,6 @@ impl QuicFuscateConnection {
             }
         });
 
-        Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-observer-sync", || {
-            self.transport_observer.sync_runtime_hints(&mut self.conn);
-        });
-
-        Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-control-delta", || {
-            let delta = self.conn.take_fec_control_delta();
-            if delta.force_streaming {
-                self.fec.force_streaming_mode();
-            }
-            if let Some(ppm) = delta.redundancy_ppm {
-                self.fec.set_redundancy_ppm(ppm);
-            }
-        });
-
         let (feedback, transport_loss_rate) =
             Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-feedback-read", || {
                 (self.conn.take_fec_callback_feedback(), self.conn.recovery_loss_rate())
@@ -1744,7 +1717,7 @@ impl QuicFuscateConnection {
             // here - the traffic-analysis policy (chaff rate/size, constant
             // rate, defense) is part of the frozen wire image. The probe
             // level still reaches the Brain through the level hints and may
-            // only move the repair ratio and the Reality/MASQUE armed bit.
+            // only move the Reality/MASQUE armed bit.
         });
     }
 

@@ -42,7 +42,7 @@ pub use masque::{
 pub use observer::{TransportObserver, TransportPolicyTarget};
 pub use path::PathEvent;
 pub use protocol::{Epoch, Header, PacketType, TransportError, QUIC_FIXED_BIT};
-pub use runtime::{BrainRuntimePermissions, FecControlDelta, IntelligentLevelHints};
+pub use runtime::{BrainRuntimePermissions, IntelligentLevelHints};
 pub use stealth::BrowserProfile;
 pub use traffic::{TrafficAnalysisDefense, TrafficAnalysisPolicy};
 pub use tun::{

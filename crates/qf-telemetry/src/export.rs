@@ -163,11 +163,6 @@ pub fn export_telemetry_text() -> String {
         );
         let _ = writeln!(
             out,
-            "quicfuscate_fec_switch_reason_streaming_hint_total {}",
-            get(&FEC_SWITCH_REASON_STREAMING_HINT)
-        );
-        let _ = writeln!(
-            out,
             "quicfuscate_fec_policy_transitions_total {}",
             get(&FEC_POLICY_TRANSITIONS)
         );

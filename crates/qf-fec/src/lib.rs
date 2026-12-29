@@ -16,8 +16,6 @@ pub mod gf16;
 #[doc(hidden)]
 pub mod gf_tables;
 #[doc(hidden)]
-pub mod hints;
-#[doc(hidden)]
 pub mod interleaved;
 #[doc(hidden)]
 pub mod interleaved_decoder;
@@ -29,8 +27,6 @@ pub mod lazy;
 pub mod loss;
 #[doc(hidden)]
 pub mod manager;
-#[doc(hidden)]
-pub mod observer;
 #[doc(hidden)]
 pub mod policy;
 #[doc(hidden)]
@@ -82,8 +78,6 @@ pub use gf16::{
     GF16_SVE2_MIN_WORDS, GF16_VBMI2_MIN_WORDS,
 };
 #[doc(hidden)]
-pub use hints::BrainFecHints;
-#[doc(hidden)]
 pub use interleaved::{InterleavedEncoder, MAX_REPAIR_ORDINAL, REPAIR_LANE_BITS};
 #[doc(hidden)]
 pub use interleaved_decoder::InterleavedDecoder;
@@ -95,12 +89,6 @@ pub use lazy::LazyDecoder;
 pub use loss::LossEstimator;
 #[doc(hidden)]
 pub use manager::ModeManager;
-#[doc(hidden)]
-#[doc(hidden)]
-pub use observer::{
-    FecObserver, FecObserverAmbientInputs, FecObserverPlatformHints, FecObserverProfilePolicy,
-    TransportProfile,
-};
 #[doc(hidden)]
 pub use policy::FecRuntimePolicy;
 #[doc(hidden)]

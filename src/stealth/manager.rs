@@ -788,8 +788,7 @@ impl StealthManager {
                 }
 
                 // Keep the active Browser/OS/TLS/H3 persona stable. Escalation
-                // may raise the repair-ratio hint and the MASQUE armed bit,
-                // but it must not rotate fingerprints or fronting hosts inside
+                // may set the MASQUE armed bit, but it must not rotate fingerprints or fronting hosts inside
                 // an already-established connection.
             }
         } else {
@@ -880,11 +879,10 @@ impl StealthManager {
 
     /// Computes which transport knobs the brain is allowed to adjust at runtime.
     ///
-    /// TODO-1060 narrowed the Brain to the repair-ratio hint, the
-    /// Reality/MASQUE armed bit and the congestion-driven ACK threshold.
-    /// The first two travel through `IntelligentLevelHints`/FEC hints — the
-    /// only knob this permission still gates is the ACK threshold, locked
-    /// when the operator claimed it explicitly.
+    /// TODO-1060 narrowed the Brain to the Reality/MASQUE armed bit, which
+    /// travels through `IntelligentLevelHints`, and the congestion-driven ACK
+    /// threshold. This permission gates the threshold, which is locked when
+    /// the operator claimed it explicitly.
     pub(crate) fn brain_runtime_permissions(&self) -> crate::transport::BrainRuntimePermissions {
         let ack_locked = self.config.transport_ack_threshold_override(&self.env_snapshot).is_some()
             || self.config.transport_ack_max_delay_override(&self.env_snapshot).is_some();
@@ -983,10 +981,9 @@ impl StealthManager {
 
     /// Escalate to a specific probe level (0 = quiet, 1 = probed, 2 = pressed).
     ///
-    /// TODO-1059: escalation may only move the *allowed* actuators — the
-    /// repair-ratio hint (the probe level already reached the Brain through
-    /// `EscalationState` → `IntelligentLevelHints`, which feeds
-    /// `fec_hint_ppm`) and the Reality/MASQUE armed bit. The wire image is
+    /// TODO-1059: escalation may only move the Reality/MASQUE armed bit. The
+    /// probe level already reached the Brain through `EscalationState` and
+    /// `IntelligentLevelHints`. The wire image is
     /// frozen at connect: padding set, timing, cover schedule, framing and
     /// AEAD never change mid-connection.
     pub(crate) fn escalate_to_level(&self, level: u8) {

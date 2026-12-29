@@ -78,9 +78,8 @@ mode = "performance"
 # - dynamic:      freezes ONE wire image at connect (TODO-1059): the stealth
 #                 image by default (persona-trace padding, in-QUIC FEC, cover
 #                 headers), or the thin image via dynamic_wire_image =
-#                 "performance". Escalation only moves the repair ratio inside
-#                 the byte cap and the Reality/MASQUE armed bit - never the
-#                 packet shape. Payload stays AES-128-GCM.
+#                 "performance". Escalation only moves the Reality/MASQUE
+#                 armed bit - never the packet shape. Payload stays AES-128-GCM.
 # - manual:       operator picks each flag and the payload cipher.
 # dynamic_wire_image = "stealth"   # "stealth" (default) or "performance"; only for mode = "dynamic"
 

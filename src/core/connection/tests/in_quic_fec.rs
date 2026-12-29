@@ -482,12 +482,12 @@ fn leaving_and_re_entering_one_codec_shape_starts_a_new_epoch() {
 #[test]
 fn repeating_the_streaming_hint_keeps_the_sliding_window() {
     for mut pair in both_framings() {
-        pair.client.fec.force_streaming_mode();
+        pair.client.fec.transition_to_mode(crate::fec::FecMode::Streaming);
         pair.client.fec.set_stream_every(2);
         pair.settle();
         let payloads = fec_payloads(20, 200);
         for (index, payload) in payloads.iter().enumerate() {
-            pair.client.fec.force_streaming_mode();
+            pair.client.fec.transition_to_mode(crate::fec::FecMode::Streaming);
             let lost: &[usize] = if index == 9 { &[0] } else { &[] };
             pair.send_window(std::slice::from_ref(payload), lost);
         }
