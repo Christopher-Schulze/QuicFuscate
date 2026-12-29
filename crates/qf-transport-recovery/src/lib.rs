@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub use qf_transport_cc::cc;
-pub use qf_transport_cc::cc::stealth_shaper::{BrowserProfile, StealthShaperError};
 use qf_transport_cc::cc::{CcImpl, CongestionController, PathChangeEvent, PathChangeKind};
 
 mod pmtu;
@@ -712,111 +711,6 @@ impl Recovery {
         self.pto_backoff_cap
     }
 
-    /// Enables or disables stealth congestion shaping with the given browser profile.
-    ///
-    /// When enabled, wraps the current CC in a [`StealthShaper`](qf_transport_cc::cc::stealth_shaper::StealthShaper).
-    /// When disabled on an already-wrapped CC, the stealth layer is deactivated.
-    pub fn set_stealth_mode(
-        &mut self,
-        enabled: bool,
-        profile: BrowserProfile,
-    ) -> Result<(), StealthShaperError> {
-        match &mut self.cc {
-            CcImpl::StealthBbr3(ref mut shaper) => {
-                shaper.set_enabled(enabled);
-                if enabled {
-                    shaper.set_profile(profile);
-                }
-                return Ok(());
-            }
-            CcImpl::StealthReno(ref mut shaper) => {
-                shaper.set_enabled(enabled);
-                if enabled {
-                    shaper.set_profile(profile);
-                }
-                return Ok(());
-            }
-            CcImpl::StealthCubic(ref mut shaper) => {
-                shaper.set_enabled(enabled);
-                if enabled {
-                    shaper.set_profile(profile);
-                } else {
-                    shaper.inner_mut().clear_pacing_rate_override();
-                }
-                return Ok(());
-            }
-            CcImpl::StealthBbr2(ref mut shaper) => {
-                shaper.set_enabled(enabled);
-                if enabled {
-                    shaper.set_profile(profile);
-                }
-                return Ok(());
-            }
-            _ => {}
-        }
-
-        if !enabled {
-            return Ok(());
-        }
-
-        let placeholder = CcImpl::Reno(cc::reno::Reno::new(self.cwnd, self.mss));
-        let old = std::mem::replace(&mut self.cc, placeholder);
-        let outcome = match old {
-            CcImpl::Bbr3(inner) => match cc::stealth_shaper::StealthShaper::new(inner, profile) {
-                Ok(shaper) => Ok(CcImpl::StealthBbr3(shaper)),
-                Err(error) => {
-                    let (inner, error) = error.into_parts();
-                    Err((CcImpl::Bbr3(inner), error))
-                }
-            },
-            CcImpl::Bbr2(inner) => match cc::stealth_shaper::StealthShaper::new(inner, profile) {
-                Ok(shaper) => Ok(CcImpl::StealthBbr2(shaper)),
-                Err(error) => {
-                    let (inner, error) = error.into_parts();
-                    Err((CcImpl::Bbr2(inner), error))
-                }
-            },
-            CcImpl::Reno(inner) => Ok(CcImpl::StealthReno(
-                cc::stealth_shaper::StealthShaper::new_without_rng(inner, profile),
-            )),
-            CcImpl::Cubic(inner) => match cc::stealth_shaper::StealthShaper::new(inner, profile) {
-                Ok(shaper) => Ok(CcImpl::StealthCubic(shaper)),
-                Err(error) => {
-                    let (inner, error) = error.into_parts();
-                    Err((CcImpl::Cubic(inner), error))
-                }
-            },
-            other => Ok(other),
-        };
-
-        match outcome {
-            Ok(cc) => {
-                self.cc = cc;
-                Ok(())
-            }
-            Err((cc, error)) => {
-                self.cc = cc;
-                log::warn!(
-                    "stealth congestion shaping activation rejected; base congestion controller retained: {}",
-                    error
-                );
-                Err(error)
-            }
-        }
-    }
-
-    #[cfg(any(test, feature = "rust-tests"))]
-    #[doc(hidden)]
-    pub fn stealth_mode_active(&self) -> bool {
-        matches!(
-            &self.cc,
-            CcImpl::StealthBbr3(_)
-                | CcImpl::StealthReno(_)
-                | CcImpl::StealthCubic(_)
-                | CcImpl::StealthBbr2(_)
-        )
-    }
-
     /// Registers FEC integration callbacks for send and loss events.
     pub fn set_fec_callbacks<F1, F2>(&mut self, on_sent: F1, on_lost: F2)
     where
@@ -864,13 +758,6 @@ impl Recovery {
     /// Processes an ACK, updating congestion state and loss rate.
     pub fn on_ack(&mut self, acked_bytes: usize, now: Instant) {
         self.cc.on_ack(acked_bytes, now);
-        // Apply stealth post-processing for paced algorithms
-        match &mut self.cc {
-            CcImpl::StealthBbr3(shaper) => shaper.apply_stealth_post_ack(),
-            CcImpl::StealthBbr2(shaper) => shaper.apply_stealth_post_ack(),
-            CcImpl::StealthCubic(shaper) => shaper.apply_stealth_post_ack(),
-            _ => {}
-        }
         self.sync_from_cc();
     }
 

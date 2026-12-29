@@ -828,17 +828,12 @@ mod time_source_tests {
         assert_eq!(conn.stealth_timing_max_jitter_us_for_test(), 750);
         assert!(conn.stealth_padding_enabled_for_test());
         assert_eq!(conn.stealth_padding_strategy_for_test(), 4);
-        assert!(
-            !conn.stealth_cc_active_for_test(),
-            "the Brain must never install a stealth CC wrapper"
-        );
 
         // A clean connection without shaping stays unshaped, too.
         let mut thin = test_connection(4462, 4463);
         brain.apply_policy(&mut thin);
         assert!(!thin.stealth_timing_enabled_for_test());
         assert!(!thin.stealth_padding_enabled_for_test());
-        assert!(!thin.stealth_cc_active_for_test());
     }
 
     /// TODO-1060 acceptance: a thousand policy ticks under shifting loss,
@@ -877,7 +872,6 @@ mod time_source_tests {
         assert_eq!(conn.stealth_timing_max_jitter_us_for_test(), 900);
         assert!(conn.stealth_padding_enabled_for_test());
         assert_eq!(conn.stealth_padding_strategy_for_test(), 3);
-        assert!(!conn.stealth_cc_active_for_test());
     }
 
     #[test]

@@ -51,11 +51,6 @@ pub fn connect_with_clock(
     }
 
     config.set_application_protos(&[b"h3"])?;
-    // BBR3 with browser-specific tuning
-    let browser_profile = crate::transport::recovery::BrowserProfile::Chrome;
-    conn.recovery_mut()
-        .set_stealth_mode(false, browser_profile)
-        .map_err(|error| crate::error::ConnectionError::Transport(error.to_string()))?;
 
     Ok(conn)
 }
@@ -130,11 +125,6 @@ pub fn accept_with_clock_and_original(
     }
 
     config.set_application_protos(&[b"h3"])?;
-    // BBR3 with browser-specific tuning
-    let browser_profile = crate::transport::recovery::BrowserProfile::Chrome;
-    conn.recovery_mut()
-        .set_stealth_mode(false, browser_profile)
-        .map_err(|error| crate::error::ConnectionError::Transport(error.to_string()))?;
 
     Ok(conn)
 }

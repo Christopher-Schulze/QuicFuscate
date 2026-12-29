@@ -62,50 +62,8 @@ fn test_reno_algorithm() {
 }
 
 #[test]
-fn test_stealth_mode_wrapping() {
-    let mut recovery = Recovery::new(12_000, 1200);
-    let now = Instant::now();
-    recovery.on_packet_sent(1, 1200, now);
-    recovery
-        .set_stealth_mode(true, super::BrowserProfile::Firefox)
-        .expect("secure entropy must be available");
-    recovery.on_ack(1200, now);
-    assert!(recovery.cwnd > 0);
-}
-
-#[test]
-fn stealth_seed_failure_retains_each_paced_controller() {
-    let previous = qf_common::rng::test_force_secure_entropy_failure(true);
-    for algorithm in
-        [super::cc::Algorithm::Bbr3, super::cc::Algorithm::Bbr2, super::cc::Algorithm::Cubic]
-    {
-        let mut recovery = Recovery::with_algorithm(12_000, 1200, algorithm);
-        assert!(recovery.set_stealth_mode(true, super::BrowserProfile::Chrome).is_err());
-        match (algorithm, &recovery.cc) {
-            (super::cc::Algorithm::Bbr3, super::cc::CcImpl::Bbr3(_))
-            | (super::cc::Algorithm::Bbr2, super::cc::CcImpl::Bbr2(_))
-            | (super::cc::Algorithm::Cubic, super::cc::CcImpl::Cubic(_)) => {}
-            _ => panic!("failed stealth activation must retain the base controller"),
-        }
-    }
-    qf_common::rng::test_force_secure_entropy_failure(previous);
-}
-
-#[test]
-fn reno_stealth_wrapper_does_not_require_entropy() {
-    let previous = qf_common::rng::test_force_secure_entropy_failure(true);
-    let mut recovery = Recovery::with_algorithm(12_000, 1200, super::cc::Algorithm::Reno);
-    let result = recovery.set_stealth_mode(true, super::BrowserProfile::Chrome);
-    qf_common::rng::test_force_secure_entropy_failure(previous);
-
-    assert!(result.is_ok(), "Reno has no randomized stealth post-processing path");
-    assert!(matches!(recovery.cc, super::cc::CcImpl::StealthReno(_)));
-}
-
-#[test]
 fn retry_reset_retires_packets_and_timers_but_preserves_cc_policy_and_callbacks() {
     let mut recovery = Recovery::with_algorithm(12_000, 1200, super::cc::Algorithm::Reno);
-    recovery.set_stealth_mode(true, super::BrowserProfile::Chrome).unwrap();
     recovery.set_pto_backoff_cap(5);
     recovery.set_batch_size(32);
     recovery.hystart = false;
@@ -158,7 +116,6 @@ fn retry_reset_retires_packets_and_timers_but_preserves_cc_policy_and_callbacks(
     assert_eq!(recovery.pto_deadline_growth_cap(), 5);
     assert!(!recovery.hystart);
     assert!(!recovery.pacing);
-    assert!(recovery.stealth_mode_active());
     assert_eq!(lost.load(Ordering::Relaxed), 0);
     recovery.on_packet_sent_in_space(super::PacketSpace::Initial, 9, 1200, true, true, None, now);
     assert_eq!(sent.load(Ordering::Relaxed), 3);

@@ -945,12 +945,6 @@ impl Connection {
         self.config.stealth_padding_strategy
     }
 
-    /// Whether a stealth congestion-control wrapper is currently installed.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn stealth_cc_active_for_test(&self) -> bool {
-        self.recovery.stealth_mode_active()
-    }
-
     /// Current Brain runtime permission set (test accessor).
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn brain_runtime_permissions_for_test(&self) -> crate::transport::BrainRuntimePermissions {
@@ -1029,14 +1023,6 @@ impl Connection {
     pub fn set_stealth_timing_for_test(&mut self, enabled: bool, max_jitter_us: u32) {
         self.config.stealth_timing_enabled = enabled;
         self.config.stealth_timing_max_jitter_us = max_jitter_us;
-    }
-    /// Configure CC stealth profile to shape pacing like common browsers
-    pub fn set_cc_stealth_profile(
-        &mut self,
-        enabled: bool,
-        profile: crate::transport::recovery::BrowserProfile,
-    ) -> Result<(), crate::transport::recovery::StealthShaperError> {
-        self.recovery.set_stealth_mode(enabled, profile)
     }
     /// Force AdaptiveFec into streaming mode for minimal latency
     pub fn force_fec_streaming(&mut self) {

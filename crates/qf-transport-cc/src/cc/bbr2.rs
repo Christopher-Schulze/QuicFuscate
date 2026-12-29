@@ -245,14 +245,8 @@ impl Bbr2 {
         }
     }
 
-    /// Minimum cwnd floor: 4 * MSS.
-    /// The raw pacing rate before any stealth post-processing.
-    pub fn raw_pacing_rate(&self) -> u64 {
-        self.pacing_rate
-    }
-
-    /// Set the pacing rate (used by StealthShaper to apply jitter).
-    pub fn set_pacing_rate(&mut self, rate: u64) {
+    #[cfg(test)]
+    fn set_pacing_rate(&mut self, rate: u64) {
         self.pacing_rate = rate;
     }
 

@@ -2285,12 +2285,6 @@ Any other value is rejected. A change through the engine applies to the next con
 
 The variable `QUICFUSCATE_BBR_MIN_RTT_WINDOW_MS` sets the minimum-RTT filter window for BBR2 and BBR3. The default is 10,000. Zero is ignored with a warning.
 
-### StealthShaper Status
-
-`StealthShaper` (`crates/qf-transport-cc/src/cc/stealth_shaper.rs`) can wrap any controller with a browser gain table and a small random change of the pacing rate. The change is at most 0.05 to 0.1 percent, depending on the profile.
-
-It is not active in the product. Connection setup calls `set_stealth_mode(false, ..)`, and `Connection::set_cc_stealth_profile` has no caller. No stealth mode changes congestion control today.
-
 ### Path MTU Discovery
 
 DPLPMTUD (RFC 8899) is on by default.

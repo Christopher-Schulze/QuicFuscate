@@ -182,7 +182,7 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 - **Connection Multiplexing**: Multiple streams over a single connection<br>
 - **0-RTT**: Opt-in and default-off. Rustls standard keys protect only explicitly marked replay-safe one-shot messages; H3/MASQUE/TUN remains post-handshake<br>
 - **Telemetry Hooks**: Throughput, latency, and repair-efficiency counters expose operational tuning signals
-- **Pluggable Congestion Control**: BBR3 (default), BBR2 (IETF draft-ietf-ccwg-bbr), and Reno with zero-vtable enum dispatch via `cc_dispatch!` macro. StealthShaper wraps any CC algorithm at runtime to apply browser-realistic gain patterns and pacing jitter during stealth mode
+- **Pluggable Congestion Control**: BBR3 (default), BBR2 (IETF draft-ietf-ccwg-bbr), and Reno with zero-vtable enum dispatch via `cc_dispatch!` macro
 
 For a full technical deep dive (architecture, cryptography internals, FEC operations, telemetry, and deployment guidance), see [docs/DOCUMENTATION.md](./docs/DOCUMENTATION.md).
 
@@ -292,7 +292,7 @@ QuicFuscate uses a modular, consolidated layout:
 - `src/implementations/` (client/server runtime wiring, admin HTTP, QKey registry, platform integration).
 - `src/optimize/` (CPU/SIMD dispatch, memory/telemetry/perf-focused acceleration modules).
 The product binary is the root `quicfuscate` package in a Cargo workspace. Leaf crates live under `crates/`. The CLI has `client` and `server` subcommands.
-The transport subsystem uses `src/transport.rs` as the module root and focused submodules under `src/transport/` (`connection/`, `packet.rs`, `frames.rs`, `recovery.rs`, `config.rs`, `pn.rs`, `h3.rs`, `anti_replay.rs`, `cc/`). The `cc/` directory contains the pluggable congestion control trait and implementations (`reno.rs`, `bbr2.rs`, `bbr3.rs`, `stealth_shaper.rs`). The io_uring batch sender lives in `src/optimize/uring_batch.rs` (feature-gated, Linux-only); UDP/GSO compatibility helpers are test-only.
+The transport subsystem uses `src/transport.rs` as the module root and focused submodules under `src/transport/` (`connection/`, `packet.rs`, `frames.rs`, `recovery.rs`, `config.rs`, `pn.rs`, `h3.rs`, `anti_replay.rs`, `cc/`). The `cc/` directory contains the pluggable congestion control trait and implementations (`reno.rs`, `cubic.rs`, `bbr2.rs`, `bbr3.rs`). The io_uring batch sender lives in `src/optimize/uring_batch.rs` (feature-gated, Linux-only); UDP/GSO compatibility helpers are test-only.
 
 ## Technical Specifications
 

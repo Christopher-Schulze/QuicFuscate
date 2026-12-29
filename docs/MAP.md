@@ -170,7 +170,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-stealth` | personas, stealth configuration, wire budget, cover traffic, probe detection |
 | `qf-telemetry` | counters, gauges and text export |
 | `qf-transport-anti-replay` | 0-RTT strike register |
-| `qf-transport-cc` | Reno, CUBIC, BBR2, BBR3 and the stealth shaper |
+| `qf-transport-cc` | Reno, CUBIC, BBR2 and BBR3 |
 | `qf-transport-crypto-stream` | CRYPTO frame buffering and retransmission |
 | `qf-transport-frames` | QUIC frame encoding and parsing |
 | `qf-transport-pn` | packet-number spaces, connection IDs, ACK ranges, varints |

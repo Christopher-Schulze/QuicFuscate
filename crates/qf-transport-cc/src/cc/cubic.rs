@@ -102,7 +102,6 @@ pub struct Cubic {
     loss_acked: f32,
     loss_lost: f32,
     loss_alpha: f32,
-    pacing_rate_override: Option<u64>,
     // FEC callbacks
     fec_on_sent: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
     fec_on_lost: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
@@ -153,7 +152,6 @@ impl Cubic {
             loss_acked: 0.0,
             loss_lost: 0.0,
             loss_alpha: LOSS_ALPHA,
-            pacing_rate_override: None,
             fec_on_sent: None,
             fec_on_lost: None,
         }
@@ -344,7 +342,6 @@ impl Cubic {
         self.t_epoch = now;
         self.epoch_initialized = true;
         self.hystart_phase = HystartPhase::Disabled;
-        self.pacing_rate_override = None;
     }
 
     fn update_loss_rate(&mut self, lost_bytes: usize) {
@@ -359,15 +356,6 @@ impl Cubic {
             return 1;
         }
         (self.cwnd as f64 / rtt_secs).max(1.0).min(u64::MAX as f64) as u64
-    }
-
-    pub(crate) fn set_pacing_rate_override(&mut self, rate: u64) {
-        self.pacing_rate_override = Some(rate.max(1));
-    }
-
-    #[doc(hidden)]
-    pub fn clear_pacing_rate_override(&mut self) {
-        self.pacing_rate_override = None;
     }
 
     #[cfg(test)]
@@ -424,7 +412,6 @@ impl CongestionController for Cubic {
         if self.bytes_in_flight == 0 {
             self.idle_started_at = Some(now);
         }
-        self.pacing_rate_override = None;
 
         if self.in_slow_start() {
             self.on_slow_start_ack(acked_bytes);
@@ -501,7 +488,6 @@ impl CongestionController for Cubic {
         self.epoch_initialized = false;
         self.idle_started_at = None;
         self.recovery_end_packet = RECOVERY_NOT_STARTED;
-        self.pacing_rate_override = None;
 
         if event.kind == PathChangeKind::NewAddress {
             self.rtt = event.validation_rtt;
@@ -534,7 +520,6 @@ impl CongestionController for Cubic {
         self.k = 0.0;
         self.cwnd_increment = 0.0;
         self.epoch_initialized = false;
-        self.pacing_rate_override = None;
     }
 
     fn bytes_in_flight(&self) -> usize {
@@ -542,7 +527,7 @@ impl CongestionController for Cubic {
     }
 
     fn pacing_rate(&self) -> Option<u64> {
-        Some(self.pacing_rate_override.unwrap_or_else(|| self.raw_pacing_rate()))
+        Some(self.raw_pacing_rate())
     }
 
     fn loss_rate(&self) -> f32 {

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 /// 0-RTT anti-replay protection via strike register.
 pub mod anti_replay;
-/// Pluggable congestion control: Reno, BBR3, StealthShaper wrapper.
+/// Pluggable congestion control: Reno, CUBIC, BBR2 and BBR3.
 pub mod cc;
 /// QUIC connection configuration and transport parameter setters.
 pub mod config;

@@ -1,9 +1,8 @@
 //! Integration tests for the pluggable congestion control framework.
 //!
-//! Validates Reno, BBR2, BBR3, and StealthShaper behavior through the
+//! Validates Reno, BBR2, and BBR3 behavior through the
 //! public Recovery API - the same path used by real connections.
 
-use quicfuscate::transport::cc::stealth_shaper::BrowserProfile;
 use quicfuscate::transport::recovery::Recovery;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -115,60 +114,6 @@ fn bbr3_cwnd_stays_above_minimum() {
     r.on_packet_sent(1, 1200, now);
     r.on_ack(1200, now);
     assert!(r.cwnd >= 4 * 1200, "BBR3 cwnd must be >= 4*MSS minimum");
-}
-
-// ---------------------------------------------------------------------------
-// StealthShaper wrapping through Recovery
-// ---------------------------------------------------------------------------
-
-#[test]
-fn stealth_wrapping_works_for_all_algorithms() {
-    for algo in [
-        quicfuscate::transport::cc::Algorithm::Reno,
-        quicfuscate::transport::cc::Algorithm::Cubic,
-        quicfuscate::transport::cc::Algorithm::Bbr2,
-        quicfuscate::transport::cc::Algorithm::Bbr3,
-    ] {
-        let mut r = Recovery::with_algorithm(12_000, 1200, algo);
-        let now = Instant::now();
-        r.on_packet_sent(1, 1200, now);
-
-        // Enable stealth
-        r.set_stealth_mode(true, BrowserProfile::Chrome).expect("secure entropy must be available");
-        r.on_ack(1200, now);
-        assert!(r.cwnd > 0, "cwnd must stay positive after stealth wrap ({algo:?})");
-
-        // Switch profile
-        r.set_stealth_mode(true, BrowserProfile::Firefox)
-            .expect("secure entropy must be available");
-        r.on_packet_sent(2, 1200, now);
-        r.on_ack(1200, now);
-        assert!(r.cwnd > 0, "cwnd must stay positive after profile switch ({algo:?})");
-    }
-}
-
-#[test]
-fn stealth_disable_reenable_cycle() {
-    let mut r = Recovery::with_algorithm(12_000, 1200, quicfuscate::transport::cc::Algorithm::Bbr3);
-    let now = Instant::now();
-    r.on_packet_sent(1, 1200, now);
-
-    r.set_stealth_mode(true, BrowserProfile::Safari).expect("secure entropy must be available");
-    r.on_ack(1200, now);
-    let cwnd_stealth = r.cwnd;
-
-    r.set_stealth_mode(false, BrowserProfile::Safari)
-        .expect("disabling stealth mode must not require entropy");
-    r.on_packet_sent(2, 1200, now);
-    r.on_ack(1200, now);
-    assert!(r.cwnd > 0);
-
-    // Re-enable
-    r.set_stealth_mode(true, BrowserProfile::Edge).expect("secure entropy must be available");
-    r.on_packet_sent(3, 1200, now);
-    r.on_ack(1200, now);
-    assert!(r.cwnd > 0);
-    let _ = cwnd_stealth; // used for readability
 }
 
 // ---------------------------------------------------------------------------

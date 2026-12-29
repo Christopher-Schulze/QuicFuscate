@@ -1,9 +1,7 @@
 //! BBR v3 congestion control - QuicFuscate variant.
 //!
 //! Four-state machine (Startup/Drain/ProbeBw/ProbeRtt) with delivery-rate-based
-//! bandwidth estimation and pacing. Stealth shaping (browser gain tables, jitter)
-//! is handled by [`StealthShaper`](super::stealth_shaper::StealthShaper) wrapping
-//! this controller - it is not baked into the CC logic itself.
+//! bandwidth estimation and pacing.
 
 use core::cmp::min;
 use std::sync::Arc;
@@ -31,7 +29,7 @@ const DELIVERY_RATE_WINDOW: Duration = Duration::from_millis(1);
 const STARTUP_PACING_GAIN: f64 = 2.77;
 
 /// Default pacing gain cycle (standard BBR3 - no stealth shaping).
-const DEFAULT_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+const PROBE_BW_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 
 /// BBR v3 congestion controller.
 pub struct Bbr3 {
@@ -83,8 +81,6 @@ pub struct Bbr3 {
     // FEC callbacks
     fec_on_sent: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
     fec_on_lost: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
-    // Gain table (overridable by StealthShaper)
-    gains: [f64; 8],
 }
 
 impl Bbr3 {
@@ -166,7 +162,6 @@ impl Bbr3 {
             next_round_delivered: 0,
             fec_on_sent: None,
             fec_on_lost: None,
-            gains: DEFAULT_GAINS,
         }
     }
 
@@ -183,19 +178,8 @@ impl Bbr3 {
         true
     }
 
-    /// Override the pacing gain table. Used by StealthShaper to inject
-    /// browser-profile-specific gains.
-    pub fn set_gains(&mut self, gains: [f64; 8]) {
-        self.gains = gains;
-    }
-
-    /// The raw pacing rate before any stealth post-processing.
-    pub fn raw_pacing_rate(&self) -> u64 {
-        self.pacing_rate
-    }
-
-    /// Set the pacing rate (used by StealthShaper to apply jitter).
-    pub fn set_pacing_rate(&mut self, rate: u64) {
+    #[cfg(test)]
+    fn set_pacing_rate(&mut self, rate: u64) {
         self.pacing_rate = rate;
     }
 
@@ -265,7 +249,7 @@ impl Bbr3 {
                     self.state = State::ProbeBw;
                     self.cycle_index = 0;
                     self.cycle_stamp = now;
-                    self.pacing_gain = self.gains[0];
+                    self.pacing_gain = PROBE_BW_GAINS[0];
                     self.cwnd_gain = 2.0;
                     self.packet_conservation = false;
                 }
@@ -274,7 +258,7 @@ impl Bbr3 {
                 if now.duration_since(self.cycle_stamp) > self.min_rtt {
                     let next = (self.cycle_index + 1) % 8;
                     self.cycle_index = next;
-                    self.pacing_gain = self.gains[next];
+                    self.pacing_gain = PROBE_BW_GAINS[next];
                     self.cycle_stamp = now;
                 }
                 // PROBE_RTT shrinks cwnd to 4*MSS to re-measure min_rtt; doing
@@ -574,14 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn custom_gains_applied() {
-        let mut bbr = Bbr3::new(12_000, 1200);
-        let custom: [f64; 8] = [1.5, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
-        bbr.set_gains(custom);
-        assert_eq!(bbr.gains, custom);
-    }
-
-    #[test]
     fn btlbw_updates_after_delivery_rate_measurement() {
         // Verifies the delivery-rate fix: btlbw must be > 0 after ACKs with
         // real time gaps (send_time != ack_time).
@@ -818,13 +794,6 @@ mod tests {
         assert_eq!(sent_pkt.load(Ordering::Relaxed), 42);
         bbr.on_loss_packet(99, 1200, now);
         assert_eq!(lost_pkt.load(Ordering::Relaxed), 99);
-    }
-
-    #[test]
-    fn set_pacing_rate_overrides_internal() {
-        let mut bbr = Bbr3::new(12_000, 1200);
-        bbr.set_pacing_rate(999_999);
-        assert_eq!(bbr.raw_pacing_rate(), 999_999);
     }
 
     #[test]

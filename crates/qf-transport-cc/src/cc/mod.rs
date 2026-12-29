@@ -1,14 +1,12 @@
 //! Pluggable congestion control framework.
 //!
 //! Provides a [`CongestionController`] trait implemented by Reno, CUBIC, BBR2,
-//! and BBR3. [`StealthShaper`] wraps any controller to inject browser-profile-
-//! specific pacing jitter and gain shaping without altering the core CC logic.
+//! and BBR3.
 
 pub mod bbr2;
 pub mod bbr3;
 pub mod cubic;
 pub mod reno;
-pub mod stealth_shaper;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -155,10 +153,6 @@ pub enum CcImpl {
     Cubic(cubic::Cubic),
     Bbr2(bbr2::Bbr2),
     Bbr3(bbr3::Bbr3),
-    StealthReno(stealth_shaper::StealthShaper<reno::Reno>),
-    StealthCubic(stealth_shaper::StealthShaper<cubic::Cubic>),
-    StealthBbr2(stealth_shaper::StealthShaper<bbr2::Bbr2>),
-    StealthBbr3(stealth_shaper::StealthShaper<bbr3::Bbr3>),
 }
 
 #[doc(hidden)]
@@ -211,10 +205,6 @@ macro_rules! cc_dispatch {
             CcImpl::Cubic(cc) => cc.$method($($arg),*),
             CcImpl::Bbr2(cc) => cc.$method($($arg),*),
             CcImpl::Bbr3(cc) => cc.$method($($arg),*),
-            CcImpl::StealthReno(cc) => cc.$method($($arg),*),
-            CcImpl::StealthCubic(cc) => cc.$method($($arg),*),
-            CcImpl::StealthBbr2(cc) => cc.$method($($arg),*),
-            CcImpl::StealthBbr3(cc) => cc.$method($($arg),*),
         }
     };
 }
