@@ -53,11 +53,11 @@ const lineAt = (text, offset) => text.slice(0, offset).split("\n").length;
 /**
  * Read every committed or new text file once. Files deleted in the working tree are skipped.
  * @param {string} root
+ * @param {string[]} [paths] validated inventory from this invocation only
  */
-function readSources(root) {
+function readSources(root, paths = gitPaths(root, ["ls-files", "--cached", "--others", "--exclude-standard"])) {
   /** @type {Sources} */
   const sources = new Map();
-  const paths = gitPaths(root, ["ls-files", "--cached", "--others", "--exclude-standard"]);
   for (const path of paths) {
     if (!TEXT.has(extname(path)) && !/(?:^|\/)\.env/.test(path)) continue;
     try {
@@ -218,9 +218,9 @@ function fuzzProblems(paths, sources) {
   return problems;
 }
 
-/** @param {string} root @param {Date | null} [now] */
-export function checkSource(root, now = null) {
-  const { paths, sources } = readSources(root);
+/** @param {string} root @param {Date | null} [now] @param {string[]} [inventory] */
+export function checkSource(root, now = null, inventory) {
+  const { paths, sources } = readSources(root, inventory);
   const problems = [
     ...paths.filter((path) => path.startsWith("assets/web-admin/")).map((path) => `${path}: generated admin bundle must not be committed`),
     ...secretProblems(sources),
@@ -232,10 +232,10 @@ export function checkSource(root, now = null) {
   return { problems, files: sources.size };
 }
 
-/** @param {string[]} args */
-export async function runSourceCheck(args) {
+/** @param {string[]} args @param {string[]} [inventory] */
+export async function runSourceCheck(args, inventory) {
   if (args.length > 1 || (args[0] && args[0] !== "--ages")) throw new UsageError("Usage: bun scripts/qf.js check source [--ages]");
-  const { problems, files } = checkSource(REPO_ROOT, args[0] ? new Date() : null);
+  const { problems, files } = checkSource(REPO_ROOT, args[0] ? new Date() : null, inventory);
   if (problems.length > 0) throw new CheckFailure(problems);
   console.log(`PASS: source rules files=${files}`);
 }

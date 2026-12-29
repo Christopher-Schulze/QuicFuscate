@@ -6,6 +6,7 @@ test("keeps every remote path inside the owned directory", () => {
   expect(script).toContain('base="$HOME/quicfuscate-remote"');
   expect(script).toContain("scripts/qf.js test qf-fec receiver::tests");
   expect(script).not.toContain("sudo");
+  expect(remoteScript(["bench", "fec"], false)).not.toContain("nice -n");
   // The build output must survive, everything else must match the sent files.
   expect(script).toContain('--delete --exclude=/target "$base/incoming/" "$base/source/"');
   expect(remoteScript(["test", "tunnel"], true)).toContain("sudo -n env");

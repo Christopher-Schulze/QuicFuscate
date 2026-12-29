@@ -37,6 +37,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Include the parent of a push or both parents of a PR merge.
+          fetch-depth: 2
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -62,6 +65,11 @@ jobs:
         run: |
           bun scripts/qf.js lint
           bun scripts/qf.js test library
+
+      - name: Test affected Rust integrations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bun scripts/qf.js test changed-integrations "$BASE_SHA"
 
   frontend:
     timeout-minutes: 20

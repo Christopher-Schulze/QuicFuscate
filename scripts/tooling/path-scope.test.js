@@ -21,9 +21,21 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 test("classifies tracked and ignored paths", () => {
   writeFileSync(join(root, "x.log"), "");
-  const { problems, tracked, ignored } = checkPaths(root);
+  const { problems, tracked, ignored, trackedPaths } = checkPaths(root);
+  expect(trackedPaths).toEqual([".gitignore", "src/größe file.rs"]);
   expect(problems).toEqual([]);
   expect([tracked.get("rust"), ignored.get("temporary files")]).toEqual([1, 1]);
+});
+
+test("the source inventory excludes ignored files and reports unusual untracked names", () => {
+  const name = "src/  new ü.rs";
+  writeFileSync(join(root, name), "fn added() {}");
+  writeFileSync(join(root, "debug.log"), "local output");
+  const result = checkPaths(root);
+  expect(result.problems).toEqual([`untracked path is neither committed nor ignored: ${name}`]);
+  expect(result.trackedPaths).toEqual([".gitignore", "src/größe file.rs"]);
+  git("add", "--", name);
+  expect(checkPaths(root).trackedPaths).toContain(name);
 });
 
 test("reports unknown tracked, unknown ignored and stray paths", () => {

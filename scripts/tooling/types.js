@@ -1,10 +1,11 @@
 // Strict type check for the plain JavaScript tooling. Declarations live in one versioned user cache,
 // so the checkout never gets a node_modules directory.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { CheckFailure, expectNoArguments } from "./errors.js";
+import { runHeavy } from "./heavy.js";
 import { REPO_ROOT } from "./repo.js";
 
 /** Exact declaration packages. The Bun version must match the one that runs the tooling in CI. */
@@ -30,11 +31,30 @@ const PACKAGES = [
 const cacheKey = createHash("sha256").update(JSON.stringify(PACKAGES)).digest("hex").slice(0, 16);
 const cacheRoot = join(process.env.QF_CACHE ?? join(homedir(), ".cache", "quicfuscate"), "types", cacheKey);
 
-/** Download, verify and unpack the declarations once. An interrupted run leaves no usable cache behind. */
-async function provisionTypes() {
-  if (existsSync(cacheRoot)) return;
-  const staging = `${cacheRoot}.${process.pid}`;
+/** Publish only complete, immutable cache entries, including when two checkouts start cold.
+ * @param {string} destination @param {(staging: string) => Promise<void>} populate
+ */
+async function provision(destination, populate) {
+  if (existsSync(destination)) return;
+  mkdirSync(dirname(destination), { recursive: true });
+  const staging = mkdtempSync(`${destination}.`);
   try {
+    await populate(staging);
+    try {
+      renameSync(staging, destination);
+      return;
+    } catch (error) {
+      if (!existsSync(destination)) throw error;
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+/** @param {string[]} args */
+export async function runTypeCheck(args) {
+  expectNoArguments(args);
+  await provision(cacheRoot, async (staging) => {
     for (const { name, url, integrity } of PACKAGES) {
       const response = await fetch(url);
       if (!response.ok) throw new Error(`cannot download ${name}: HTTP ${response.status}`);
@@ -48,19 +68,8 @@ async function provisionTypes() {
         await Bun.write(join(staging, name, relative), file);
       }
     }
-    mkdirSync(dirname(cacheRoot), { recursive: true });
-    renameSync(staging, cacheRoot);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
-}
-
-/** @param {string[]} args */
-export async function runTypeCheck(args) {
-  expectNoArguments(args);
-  await provisionTypes();
-  const config = join(cacheRoot, "tsconfig.json");
-  await Bun.write(config, JSON.stringify({
+  });
+  const contents = JSON.stringify({
     compilerOptions: {
       allowJs: true, checkJs: true, noEmit: true, strict: true, noUnusedLocals: true, noUnusedParameters: true,
       noImplicitReturns: true, skipLibCheck: true, target: "ESNext", module: "Preserve", lib: ["ESNext"],
@@ -68,11 +77,13 @@ export async function runTypeCheck(args) {
       paths: { "undici-types": [join(cacheRoot, "undici-types/index.d.ts")] },
     },
     include: [join(REPO_ROOT, "scripts/qf.js"), join(REPO_ROOT, "scripts/tooling/**/*.js"), join(REPO_ROOT, "scripts/tests/product/**/*.js"), join(REPO_ROOT, "scripts/tests/tunnel/**/*.js")],
-  }));
-  const result = Bun.spawnSync([process.execPath, "check", "--no-script", "--threads=1", "--no-pretty", "-p", config], {
-    cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe",
   });
-  const output = `${result.stdout}${result.stderr}`.trim();
-  if (result.exitCode !== 0) throw new CheckFailure(output.split("\n"));
+  const directory = join(cacheRoot, createHash("sha256").update(contents).digest("hex").slice(0, 16));
+  const config = join(directory, "tsconfig.json");
+  await provision(directory, async (staging) => {
+    writeFileSync(join(staging, "tsconfig.json"), contents, { flag: "wx" });
+  });
+  if (readFileSync(config, "utf8") !== contents) throw new CheckFailure([`invalid type check configuration: ${config}`]);
+  await runHeavy([process.execPath, "check", "--no-script", "--threads=1", "--no-pretty", "-p", config]);
   console.log("PASS: types");
 }

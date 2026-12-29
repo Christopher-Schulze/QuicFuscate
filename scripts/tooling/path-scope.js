@@ -57,29 +57,37 @@ export function classify(paths, rules) {
 }
 
 /** Local-only files that must never be committed. */
-const PRIVATE = /^(?:AGENTS\.md|docs\/todo\.md|docs\/todo\/.*)$/;
+const PRIVATE = /^(?:(?:AGENTS|CLAUDE|GEMINI)\.md$|\.claude\/|docs\/todo(?:\.md$|\/))/;
 
 /** @param {string} root */
 export function checkPaths(root) {
-  const trackedPaths = gitPaths(root, ["ls-files"]);
+  /** @type {string[]} */
+  const trackedPaths = [];
+  /** @type {string[]} */
+  const untracked = [];
+  // -t tags untracked paths with "? ". Keep whitespace and newlines in the path itself.
+  for (const entry of gitPaths(root, ["ls-files", "-t", "--cached", "--others", "--exclude-standard"])) {
+    (entry.startsWith("? ") ? untracked : trackedPaths).push(entry.slice(2));
+  }
   const tracked = classify(trackedPaths, TRACKED);
   const ignored = classify(gitPaths(root, ["ls-files", "-o", "--ignored", "--exclude-standard"]), IGNORED);
-  const untracked = gitPaths(root, ["ls-files", "-o", "--exclude-standard"]);
   const problems = [
     ...trackedPaths.filter((path) => PRIVATE.test(path)).map((path) => `private path is tracked by Git: ${path}`),
     ...tracked.unknown.map((path) => `unclassified tracked path: ${path}`),
     ...ignored.unknown.map((path) => `unclassified ignored path: ${path}`),
     ...untracked.map((path) => `untracked path is neither committed nor ignored: ${path}`),
   ];
-  return { problems, tracked: tracked.counts, ignored: ignored.counts };
+  return { problems, tracked: tracked.counts, ignored: ignored.counts, trackedPaths };
 }
 
 /** @param {string[]} args */
 export async function runPathCheck(args) {
   expectNoArguments(args);
-  const { problems, tracked, ignored } = checkPaths(REPO_ROOT);
+  const { problems, tracked, ignored, trackedPaths } = checkPaths(REPO_ROOT);
   if (problems.length > 0) throw new CheckFailure(problems);
   /** @param {Map<string, number>} counts */
   const list = (counts) => [...counts].map(([name, count]) => `${name}=${count}`).join(", ");
   console.log(`PASS: paths\n  tracked: ${list(tracked)}\n  ignored: ${list(ignored)}`);
+  // After a successful check no untracked source remains to add to this snapshot.
+  return trackedPaths;
 }

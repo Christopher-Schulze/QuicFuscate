@@ -11,7 +11,7 @@ import { CheckFailure, UsageError } from "./tooling/errors.js";
 /** @type {Record<string, Command>} */
 const COMMANDS = {
   test: {
-    summary: "Run the Rust tests affected by local changes, of one package, or `all`",
+    summary: "Run affected Rust tests, a package, integration <target>..., changed-integrations [BASE_SHA], workspace or all",
     run: async (args) => (await import("./tooling/rust.js")).runRustTests(args),
   },
   lint: {
@@ -32,7 +32,7 @@ const COMMANDS = {
   },
   "check paths": {
     summary: "Require a known owner class for every tracked, ignored and untracked path",
-    run: async (args) => (await import("./tooling/path-scope.js")).runPathCheck(args),
+    run: async (args) => { await (await import("./tooling/path-scope.js")).runPathCheck(args); },
   },
   "test product": {
     summary: "Test the real product process: build it once or use QF_BINARY",
@@ -120,12 +120,15 @@ const COMMANDS = {
   },
 };
 
-/** The checks that need neither a build nor the network. @param {string[]} args */
+/** Cheap local checks precede the cached type checker and tooling tests. @param {string[]} args */
 async function runFastChecks(args) {
   if (args.length > 0) throw new UsageError(`unknown check: ${args.join(" ")}\n\n${helpText()}`);
-  for (const name of ["types", "versions", "paths", "source", "docs", "register"]) await COMMANDS[`check ${name}`].run([]);
-  const tests = Bun.spawnSync([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..`, stdio: ["ignore", "inherit", "inherit"] });
-  if (!tests.success) throw new CheckFailure(["tooling tests failed"]);
+  await COMMANDS["check versions"].run([]);
+  const inventory = await (await import("./tooling/path-scope.js")).runPathCheck([]);
+  await (await import("./tooling/source-rules.js")).runSourceCheck([], inventory);
+  for (const name of ["docs", "register", "types"]) await COMMANDS[`check ${name}`].run([]);
+  const { runHeavy } = await import("./tooling/heavy.js");
+  await runHeavy([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..` });
 }
 
 function helpText() {
@@ -141,8 +144,8 @@ async function main(argv) {
     return;
   }
   for (const words of [2, 1]) {
-    const command = COMMANDS[argv.slice(0, words).join(" ")];
-    if (command) return command.run(argv.slice(words));
+    const name = argv.slice(0, words).join(" ");
+    if (Object.hasOwn(COMMANDS, name)) return COMMANDS[name].run(argv.slice(words));
   }
   throw new UsageError(`unknown command: ${argv.slice(0, 2).join(" ")}\n\n${helpText()}`);
 }

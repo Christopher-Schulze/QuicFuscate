@@ -1,7 +1,7 @@
 // Runs compiles, tests and other heavy work gently on a shared developer machine: one heavy run at a
 // time across all projects, at low priority. CI runners are not shared, so nothing is held back there.
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { mkdirSync, openSync, statfsSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { CheckFailure } from "./errors.js";
@@ -43,10 +43,11 @@ export function acquireHeavyLock(path = LOCK_PATH, maximumWait = MAXIMUM_WAIT_MS
   if (take()) return;
   console.error(`Waiting up to ${Math.round(maximumWait / 1000)} s for another heavy run on this machine...`);
   const deadline = performance.now() + maximumWait;
-  while (performance.now() < deadline) {
-    Bun.sleepSync(Math.min(1000, maximumWait));
+  for (let delay = 10; performance.now() < deadline; delay = Math.min(delay * 2, 1000)) {
+    Bun.sleepSync(Math.max(1, Math.min(delay, Math.ceil(deadline - performance.now()))));
     if (take()) return;
   }
+  closeSync(descriptor);
   throw busy();
 }
 
@@ -78,15 +79,37 @@ export async function runHeavy(command, { cwd = REPO_ROOT, env = {}, benchmark =
     process.env[HELD] = "1";
   }
   if (shared) requireFreeSpace();
-  const limits = shared && !benchmark ? { CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2", RUST_TEST_THREADS: process.env.RUST_TEST_THREADS ?? "1" } : {};
+  const environment = { ...process.env, ...env };
+  if (benchmark) {
+    delete environment.CARGO_BUILD_JOBS;
+    delete environment.RUST_TEST_THREADS;
+  } else if (shared) {
+    environment.CARGO_BUILD_JOBS = process.env.CARGO_BUILD_JOBS === "1" || env.CARGO_BUILD_JOBS === "1" ? "1" : "2";
+    environment.RUST_TEST_THREADS = "1";
+  }
   console.log(`$ ${command.join(" ")}`);
+  const measure = process.env.QF_RESOURCE_USAGE === "1";
+  const start = measure ? performance.now() : 0;
   const child = Bun.spawn(shared && !benchmark ? lowPriority(command) : command, {
     cwd,
-    env: { ...process.env, ...limits, ...env },
+    env: environment,
     stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"],
   });
   const output = child.stdout ? await new Response(child.stdout).text() : "";
   const exitCode = await child.exited;
-  if (exitCode !== 0) throw new CheckFailure([`${command.join(" ")} exited with ${child.signalCode ?? exitCode}`]);
+  // Bun reports wait statistics for one child. Its RSS high-water mark is not a simultaneous tree peak.
+  if (measure) {
+    const usage = child.resourceUsage();
+    console.error(JSON.stringify({
+      scope: "child", pid: child.pid, platform: process.platform, benchmark, exitCode, signal: child.signalCode,
+      elapsedMs: performance.now() - start, userUs: usage?.cpuTime.user.toString() ?? null,
+      systemUs: usage?.cpuTime.system.toString() ?? null, maxRssNative: usage?.maxRSS ?? null,
+    }));
+  }
+  if (exitCode !== 0 || child.signalCode) {
+    if (output) console.error(output.trimEnd());
+    throw new CheckFailure([`${command.join(" ")} exited with ${child.signalCode ?? exitCode}`]);
+  }
+  if (shared) requireFreeSpace();
   return output;
 }

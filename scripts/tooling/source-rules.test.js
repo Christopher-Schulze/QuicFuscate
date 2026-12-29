@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { gitPaths } from "./repo.js";
 import { checkSource } from "./source-rules.js";
 
 const NOW = new Date("2026-10-15T00:00:00Z");
@@ -45,18 +46,33 @@ const VALID = {
 
 /** @type {string} */
 let root;
+/** @type {string[]} */
+let inventory;
+/** @type {Set<string>} */
+const changed = new Set();
 /** @param {string} path @param {string} text */
 const write = (path, text) => {
+  changed.add(path);
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), text);
 };
 
-beforeEach(() => {
+beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "qf-source-"));
   expect(Bun.spawnSync(["git", "init", "-q"], { cwd: root }).exitCode).toBe(0);
   for (const [path, text] of Object.entries(VALID)) write(path, text);
+  changed.clear();
+  inventory = gitPaths(root, ["ls-files", "--cached", "--others", "--exclude-standard"]);
+  expect(inventory.sort()).toEqual(Object.keys(VALID).sort());
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  for (const path of changed) {
+    if (Object.hasOwn(VALID, path)) write(path, VALID[path]);
+    else rmSync(join(root, path));
+  }
+  changed.clear();
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 test("accepts valid sources and harmless look-alikes", () => {
   write("config/server.toml", '# token = "an-example-value"\ntoken = "$QF_TOKEN_FROM_ENV"\n');
@@ -97,11 +113,13 @@ test.each([
   ["fuzz target without source", "scripts/tests/fuzz/src/lib.rs", 'const TARGETS: [&str; 2] = ["varint", "frames"];', "target frames has no source file"],
 ])("rejects %s", (_name, path, text, expected) => {
   write(path, text);
-  const { problems } = checkSource(root, NOW);
+  // Content changes reuse the validated inventory. New paths still exercise Git discovery.
+  const { problems } = checkSource(root, NOW, inventory.includes(path) ? inventory : undefined);
   expect(problems.join("\n")).toContain(expected);
 });
 
 test("a fuzz target needs seeds, and findings never print the secret", () => {
+  changed.add("scripts/tests/fuzz/seeds/varint/one");
   rmSync(join(root, "scripts/tests/fuzz/seeds"), { recursive: true });
   write("src/auth.rs", 'let secret = "correct-horse";\n');
   const text = checkSource(root, NOW).problems.join("\n");

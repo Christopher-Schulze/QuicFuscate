@@ -1,12 +1,16 @@
 // Rust checks. Each command compiles one feature set once and runs every selected test exactly once.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { UsageError } from "./errors.js";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { CheckFailure, UsageError } from "./errors.js";
 import { runHeavy } from "./heavy.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
 const PRODUCT = "quicfuscate";
 const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
+const SIMD = "rt-simd-selfcheck";
+const LINUX = ["rt-transport-uring", "rt-io-hotpath-kernel-integration"];
+const SHARED = /^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/.*)$/;
+const INTEGRATION_INPUT = /^(?:build\.rs$|src\/|crates\/|config\/|scripts\/tests\/(?:rust|fixtures)\/|tests\/)/;
 
 /** All failures of a long run at once, instead of one per run. */
 const WORKSPACE_TESTS = ["cargo", "test", "--locked", "--workspace", "--features", "rust-tests", "--no-fail-fast"];
@@ -17,7 +21,7 @@ const WHOLE_GROUPS = {
   workspace: [WORKSPACE_TESTS],
   desktop: [DESKTOP_TESTS],
   all: [WORKSPACE_TESTS, DESKTOP_TESTS],
-  // Library tests only: the integration targets do not change with the extra features.
+  // The workspace group covers integrations, including a separate SIMD feature set.
   "all-features": [["cargo", "test", "--locked", "--workspace", "--all-features", "--lib"]],
 };
 
@@ -33,32 +37,199 @@ export function affectedPackages(paths) {
   for (const path of paths) {
     const crate = /^crates\/([^/]+)\//.exec(path)?.[1];
     if (crate) packages.add(crate);
-    else if (/^(?:src|benches|examples|scripts\/tests\/rust|config)\//.test(path) || path === "build.rs") packages.add(PRODUCT);
+    else if (/^(?:src|benches|examples|config)\//.test(path) || path === "build.rs") packages.add(PRODUCT);
     else if (path.startsWith("apps/tauri/")) desktop = true;
-    else if (/^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/.*)$/.test(path)) everything = true;
+    else if (SHARED.test(path)) everything = true;
   }
   return { packages: [...packages].sort(), desktop, everything };
 }
 
-/** Files that differ from the pushed state, including new ones. */
-function changedPaths() {
-  return [
-    ...gitPaths(REPO_ROOT, ["diff", "--name-only", "origin/main"]),
-    ...gitPaths(REPO_ROOT, ["ls-files", "-o", "--exclude-standard"]),
-  ];
+/** A missing comparison base means unknown impact. A missing repository is an error.
+ * @param {string} root @param {string} [base] @param {boolean} [pullRequest]
+ */
+export function changedPaths(root, base, pullRequest = false) {
+  if (!existsSync(join(root, ".git"))) throw new CheckFailure(["Automatic selection requires a Git checkout. Use test integration <target> or test workspace for a source archive."]);
+  if (base !== undefined && (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(base) || /^0+$/.test(base))) return null;
+  const added = gitPaths(root, ["ls-files", "-o", "--exclude-standard"]);
+  const comparison = base && pullRequest ? `${base}...HEAD` : base ?? "origin/main";
+  try {
+    // Both halves of a rename matter, including a move out of the test tree.
+    return [...new Set([...gitPaths(root, ["diff", "--no-renames", "--name-only", comparison]), ...added])];
+  } catch (error) {
+    console.warn(String(error));
+    return null;
+  }
+}
+
+/** @typedef {{name: string, path: string, "required-features"?: string[]}} Integration */
+
+/** Read the root package only. No dependency resolution or network access.
+ * @typedef {{name:string, id:string, features: Record<string,string[]>, targets: {name:string, kind:string[], src_path:string, "required-features"?:string[]}[]}} CargoPackage
+ */
+function integrationInventory() {
+  const result = Bun.spawnSync(["cargo", "metadata", "--frozen", "--no-deps", "--format-version", "1"], { cwd: REPO_ROOT });
+  if (result.exitCode !== 0) throw new CheckFailure([`Cargo metadata failed: ${result.stderr}`]);
+  const { packages } = /** @type {{packages: CargoPackage[]}} */ (JSON.parse(result.stdout.toString()));
+  const product = packages.find(({ name }) => name === PRODUCT);
+  if (!product) throw new CheckFailure([`missing Cargo package: ${PRODUCT}`]);
+  const tests = product.targets.filter(({ kind }) => kind.includes("test")).map((target) => ({
+    ...target, path: relative(REPO_ROOT, target.src_path).replaceAll("\\", "/"),
+  }));
+  const simd = tests.find(({ name }) => name === SIMD);
+  if (!simd?.["required-features"]?.includes("simd-selfcheck") || product.features.default?.includes("simd-selfcheck")) {
+    throw new CheckFailure([`${SIMD} requires a separate simd-selfcheck feature lane`]);
+  }
+  return { product, tests };
+}
+
+/** Unknown helpers, removed paths and shared inputs widen to the complete integration set.
+ * @param {string[] | null} paths @param {Integration[]} tests
+ */
+export function affectedIntegrations(paths, tests) {
+  if (!paths) return tests;
+  const selected = new Set();
+  const names = new Map(tests.map(({ name, path }) => [path, name]));
+  for (const path of paths) {
+    const name = names.get(path);
+    if (name) selected.add(name);
+    else if (SHARED.test(path) || INTEGRATION_INPUT.test(path)) {
+      // The root package re-exports its leaf crates. A direct Rust import search misses transitive callers.
+      return tests;
+    }
+  }
+  return tests.filter(({ name }) => selected.has(name));
+}
+
+/** Group only equal effective features. A default feature such as io_uring costs no extra compile.
+ * @param {Integration[]} tests @param {string[]} defaults @param {string} [platform] @param {string} [arch]
+ */
+export function integrationGroups(tests, defaults, platform = process.platform, arch = process.arch) {
+  /** @type {Map<string, Integration[]>} */
+  const groups = new Map();
+  for (const target of tests) {
+    const { name } = target;
+    if ((LINUX.includes(name) && platform !== "linux") || (name === "rt-ack-merge-parity" && arch !== "x64")) {
+      console.log(`UNAVAILABLE: ${name} on ${platform}/${arch}`);
+      continue;
+    }
+    // rust-tests also enables the privilege and logging probes used by integration subprocesses.
+    const required = target["required-features"] ?? [];
+    if (name === SIMD && !required.includes("simd-selfcheck")) throw new CheckFailure([`${name} must require simd-selfcheck`]);
+    const features = [...new Set(["rust-tests", ...required.filter((feature) => !defaults.includes(feature))])].sort().join(",");
+    if (!groups.has(features)) groups.set(features, []);
+    groups.get(features)?.push(target);
+  }
+  return groups;
+}
+
+/** @param {string} output @param {string[]} targets @param {boolean} [integrationsOnly] */
+export function verifyTestOutput(output, targets, integrationsOnly = true) {
+  const counts = [...output.matchAll(/^test result: ok\. (\d+) passed;/gm)];
+  if (integrationsOnly && (counts.length !== targets.length || counts.some((match) => Number(match[1]) === 0))) {
+    throw new CheckFailure([`expected one nonempty libtest result for each of: ${targets.join(", ")}`]);
+  }
+  /** @type {Map<string, number>} */
+  const passed = new Map();
+  for (const [, name] of output.matchAll(/^test (\S+) \.\.\. ok\r?$/gm)) passed.set(name, (passed.get(name) ?? 0) + 1);
+  /** @type {Record<string, string[]>} */
+  const required = {
+    [SIMD]: ["varint_roundtrip_and_consistency", "congestion_aggregation_matches_scalar"],
+    "it-privilege-boundary": [
+      "unknown_and_root_identities_fail_closed", "capability_cli_json_is_clean_and_reports_each_target_lookup",
+      "capability_report_is_serializable_and_readiness_is_fail_closed",
+      ...(process.platform === "linux" ? ["privileged_drop_is_isolated_in_a_subprocess"] : []),
+    ],
+    "rt-transport-uring": [
+      "uring_batch_sender_initialises", "uring_batch_sends_all_datagrams_on_loopback",
+      "uring_sendmsg_partial_send_retry_subsets_deliver_exactly_once", "uring_batch_empty_returns_zero",
+      "uring_batch_invalid_fd_returns_error", "uring_batch_admission_rejects_packet_count_before_copying",
+      "uring_batch_admission_rejects_aggregate_bytes_before_copying", "uring_batch_to_admission_rejects_packet_count_before_copying",
+      "uring_batch_worker_sends_and_joins_without_executor_blocking", "uring_batch_handles_large_batch_beyond_queue_depth",
+      "uring_sqpoll_field_reflects_mode", "uring_zc_probe_is_consistent", "uring_zc_opt_in_loopback_and_error_contract",
+      "uring_sendmsg_zc_partial_send_retry_subset_delivers_exactly_once", "uring_unconnected_batch_delivers_to_unconnected_socket",
+      "uring_recv_batch_initialises", "uring_recv_batch_loopback", "uring_recv_batch_with_addr", "uring_recv_batch_repost_cycle",
+      "uring_batch_worker_flat_adoption_returns_buffers_intact", "uring_batch_worker_connected_flat_slab_returns_buffers_intact",
+    ],
+    "rt-io-hotpath-kernel-integration": ["zc_batch_sendmmsg_kernel_path_sends_all_datagrams"],
+  };
+  for (const target of targets) {
+    for (const name of required[target] ?? []) {
+      if (passed.get(name) !== 1) throw new CheckFailure([`${target}: expected exactly one passing ${name}`]);
+    }
+  }
+  if (targets.includes("it-privilege-boundary") && process.platform === "linux" && process.geteuid?.() !== 0) {
+    console.log("UNAVAILABLE: native privilege drop requires root");
+  }
+}
+
+/** @param {ReturnType<typeof integrationInventory>} inventory @param {Integration[]} selected */
+async function runIntegrations({ product }, selected) {
+  for (const [features, tests] of integrationGroups(selected, product.features.default ?? [])) {
+    const names = tests.map(({ name }) => name);
+    for (const test of tests) {
+      const source = readFileSync(join(REPO_ROOT, test.path), "utf8");
+      for (const [cfg] of source.matchAll(/^#!\[cfg\(.*\)\]/gm)) {
+        for (const [, feature] of cfg.matchAll(/feature\s*=\s*"([^"]+)"/g)) {
+          if (!test["required-features"]?.includes(feature)) throw new CheckFailure([`${test.name}: Cargo does not declare ${feature}`]);
+        }
+      }
+    }
+    const command = ["cargo", "test", "--locked", "-p", PRODUCT, "--features", features, ...names.flatMap((name) => ["--test", name])];
+    const output = await runHeavy([...command, "--message-format=json-render-diagnostics", "--", "--format=pretty", "--color=never"], { capture: true });
+    const lines = output.split("\n");
+    const artifacts = lines.filter((line) => line.startsWith('{"reason":"compiler-artifact"')).map((line) => JSON.parse(line));
+    const report = lines.filter((line) => !line.startsWith('{"reason":')).join("\n");
+    console.log(report.trim());
+    for (const test of tests) {
+      const matches = artifacts.filter((entry) => entry.target.name === test.name && entry.target.kind.includes("test"));
+      const [artifact] = matches;
+      if (matches.length !== 1 || artifact.package_id !== product.id || !artifact.executable || !artifact.profile.test ||
+          relative(REPO_ROOT, artifact.target.src_path).replaceAll("\\", "/") !== test.path ||
+          ![...features.split(","), ...(test["required-features"] ?? [])].every((feature) => artifact.features.includes(feature))) {
+        throw new CheckFailure([`missing or mismatched Cargo test artifact: ${test.name}`]);
+      }
+    }
+    verifyTestOutput(report, names);
+  }
 }
 
 /** @param {string[]} command */
 async function runCargoTests(command) {
   // The desktop host embeds the built frontend. Its tests need the folder, not the content.
   if (command === DESKTOP_TESTS) mkdirSync(join(REPO_ROOT, "apps/svelte-desktop/build"), { recursive: true });
-  await runHeavy(command);
+  if (command !== WORKSPACE_TESTS) {
+    await runHeavy(command);
+    return;
+  }
+  const inventory = integrationInventory();
+  const output = await runHeavy([...command, "--", "--format=pretty", "--color=never"], { capture: true });
+  console.log(output.trim());
+  verifyTestOutput(output, ["it-privilege-boundary", ...(process.platform === "linux" ? LINUX : [])], false);
+  // Cargo omits targets with additional required features from the normal workspace run.
+  const enabled = new Set(["rust-tests", ...(inventory.product.features.default ?? [])]);
+  await runIntegrations(inventory, inventory.tests.filter((test) => test["required-features"]?.some((feature) => !enabled.has(feature))));
 }
 
 /** @param {string[]} args */
 export async function runRustTests(args) {
   const [scope, ...filters] = args;
-  const group = WHOLE_GROUPS[scope ?? ""];
+  if (scope === "integration") {
+    if (!filters.length) throw new UsageError("Usage: bun scripts/qf.js test integration <target>...");
+    const inventory = integrationInventory();
+    const selected = [...new Set(filters)].map((name) => {
+      const target = inventory.tests.find((test) => test.name === name);
+      if (!target) throw new UsageError(`unknown integration target: ${name}`);
+      return target;
+    });
+    return runIntegrations(inventory, selected);
+  }
+  if (scope === "changed-integrations") {
+    if (filters.length > 1) throw new UsageError("Usage: bun scripts/qf.js test changed-integrations [BASE_SHA]");
+    const paths = changedPaths(REPO_ROOT, filters[0] ?? (process.env.CI ? "" : undefined), process.env.GITHUB_EVENT_NAME === "pull_request");
+    if (paths === null) console.warn("Base unavailable: selecting all Rust integration targets");
+    return runAffectedIntegrations(paths);
+  }
+  const group = Object.hasOwn(WHOLE_GROUPS, scope) ? WHOLE_GROUPS[scope] : undefined;
   if (group) {
     if (filters.length > 0) throw new UsageError(`test ${scope} takes no filter`);
     for (const command of group) await runCargoTests(command);
@@ -66,23 +237,42 @@ export async function runRustTests(args) {
   }
   if (scope && !scope.startsWith("-")) {
     // The leaf crates and the product all declare `rust-tests` where they need it.
-    await runHeavy(["cargo", "test", "--locked", "-p", scope, ...(scope === PRODUCT ? ["--features", "rust-tests"] : []), ...(filters.length > 0 ? ["--lib", "--", ...filters] : [])]);
+    const command = ["cargo", "test", "--locked", "-p", scope, ...(scope === PRODUCT ? ["--features", "rust-tests"] : [])];
+    if (filters.length === 0) {
+      await runHeavy(command);
+      return;
+    }
+    const output = await runHeavy([...command, "--lib", "--", ...filters], { capture: true });
+    console.log(output.trim());
+    if (!/^test result: ok\. [1-9]\d* passed;/m.test(output)) throw new CheckFailure([`${scope}: no library tests passed for ${filters.join(" ")}. For an integration use test integration <target>.`]);
     return;
   }
-  if (scope) throw new UsageError(`Usage: bun scripts/qf.js test [all | library | workspace | desktop | all-features | <package> [filter...]]`);
+  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | desktop | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
 
-  const { packages, desktop, everything } = affectedPackages(changedPaths());
-  if (everything) return runRustTests(["all"]);
-  if (packages.length === 0 && !desktop) {
-    console.log("Nothing to test: no Rust change against origin/main");
-    return;
+  const paths = changedPaths(REPO_ROOT);
+  if (paths === null) {
+    console.warn("Base unavailable: selecting all Rust tests");
+    return runRustTests(["all"]);
   }
+  const { packages, desktop, everything } = affectedPackages(paths);
+  if (everything) return runRustTests(["all"]);
   if (packages.length > 0) {
     const selected = packages.flatMap((name) => ["-p", name]);
     const features = packages.includes(PRODUCT) ? ["--features", `${PRODUCT}/rust-tests`] : [];
     await runHeavy(["cargo", "test", "--locked", ...selected, ...features, "--lib", "--bins"]);
   }
+  await runAffectedIntegrations(paths);
   if (desktop) await runCargoTests(DESKTOP_TESTS);
+}
+
+/** @param {string[] | null} paths */
+async function runAffectedIntegrations(paths) {
+  if (paths && !paths.some((path) => SHARED.test(path) || INTEGRATION_INPUT.test(path))) {
+    console.log("No affected Rust integration targets");
+    return;
+  }
+  const inventory = integrationInventory();
+  await runIntegrations(inventory, affectedIntegrations(paths, inventory.tests));
 }
 
 /**

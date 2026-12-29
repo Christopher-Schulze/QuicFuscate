@@ -1,7 +1,26 @@
 import { expect, test } from "bun:test";
-import { requireFreeSpace } from "./heavy.js";
+import { requireFreeSpace, runHeavy } from "./heavy.js";
 
 test("stops below the free space limit", () => {
   expect(() => requireFreeSpace(1)).not.toThrow();
   expect(() => requireFreeSpace(Number.MAX_SAFE_INTEGER)).toThrow("GB free");
+});
+
+test("ordinary children respect both the host and caller limits, measurement inherits neither", async () => {
+  const { CI, CARGO_BUILD_JOBS } = process.env;
+  const command = [process.execPath, "-e", "console.log(JSON.stringify([process.env.CARGO_BUILD_JOBS, process.env.RUST_TEST_THREADS]))"];
+  const options = { capture: true, env: { CARGO_BUILD_JOBS: "8", RUST_TEST_THREADS: "8" } };
+  try {
+    delete process.env.CI;
+    process.env.CARGO_BUILD_JOBS = "8";
+    expect(JSON.parse(await runHeavy(command, options))).toEqual(["2", "1"]);
+    process.env.CARGO_BUILD_JOBS = "1";
+    expect(JSON.parse(await runHeavy(command, options))).toEqual(["1", "1"]);
+    expect(JSON.parse(await runHeavy(command, { ...options, benchmark: true }))).toEqual([null, null]);
+  } finally {
+    if (CI === undefined) delete process.env.CI;
+    else process.env.CI = CI;
+    if (CARGO_BUILD_JOBS === undefined) delete process.env.CARGO_BUILD_JOBS;
+    else process.env.CARGO_BUILD_JOBS = CARGO_BUILD_JOBS;
+  }
 });

@@ -1,6 +1,6 @@
 // Named benchmarks of real product code. Builds under the normal limits, measures at full speed and compares with the
 // stored baseline of this host. A benchmark without a matching baseline is reported as such and never passes.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { dirname, join } from "node:path";
 import { CheckFailure, UsageError } from "./errors.js";
@@ -9,13 +9,15 @@ import { REPO_ROOT } from "./repo.js";
 
 /**
  * @typedef {{ kind: "bench" | "bin" | "example" | "lib", name: string, features?: string }} Target
- * @typedef {{ value: number, unit: string }} Metric
+ * @typedef {{ value: number, unit: string, method?: string, work?: number, better?: "higher" | "lower" }} Metric
+ * @typedef {"B/s" | "elem/s" | "ns"} Dimension
  * @typedef {Record<string, Metric>} Cells measured value per benchmark case
- * @typedef {{ commit: string, rustc: string, features: string, cells: Cells }} Baseline
+ * @typedef {{ commit: string, rustc: string, host: string, features: string, command: string[], cells: Cells }} Baseline
  * @typedef {object} Benchmark
  * @property {string} summary
  * @property {Target} target
  * @property {string[]} [cells] Criterion only: patterns for case ids, each must match at least one measured case
+ * @property {Dimension | Record<string, Dimension>} [unit] expected dimension for every Criterion group
  * @property {string[]} [args] other programs: the exact workload
  * @property {(output: string) => Cells} [parse] other programs: validates the report and returns its metrics
  */
@@ -32,6 +34,8 @@ const UNITS = {
   "B/s": { base: "B/s", scale: 1, better: "higher" },
   "MB/s": { base: "B/s", scale: 1e6, better: "higher" },
   "MiB/s": { base: "B/s", scale: 1024 * 1024, better: "higher" },
+  "bit/s": { base: "B/s", scale: 1 / 8, better: "higher" },
+  "Mbit/s": { base: "B/s", scale: 1e6 / 8, better: "higher" },
   "elem/s": { base: "elem/s", scale: 1, better: "higher" },
 };
 
@@ -40,60 +44,76 @@ const REGRESSION = { kind: "bench", name: "ci_regression", features: "benches" }
 /** @type {Target} */
 const FEC = { kind: "bench", name: "fec_pipeline", features: "benches" };
 const POOL_ITERATIONS = 5_000_000;
+const POOL_PAYLOAD = 1400;
+const POOL_WARMUP = 10_000;
 
 /** @type {Record<string, Benchmark>} */
 export const BENCHMARKS = {
   aead: {
+    unit: "B/s",
     summary: "Packet seal and open, private AEGIS and rustls keys",
     target: REGRESSION,
     cells: ["data_aead_single_seal_batch/", "data_aead_single_open_batch/", "data_aead_batch8_seal/", "data_aead_batch8_open/", "rustls_standard_packet_key/"],
   },
   connection: {
+    unit: "B/s",
     summary: "1-RTT packet from send to receive in memory, plain, rustls and stealth",
     target: REGRESSION,
     cells: ["connection_1rtt_send_recv/", "connection_rustls_standard_1rtt/", "connection_1rtt_stealth_compare/"],
   },
   handshake: {
+    unit: "elem/s",
     summary: "Verified TLS handshake in memory, software cost only",
     target: REGRESSION,
     cells: ["connection_tls_handshake/"],
   },
   stream: {
+    unit: {
+      stream_frame_encoding: "B/s", stream_scheduler_multistream: "elem/s", packet_number: "elem/s",
+      varint: "elem/s", transport_connection_id_set: "elem/s", transport_retry_receive: "elem/s",
+    },
     summary: "STREAM frames, stream scheduler, packet numbers, connection ids, Retry",
     target: REGRESSION,
     cells: ["stream_frame_encoding/.*_direct_writer$", "stream_scheduler_multistream/", "packet_number/", "varint/", "transport_connection_id_set/", "transport_retry_receive/"],
   },
   "ack-accounting": {
+    unit: "elem/s",
     summary: "ACK accounting with up to 10240 packets in flight",
     target: REGRESSION,
     cells: ["ack_sent_byte_accounting/"],
   },
   ack: {
+    unit: "ns",
     summary: "ACK recovery, generation, parsing and encoding",
     target: { kind: "bench", name: "ack_pipeline", features: "benches" },
     cells: ["recovery_ack_steady/", "recovery_ack_loss_64$", "pnspace_ack_emit/", "frame_ack_parse/", "frame_ack_emit/"],
   },
   fec: {
+    unit: { fec_send: "B/s", fec_receive: "elem/s" },
     summary: "Protected and clean send path, receiver under loss",
     target: FEC,
     cells: ["fec_send/", "fec_receive/"],
   },
   stealth: {
+    unit: "elem/s",
     summary: "Padding decision and Brain policy",
     target: REGRESSION,
     cells: ["stealth_padding_choice/", "brain_apply_policy/", "brain_packet_observer/"],
   },
   fingerprint: {
+    unit: "B/s",
     summary: "Raw-IP fingerprint normalizer, fails on any allocation",
     target: { kind: "bench", name: "fingerprint_normalizer", features: "benches" },
     cells: ["fingerprint_normalizer/"],
   },
   dns: {
+    unit: "elem/s",
     summary: "Synthetic SERVFAIL response",
     target: { kind: "bench", name: "dns_forwarding", features: "benches" },
     cells: ["dns_forwarding/synthetic_servfail_response$"],
   },
   entropy: {
+    unit: "B/s",
     summary: "Secure random fill",
     target: REGRESSION,
     cells: ["rng_fill/"],
@@ -101,11 +121,18 @@ export const BENCHMARKS = {
   pool: {
     summary: "Warm memory pool: allocate, touch and free one block",
     target: { kind: "bin", name: "quicfuscate", features: "benches" },
-    args: ["pool-bench", "--iterations", `${POOL_ITERATIONS}`, "--payload", "1400", "--warmup", "10000", "--json"],
+    args: ["pool-bench", "--iterations", `${POOL_ITERATIONS}`, "--payload", `${POOL_PAYLOAD}`, "--warmup", `${POOL_WARMUP}`, "--json"],
     parse: (output) => {
       const report = lastJsonLine(output);
-      requireWork("pool-bench iterations", report.items, POOL_ITERATIONS);
-      return { "pool/alloc_touch_free_1400B": metric(report.duration_ms / report.items, "ms") };
+      requireWork("pool-bench iterations", report?.items, POOL_ITERATIONS);
+      requireWork("program", report.bench_name, "pool-bench");
+      requireWork("payload", report.payload_bytes, POOL_PAYLOAD);
+      requireWork("warmup", report.warmup, POOL_WARMUP);
+      requireWork("pool capacity", report.pool_capacity, 1024);
+      requireWork("block size", report.block_size, 4096);
+      const duration = metric(report.duration_ms, "ms");
+      const latency = metric(duration.value / report.items, "ns");
+      return { [`pool/alloc_touch_free_${POOL_PAYLOAD}B`]: { ...latency, method: "elapsed/iterations", work: report.items, better: "lower" } };
     },
   },
 };
@@ -120,7 +147,7 @@ function lastJsonLine(output) {
   }
 }
 
-/** @param {string} what @param {unknown} actual @param {number} expected */
+/** @param {string} what @param {unknown} actual @param {number | string} expected */
 function requireWork(what, actual, expected) {
   if (actual !== expected) throw new CheckFailure([`${what}: expected ${expected}, got ${actual}`]);
 }
@@ -132,10 +159,11 @@ function requireWork(what, actual, expected) {
  * @returns {Metric}
  */
 export function metric(value, unit) {
+  if (typeof unit !== "string" || !Object.hasOwn(UNITS, unit)) throw new CheckFailure([`unknown unit: ${unit}`]);
   const definition = UNITS[unit];
-  if (!definition) throw new CheckFailure([`unknown unit: ${unit}`]);
-  if (!Number.isFinite(value) || value <= 0) throw new CheckFailure([`not a measurement: ${value} ${unit}`]);
-  return { value: value * definition.scale, unit: definition.base };
+  const scaled = value * definition.scale;
+  if (!Number.isFinite(value) || !Number.isFinite(scaled) || scaled <= 0) throw new CheckFailure([`not a measurement: ${value} ${unit}`]);
+  return { value: scaled, unit: definition.base };
 }
 
 /**
@@ -149,44 +177,107 @@ export function compare(measured, baseline) {
   /** @type {string[]} */
   const unbaselined = [];
   for (const [id, current] of Object.entries(measured)) {
-    if (!baseline[id]) {
+    const now = metric(current.value, current.unit);
+    if (!Object.hasOwn(baseline, id)) {
       unbaselined.push(id);
       continue;
     }
-    const now = metric(current.value, current.unit);
-    const before = metric(baseline[id].value, baseline[id].unit);
+    const previous = baseline[id];
+    const before = metric(previous?.value, previous?.unit);
     if (now.unit !== before.unit) {
       problems.push(`${id}: measured in ${now.unit}, baseline in ${before.unit}`);
       continue;
     }
+    if (current.method !== previous.method || current.work !== previous.work || current.better !== previous.better) {
+      problems.push(`${id}: different sampling method, work or direction`);
+      continue;
+    }
     const lowerIsBetter = UNITS[now.unit].better === "lower";
-    const worse = lowerIsBetter ? now.value / before.value - 1 : 1 - now.value / before.value;
+    const worse = (lowerIsBetter ? now.value - before.value : before.value - now.value) / before.value;
     const limit = lowerIsBetter ? LATENCY_LIMIT : THROUGHPUT_LIMIT;
     if (worse > limit) problems.push(`${id}: ${(worse * 100).toFixed(1)}% worse than the baseline, limit ${limit * 100}%`);
   }
-  for (const id of Object.keys(baseline)) if (!measured[id]) problems.push(`${id}: in the baseline but not measured`);
+  for (const id of Object.keys(baseline)) if (!Object.hasOwn(measured, id)) problems.push(`${id}: in the baseline but not measured`);
+  if (!problems.length && !Object.keys(measured).length) problems.push("no measurements");
   return { problems, unbaselined };
+}
+
+/**
+ * @param {string} directory
+ * @param {{full_id: string, throughput: Record<string, number> | null}} benchmark
+ * @param {Dimension | undefined} expected
+ * @returns {Metric}
+ */
+function criterionMetric(directory, { full_id: id, throughput }, expected) {
+  const estimates = JSON.parse(readFileSync(join(directory, "estimates.json"), "utf8"));
+  const { sampling_mode: mode, iters, times } = JSON.parse(readFileSync(join(directory, "sample.json"), "utf8"));
+  const linear = mode === "Linear";
+  if ((!linear && mode !== "Flat") || !Array.isArray(iters) || !Array.isArray(times) || iters.length < 2 || iters.length !== times.length) {
+    throw new CheckFailure([`${id}: invalid Criterion samples`]);
+  }
+  // Criterion fits a line through the origin for Linear and averages time per iteration for Flat.
+  const time = metric((linear ? estimates.slope : estimates.mean)?.point_estimate, "ns");
+  let numerator = 0;
+  let denominator = 0;
+  for (let index = 0; index < times.length; index++) {
+    const count = iters[index];
+    const elapsed = times[index];
+    if (!Number.isSafeInteger(count) || count <= 0 || !Number.isFinite(elapsed) || elapsed <= 0) {
+      throw new CheckFailure([`${id}: invalid Criterion sample ${index}`]);
+    }
+    numerator += linear ? count * elapsed : elapsed / count;
+    denominator += linear ? count * count : 1;
+  }
+  const observed = numerator / denominator;
+  if (!Number.isFinite(observed) || Math.abs(observed - time.value) > time.value * 1e-10) {
+    throw new CheckFailure([`${id}: estimate disagrees with raw samples`]);
+  }
+
+  let measurement = time;
+  let work = 1;
+  if (throughput !== null) {
+    const keys = Object.keys(throughput ?? {});
+    const kind = keys[0];
+    work = throughput?.[kind];
+    if (keys.length !== 1 || !["Elements", "Bytes", "BytesDecimal"].includes(kind) || !Number.isSafeInteger(work) || work <= 0) {
+      throw new CheckFailure([`${id}: invalid Criterion throughput`]);
+    }
+    measurement = metric((work / time.value) * 1e9, kind === "Elements" ? "elem/s" : "B/s");
+  }
+  if (expected && expected !== measurement.unit) throw new CheckFailure([`${id}: expected ${expected}, got ${measurement.unit}`]);
+  return { ...measurement, work, method: `Criterion ${mode} n=${iters.length}`, better: UNITS[measurement.unit].better };
 }
 
 /**
  * Read all Criterion results below one fresh directory. Cases with a declared throughput are judged by it, others by time.
  * @param {string} home
  * @param {string[]} patterns
+ * @param {Benchmark["unit"]} [unit]
  * @returns {Cells}
  */
-export function readCriterion(home, patterns) {
+export function readCriterion(home, patterns, unit) {
+  if (!patterns.length || patterns.some((pattern) => !pattern.trim())) throw new CheckFailure(["empty Criterion filter"]);
+  const filters = patterns.map((pattern) => ({ pattern, regex: new RegExp(`^(?:${pattern})`), matched: false }));
   /** @type {Cells} */
-  const cells = {};
+  const cells = Object.create(null);
+  const problems = [];
   const reports = existsSync(home) ? [...new Bun.Glob("**/new/benchmark.json").scanSync({ cwd: home })].sort() : [];
   for (const path of reports) {
-    const benchmark = JSON.parse(readFileSync(join(home, path), "utf8"));
-    const estimates = JSON.parse(readFileSync(join(home, dirname(path), "estimates.json"), "utf8"));
-    const time = metric((estimates.slope ?? estimates.mean).point_estimate, "ns");
-    const [kind, amount] = Object.entries(benchmark.throughput ?? {})[0] ?? [];
-    cells[benchmark.full_id] = kind ? metric((Number(amount) / time.value) * 1e9, kind === "Elements" ? "elem/s" : "B/s") : time;
+    const report = JSON.parse(readFileSync(join(home, path), "utf8"));
+    const id = report?.full_id;
+    if (typeof id !== "string" || !id.trim()) throw new CheckFailure([`${path}: invalid Criterion case id`]);
+    if (Object.hasOwn(cells, id)) throw new CheckFailure([`${id}: duplicate Criterion case`]);
+    let selected = false;
+    for (const filter of filters) {
+      if (filter.regex.test(id)) selected = filter.matched = true;
+    }
+    if (!selected) problems.push(`${id}: unexpected Criterion case`);
+    const expected = typeof unit === "string" ? unit : unit?.[id.split("/", 1)[0]];
+    if (unit && !expected) throw new CheckFailure([`${id}: undeclared Criterion dimension`]);
+    cells[id] = criterionMetric(join(home, dirname(path)), report, expected);
   }
-  const missing = patterns.filter((pattern) => !Object.keys(cells).some((id) => new RegExp(`^${pattern}`).test(id)));
-  if (missing.length > 0) throw new CheckFailure(missing.map((pattern) => `no case was measured for ${pattern}`));
+  for (const { pattern, matched } of filters) if (!matched) problems.push(`no case was measured for ${pattern}`);
+  if (problems.length) throw new CheckFailure(problems);
   return cells;
 }
 
@@ -247,24 +338,50 @@ function measuredArguments({ cells, args = [] }) {
 async function measure(name, benchmark, executable) {
   const command = [executable, ...measuredArguments(benchmark)];
   if (benchmark.cells) {
-    const home = join(REPO_ROOT, "target", "bench-results", name);
-    rmSync(home, { recursive: true, force: true });
+    const root = join(REPO_ROOT, "target", "bench-results", name);
+    mkdirSync(root, { recursive: true });
+    const home = mkdtempSync(join(root, "run-"));
+    console.log(`Criterion samples: ${home}`);
     await runHeavy(command, { benchmark: true, env: { CRITERION_HOME: home } });
-    return readCriterion(home, benchmark.cells);
+    return readCriterion(home, benchmark.cells, benchmark.unit);
   }
   const output = await runHeavy(command, { benchmark: true, capture: true });
   return /** @type {NonNullable<Benchmark["parse"]>} */ (benchmark.parse)(output);
 }
 
 /** Baselines are only comparable on the same kind of machine. The host name stays out of the repository. */
-function baselinePath() {
-  const model = (cpus()[0]?.model ?? "unknown").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  return join(REPO_ROOT, "benches", "baselines", `${process.platform}-${process.arch}-${model}-${cpus().length}-cores.json`);
+function baselineHost() {
+  const processors = cpus();
+  const model = processors[0]?.model.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  if (!model || model === "unknown") throw new CheckFailure(["cannot identify benchmark CPU"]);
+  return `${process.platform}-${process.arch}-${model}-${processors.length}-cores`;
 }
 
 /** @param {string} path @returns {Record<string, Baseline>} */
 function readBaselines(path) {
-  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  if (!existsSync(path)) return {};
+  const data = JSON.parse(readFileSync(path, "utf8"));
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new CheckFailure([`invalid baseline: ${path}`]);
+  return data;
+}
+
+/** @param {Baseline} measured @param {Baseline | undefined} baseline */
+export function compareBaseline(measured, baseline) {
+  const matching = baseline && typeof baseline.commit === "string" && baseline.commit.trim()
+    && baseline.host === measured.host && baseline.rustc === measured.rustc && baseline.features === measured.features
+    && JSON.stringify(baseline.command) === JSON.stringify(measured.command);
+  return compare(measured.cells, matching ? baseline.cells : {});
+}
+
+/** @param {string} path @param {Record<string, Baseline>} original @param {Record<string, Baseline>} saved */
+export function saveBaselines(path, original, saved) {
+  mkdirSync(dirname(path), { recursive: true });
+  const candidate = `${path}.new`;
+  writeFileSync(candidate, `${JSON.stringify({ ...original, ...saved }, null, 2)}\n`, { flag: "wx" });
+  // The exclusive candidate serializes writers. Keep both versions on any conflict.
+  if (JSON.stringify(readBaselines(path)) !== JSON.stringify(original)) throw new CheckFailure([`baseline changed during measurement: ${path}`]);
+  if (existsSync(path)) linkSync(path, `${path}.${Date.now()}.previous`);
+  renameSync(candidate, path);
 }
 
 /** @param {number} value @param {string} unit */
@@ -288,10 +405,11 @@ export async function runBenchmarks(args) {
     return;
   }
 
-  const path = baselinePath();
+  const host = baselineHost();
+  const path = join(REPO_ROOT, "benches", "baselines", `${host}.json`);
   const baselines = readBaselines(path);
   const provenance = { commit: sourceRevision(), rustc: readLine(["rustc", "--version"]) };
-  /** @type {Map<string, ReturnType<typeof buildExecutable>>} */
+  /** @type {Map<string, string>} */
   const builds = new Map();
   /** @type {string[]} */
   const problems = [];
@@ -300,29 +418,31 @@ export async function runBenchmarks(args) {
   for (const name of selected) {
     const { target } = BENCHMARKS[name];
     const features = target.features ?? "default";
-    const key = buildCommand(target).join(" ");
+    const build = buildCommand(target);
+    const key = JSON.stringify(build);
     try {
-      const build = builds.get(key) ?? buildExecutable(target);
-      builds.set(key, build);
-      const cells = await measure(name, BENCHMARKS[name], (await build).executable);
+      let executable = builds.get(key);
+      if (!executable) {
+        executable = (await buildExecutable(target)).executable;
+        builds.set(key, executable);
+      }
+      const cells = await measure(name, BENCHMARKS[name], executable);
       for (const [id, { value, unit }] of Object.entries(cells)) console.log(`  ${id}  ${display(value, unit)}`);
-      saved[name] = { ...provenance, features, cells };
+      saved[name] = { ...provenance, host, features, command: [...build, "--", ...measuredArguments(BENCHMARKS[name])], cells };
       if (flags.includes("--save-baseline")) continue;
-      const matching = baselines[name]?.features === features ? baselines[name].cells : {};
-      const result = compare(cells, matching);
+      const result = compareBaseline(saved[name], baselines[name]);
       problems.push(...result.problems.map((problem) => `${name}: ${problem}`));
       if (result.unbaselined.length > 0) problems.push(`${name}: UNBASELINED, no baseline on this host for ${result.unbaselined.length} of ${Object.keys(cells).length} cases`);
     } catch (error) {
       if (!(error instanceof CheckFailure)) throw error;
       problems.push(...error.problems.map((problem) => `${name}: ${problem}`));
+      break;
     }
   }
-  if (flags.includes("--save-baseline") && Object.keys(saved).length > 0) {
-    mkdirSync(dirname(path), { recursive: true });
-    await Bun.write(`${path}.new`, `${JSON.stringify({ ...baselines, ...saved }, null, 2)}\n`);
-    renameSync(`${path}.new`, path);
+  if (problems.length > 0) throw new CheckFailure(problems);
+  if (flags.includes("--save-baseline")) {
+    saveBaselines(path, baselines, saved);
     console.log(`BASELINE: saved ${Object.keys(saved).join(", ")} to ${path}`);
   }
-  if (problems.length > 0) throw new CheckFailure(problems);
   if (!flags.includes("--save-baseline")) console.log(`PASS: ${selected.length} benchmarks within the limits`);
 }

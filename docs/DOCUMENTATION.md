@@ -3375,7 +3375,7 @@ bun scripts/qf.js help
 
 | Group | Commands | Purpose |
 |---|---|---|
-| Rust | `test`, `lint` | tests of changed packages, one package or a whole group; formatting and strict Clippy |
+| Rust | `test`, `lint` | affected packages and integration targets, named selections or a whole group, formatting and strict Clippy |
 | Product | `test product`, `e2e`, `dev` | tests of the real server process, browser tests, local UI and server in one foreground command |
 | Checks | `check ...` | docs, paths, product source rules, dependencies, pinned versions, tooling types, frontend bundle size and the private task register |
 | Measurement | `bench`, `fuzz` | named benchmarks against a baseline of the same host; all fuzz targets over seeds and generated inputs |
@@ -3384,10 +3384,12 @@ bun scripts/qf.js help
 | Housekeeping | `clean` | frees disk space only when it is low and no build runs |
 
 - Exit code 1 means a check failed, 2 means wrong usage.
-- On a developer machine, heavy commands wait for one shared lock (`~/.cache/heavy-build.lock`) and run at low priority. On CI they run without these limits.
+- `test integration <target>...` resolves the named targets from Cargo metadata. `test changed-integrations [BASE_SHA]` selects integrations alone. Shared inputs or missing Git history widen selection. Archives without Git require an explicit target or group. The workspace run adds the SIMD self-check under its own feature set.
+- On a developer machine, heavy commands share one lock (`~/.cache/heavy-build.lock`). Ordinary work runs at reduced priority on macOS and Linux. Benchmark measurement keeps the lock and drops the build and harness limits. CI supplies its own limits.
+- `QF_RESOURCE_USAGE=1` prints one JSON record on stderr per heavy child. Elapsed time is in milliseconds, user and system CPU time in microseconds. `maxRssNative` is Bun's native high-water mark for that child. It cannot establish simultaneous process-tree memory use.
 - `QF_BINARY` makes product tests use an existing executable instead of building one.
-- A benchmark without a matching baseline is reported as such and never counts as a pass.
-- Generated output goes to `scripts/out/`, which Git ignores.
+- `bench <name> --plan` lists builds and measurement commands. Comparisons require matching host class, compiler, command, features and per-case workload. A missing baseline cannot pass. `--save-baseline` retains the previous file beside the new one under `benches/baselines/`.
+- Criterion stores each run separately under `target/bench-results/<name>/run-*`. Other tooling output uses `scripts/out/`.
 - Tests of the tooling itself: `bun test scripts/tooling`.
 
 The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client processes in private network namespaces. It needs Linux and root and leaves no state on the host.
@@ -3396,7 +3398,8 @@ The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client p
 
 | Workflow | Trigger | Content |
 |---|---|---|
-| `ci.yml` | push and pull request to `main`, manual | tooling and docs checks, all workspace tests, all-features lint and tests, macOS tests, io_uring tests, a real Linux tunnel, frontend checks and browser tests, desktop host |
+| `ci.yml` | push and pull request to `main` | tooling and docs, Rust formatting, Clippy, workspace library tests, affected integrations, frontend type checks and unit tests |
+| `full.yml` | manual or reusable | dependency and capture checks, workspace tests, all-features lint and library tests, macOS, Windows, Linux io_uring and tunnel tests, browser tests, bundle checks and desktop host |
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |
 | `release.yml` | tag `v*`, manual | version and dependency checks, server bundles for x86_64 and ARM64, signed desktop bundles for macOS, Linux and Windows |

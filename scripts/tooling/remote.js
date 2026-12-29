@@ -40,7 +40,8 @@ export function remoteScript(args, root) {
     'tar -xf - -C "$base/incoming"',
     'rsync -rlpc --delete --exclude=/target "$base/incoming/" "$base/source/"',
     'cd "$base/source"',
-    `${root ? "sudo -n " : ""}env ${environment} nice -n 15 "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&-`,
+    // Only the inner runner knows when a build ends and full-speed measurement starts.
+    `${root ? "sudo -n " : ""}env ${environment} "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&-`,
   ].join("\n");
 }
 

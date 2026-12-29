@@ -49,14 +49,16 @@ Prerequisites:
 One command line covers all platforms, including Windows without a Unix shell:
 ```bash
 bun scripts/qf.js help          # list all commands
-bun scripts/qf.js test          # Rust tests of the packages you changed
+bun scripts/qf.js test          # affected packages and integration targets against origin/main
 bun scripts/qf.js test qf-fec   # one package, optionally with a test name filter
-bun scripts/qf.js test all      # every test exactly once
+bun scripts/qf.js test integration rt-simd-selfcheck  # a named Cargo integration target
+bun scripts/qf.js test changed-integrations HEAD_SHA # integration changes against a full commit ID
+bun scripts/qf.js test all      # workspace, extra feature targets and desktop host
 bun scripts/qf.js lint          # formatting and strict Clippy
 ```
 Build with `cargo build`. Use `--release` only for benchmarks and releases.
 
-On a developer machine the tooling runs one heavy job at a time, at low priority and with two compiler jobs, so other work stays responsive. The lock file `~/.cache/heavy-build.lock` is shared by all projects that use it. CI runs without these limits.
+On a developer machine, heavy commands share `~/.cache/heavy-build.lock`. Ordinary builds use at most two Cargo jobs and Rust tests use one harness thread. Set `CARGO_BUILD_JOBS=1` for a busy machine. The measured benchmark runs at normal priority with those two variables unset. CI supplies its own limits.
 
 New tooling is plain JavaScript in `scripts/tooling/` with JSDoc types, checked by `bun scripts/qf.js check types`. It needs no install step and no `node_modules`.
 
