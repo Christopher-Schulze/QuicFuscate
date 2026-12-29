@@ -208,6 +208,9 @@ jobs:
             qftls:: early_data key_update packet_protection
 
   desktop-host:
+    # One macOS runner at a time. Three at once waited 15 minutes for a machine and were cancelled.
+    needs: macos
+    if: ${{ !cancelled() }}
     timeout-minutes: 25
     runs-on: macos-latest
     steps:
@@ -245,6 +248,9 @@ jobs:
         run: cargo test --locked
 
   frontend-e2e:
+    # One macOS runner at a time. Three at once waited 15 minutes for a machine and were cancelled.
+    needs: desktop-host
+    if: ${{ !cancelled() }}
     timeout-minutes: 40
     runs-on: macos-latest
     steps:

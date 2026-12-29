@@ -498,9 +498,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     loop {
         if conn.conn.is_closed() {
-            let receive_error = last_recv_err.as_deref().unwrap_or("<none>");
+            let cause = conn.conn.error().map(ToString::to_string).or(last_recv_err);
             return Err(format!(
-                "connection closed before QKey authentication completed (last_recv_err={receive_error})"
+                "connection closed before QKey authentication completed: {}",
+                cause.as_deref().unwrap_or("no reason given")
             )
             .into());
         }

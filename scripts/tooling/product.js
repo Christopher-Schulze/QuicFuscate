@@ -387,7 +387,7 @@ async function serverLaunch(directory, { config = serverConfig(), env = {}, webP
     "--admin-web", web, "--admin-web-root", path("web"),
     "--admin-web-user", admin.user, "--admin-web-password", admin.password,
     ...(WINDOWS ? [] : ["--admin-socket", path("admin.sock")]),
-    "--pool-capacity", "32", "--disable-doh", "--disable-fronting", "--no-drop-privileges",
+    "--pool-capacity", "32", "--disable-doh", "--no-drop-privileges",
   ];
   return { admin, command, env: { ...env, ...(WINDOWS ? { QUICFUSCATE_ENABLE_ADMIN_SHUTDOWN: "1" } : {}) }, port, metricsPort };
 }

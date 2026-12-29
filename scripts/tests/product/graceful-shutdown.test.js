@@ -8,7 +8,7 @@ const GRACE_MS = 5000;
 
 test.skipIf(process.platform === "win32")("SIGHUP keeps sessions, drain refuses newcomers and closes the rest at its deadline (Windows has no SIGHUP or SIGTERM)", async () => {
   using directory = temporaryDirectory();
-  await using server = await startServer(directory.path, { config: serverConfig(GRACE_MS) });
+  await using server = await startServer(directory.path, { config: serverConfig(GRACE_MS), env: { QUICFUSCATE_ENABLE_ADMIN_SHUTDOWN: "1" } });
   const { admin } = server;
   const { qkey } = await server.issueQKey();
   await using leaving = startClient(directory.path, server, qkey);

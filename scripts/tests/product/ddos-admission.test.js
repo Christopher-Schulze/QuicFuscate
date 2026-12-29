@@ -93,7 +93,8 @@ test("a flood turns on Retry for new clients only, then clears within the resour
   };
 
   // The idle server proves the reported GeoIP state and gives the memory baseline.
-  await using idle = await startServer(directory.path, { env });
+  const password = "One_password_for_both_runs_1";
+  await using idle = await startServer(directory.path, { env, password });
   expect(JSON.parse(await idle.observe("/health"))).toMatchObject({ geoip_status: "active" });
   for (const [state, value] of /** @type {const} */ ([["active", 1], ["disabled", 0], ["failed", 0]])) {
     expect(await idle.metric(`quicfuscate_geoip_activation{state="${state}"}`)).toBe(value);
@@ -103,7 +104,8 @@ test("a flood turns on Retry for new clients only, then clears within the resour
   }
   await idle.stop();
 
-  await using server = await startServer(directory.path, { env });
+  // The server stores the credentials of its first start, and they win over the flags of later ones.
+  await using server = await startServer(directory.path, { env, password });
   for (const series of [ACTIVE, ACTIVATED, CLEARED, RETRY_ISSUED, RETRY_VALIDATED]) expect(await server.metric(series)).toBe(0);
   const { qkey } = await server.issueQKey();
   const client = ["qf-e2e-client", "--qkey", qkey, "--ca-file", join(directory.path, "ca.crt")];
@@ -117,7 +119,8 @@ test("a flood turns on Retry for new clients only, then clears within the resour
   };
 
   await Bun.sleep(300); // a few empty sample intervals before the baseline
-  await sendInitials(20, 5000);
+  // Short enough to end within the activation window on a slow machine too. Otherwise it is a flood itself.
+  await sendInitials(20, 100);
   await waitFor("baseline rate", async () => (await server.metric("quicfuscate_ddos_current_pps")) >= 1, { timeout: 5000, needs: [server.process] });
   await Bun.sleep(110); // one full sample interval
 
