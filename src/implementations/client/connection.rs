@@ -1095,14 +1095,12 @@ mod tests {
         assert_eq!(sc.wire_shape, qf_stealth::WireShape::PersonaTrace);
         assert!(sc.enable_http3_masquerading);
         assert!(sc.use_qpack_headers);
-        assert!(sc.use_tls_cover);
 
         // A key written next to the bundle keeps its own value.
-        config.stealth.use_tls_cover = Some(false);
+        config.stealth.use_qpack_headers = Some(false);
         let sc = ClientConnection::build_stealth_config(&config).unwrap();
         assert!(sc.enable_http3_masquerading);
-        assert!(sc.use_qpack_headers);
-        assert!(!sc.use_tls_cover);
+        assert!(!sc.use_qpack_headers);
     }
 
     /// Every hop builds on the projected configuration, so a mode name alone

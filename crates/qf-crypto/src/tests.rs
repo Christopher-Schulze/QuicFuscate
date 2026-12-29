@@ -209,7 +209,7 @@ fn ring_chacha20poly1305_roundtrips_across_quic_counters() {
     let key = [0x33u8; 32];
     let iv = [0x22u8; 12];
     let ad = b"cover-aad";
-    let plaintext = b"tls-cover-record-bytes";
+    let plaintext = b"aead-record-plaintext-";
     let ring = super::RingChaCha20Poly1305::from_arrays(&key, &iv).expect("ring ChaCha");
     for counter in [0u64, 1, 7, 255, 1 << 20] {
         let mut buf = vec![0u8; plaintext.len() + 16];

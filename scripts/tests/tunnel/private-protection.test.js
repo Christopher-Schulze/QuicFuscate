@@ -14,7 +14,6 @@ use_qpack_headers = false
 enable_protocol_mimicry = false
 enable_traffic_padding = false
 enable_timing_obfuscation = false
-use_tls_cover = false
 enable_doh = false
 `;
 const REQUIRED = `[crypto]\npacket_protection_mode = "advanced-required"\naead_preference = "aegis"\n${PLAIN_STEALTH}`;

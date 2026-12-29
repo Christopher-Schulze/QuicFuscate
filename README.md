@@ -66,7 +66,7 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
 
 ## Highlights
 - Censorship-resistant runtime with browser-grade traffic observables
-  (rustls-backed RealTLS, optional TLS Cover, HTTP/3/QPACK shaping, Reality cover targets, DoH, profile-coherent timing/padding; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists)
+  (rustls-backed RealTLS, HTTP/3/QPACK shaping, Reality cover targets, DoH, profile-coherent timing/padding; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists)
 - Adaptive SIMD dispatch (AVX2/AVX-512/NEON) with runtime CPU feature detection for optimal performance paths
 - Handshake and stealth modes use rustls AES-128-GCM. `off` and `performance` pin libaegis AEGIS-128L for the post-auth payload. `manual` can choose either.
   PFS by default via ephemeral X25519 key exchange
@@ -122,7 +122,7 @@ Rule of thumb:
 
 ### Stealth Techniques
 - **Curated Browser Fingerprints**: Curated browser/OS persona metadata (Chrome, Firefox, Safari, Edge) drives the real rustls ClientHello; deterministic in-memory metadata remains available for compatibility and audit inspection without an on-disk profile requirement<br>
-- **Native TLS handshake profile selection + TLS Cover**: Applies native fingerprint-aligned TLS profiles and can emit a lightweight synthetic TLS Cover exchange for stealth traffic shaping<br>
+- **Native TLS handshake profile selection**: Applies fingerprint-aligned TLS profiles to the real rustls handshake<br>
 - **Reality Cover Targets**: Probe traffic without a valid tunnel secret is answered from a cached cover-site handshake or relayed to a configured cover host
   - Domain fronting is removed. The client SNI comes from the QKey or the configuration<br>
   - Risk/Tradeoff: a target the hop cannot serve or relay produces relay failures, not a certificate mismatch<br>
@@ -141,9 +141,6 @@ Rule of thumb:
 - **Spin Bit Controls**: Configuration-level controls exist; runtime wiring is currently partial and intentionally gated
 
 Native TLS handshake profile selection (RealTLS) is the primary handshake path and provides the cryptographic security layer.
-TLS Cover is an optional lightweight synthetic exchange for stealth shaping and traffic realism - it does not replace native TLS security.
-When TLS Cover is disabled, the stack uses native TLS handshake profile selection only.
-Risk/Tradeoff: enabling TLS Cover adds cover-byte volume and processing overhead.
 
 ### Packet Protection
 - **rustls AES-128-GCM**: Handshake, Initial, header protection, and the payload for `stealth`, `Stealth MAX`, and `dynamic`<br>
@@ -196,7 +193,7 @@ flowchart LR
   apps["Applications\nDesktop | Web Admin | CLI | Embedded Engine API"]
   core["core.rs\nSession orchestration"]
   transport["transport/\nconnection, packet, recovery, cc/, h3, anti_replay"]
-  stealth["stealth/ + qftls.rs\nStealth, Native TLS profile injection, TLS Cover"]
+  stealth["stealth/ + qftls.rs\nStealth, Native TLS profile injection"]
   data["crypto/ + fec/\nAEAD, key exchange, adaptive RLNC + streaming"]
   control["brain.rs + reality.rs + engine/\nPolicy loop, probe fallback, control-plane API"]
   runtime["implementations/ + optimize/\nRuntime wiring, SIMD, memory, telemetry"]
@@ -288,9 +285,9 @@ Development focuses on hardening and operational validation across all runtime s
 QuicFuscate uses a modular, consolidated layout:
 - `src/core.rs` (QUIC session and I/O), `src/crypto/` (AEAD and handshake glue),
 - `src/fec/` (encoder/decoder/adaptive/GF tables),
-- `src/stealth/` (DoH, HTTP/3 masquerading, TLS Cover, fingerprinting, Reality cover-target rotation, QPACK helpers, active-probe detection).
+- `src/stealth/` (DoH, HTTP/3 masquerading, fingerprinting, Reality cover-target rotation, QPACK helpers, active-probe detection).
 - `src/reality.rs` (probe-time fallback proxying that preserves realistic upstream responses under active scanning).
-- `src/qftls.rs` (unified RealTLS rustls provider + optional TLS Cover orchestration).
+- `src/qftls.rs` (RealTLS rustls provider).
 - `src/engine/` (embedded control plane API: lifecycle, commands/events, stats, runtime orchestration).
 - `src/implementations/` (client/server runtime wiring, admin HTTP, QKey registry, platform integration).
 - `src/optimize/` (CPU/SIMD dispatch, memory/telemetry/perf-focused acceleration modules).
@@ -301,11 +298,11 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 
 | Component           | Technology                                                                 |
 |---------------------|----------------------------------------------------------------------------|
-| Transport Protocol  | Forked QUIC-like transport with HTTP/3/TLS cover surfaces                  |
+| Transport Protocol  | Forked QUIC-like transport with an HTTP/3 surface                     |
 | Encryption          | rustls AES-128-GCM. `off` and `performance` use libaegis AEGIS-128L for the post-auth payload. `manual` can select either |
 | Key Exchange        | X25519 (ephemeral); Perfect Forward Secrecy by default                      |
 | Error Correction    | Hybrid Adaptive FEC (RLNC + Streaming)                                     |
-| Stealth/Obfuscation | rustls-backed RealTLS, optional TLS Cover, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
+| Stealth/Obfuscation | rustls-backed RealTLS, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
 | Adaptive Intelligence | StealthBrain policy engine (ACK threshold, FEC hints, MASQUE and Reality preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
 | Platforms           | Linux, macOS, Windows                                                      |
@@ -388,10 +385,6 @@ Top runtime environment variables (quick reference):
 
 ```
   QUICFUSCATE_METRICS_ADDR         Telemetry bind address (default 127.0.0.1:9898)
-  QUICFUSCATE_TLS_COVER            TLS Cover provider gate (0|1)
-  QUICFUSCATE_USE_TLS_COVER_EXTRAS TLS Cover extras gate in StealthManager (0|1)
-  QUICFUSCATE_NETWORK_FINGERPRINT_NORMALIZATION Decoded server-uplink IP/TCP normalization (0|1)
-  QUICFUSCATE_SUPPRESS_ICMP_UNREACHABLE Drop non-PMTUD destination-unreachable traffic (0|1)
   QUICFUSCATE_FEC_STREAM_EVERY     Streaming FEC cadence override
   QUICFUSCATE_RAYON_THREADS        Parallel worker cap for FEC paths
   QUICFUSCATE_DESKTOP_UPDATER_ACTIVE Desktop updater runtime activation gate

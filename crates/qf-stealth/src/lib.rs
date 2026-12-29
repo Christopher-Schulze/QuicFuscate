@@ -17,9 +17,7 @@ pub use fingerprint::{
     IpIdBehavior, NormalizeOutcome, NormalizeResult, OsFingerprintProfile, PacketNormalizer,
 };
 #[doc(hidden)]
-pub use fingerprint_profile::{
-    parse_fingerprint_profile_slot, FingerprintProfile, TlsCoverCipherPreference,
-};
+pub use fingerprint_profile::{parse_fingerprint_profile_slot, FingerprintProfile};
 #[doc(hidden)]
 pub use flow_shaping::{FlowShaper, StealthPacketClass};
 #[doc(hidden)]
@@ -38,10 +36,6 @@ pub use stealth_config::{DynamicWireImage, FecMode, StealthConfig};
 #[doc(hidden)]
 pub use tls_client_hello::TlsClientHelloProfileCatalog;
 #[doc(hidden)]
-pub use tls_cover::{
-    derive_tls_cover_material, derive_tls_cover_material_from_entropy, plan_tls_cover_record,
-    TlsCoverCipherSuite, TlsCoverRecordPlan, TlsCoverRecordPlanError,
-};
 #[doc(hidden)]
 pub use tls_profile::{profile_from_fingerprint, TlsProfile};
 #[doc(hidden)]
@@ -82,7 +76,6 @@ pub mod stealth_config;
 #[doc(hidden)]
 mod tls_client_hello;
 #[doc(hidden)]
-pub mod tls_cover;
 #[doc(hidden)]
 pub mod tls_profile;
 #[doc(hidden)]

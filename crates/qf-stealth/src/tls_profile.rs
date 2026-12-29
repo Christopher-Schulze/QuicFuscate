@@ -32,8 +32,6 @@ pub struct TlsProfile {
     pub extension_order: Vec<u16>,
     /// Optional cosmetic timing jitter for fingerprint realism.
     pub timing_jitter: Option<std::time::Duration>,
-    /// If true, TLS Cover runs without artificial delays.
-    pub cover_performance_mode: bool,
 }
 
 impl TlsProfile {
@@ -57,7 +55,6 @@ impl TlsProfile {
             grease_values: vec![0x0a0a, 0x1a1a, 0x2a2a, 0x3a3a, 0x4a4a],
             extension_order: fixture.extension_order().unwrap_or_default().to_vec(),
             timing_jitter: Some(std::time::Duration::from_millis(rand::random::<u64>() % 50)),
-            cover_performance_mode: false,
         }
     }
 
@@ -77,7 +74,6 @@ impl TlsProfile {
             grease_values: vec![],
             extension_order: fixture.extension_order().unwrap_or_default().to_vec(),
             timing_jitter: Some(std::time::Duration::from_millis(rand::random::<u64>() % 30)),
-            cover_performance_mode: false,
         }
     }
 
@@ -97,7 +93,6 @@ impl TlsProfile {
             grease_values: vec![],
             extension_order: fixture.extension_order().unwrap_or_default().to_vec(),
             timing_jitter: Some(std::time::Duration::from_millis(rand::random::<u64>() % 20)),
-            cover_performance_mode: false,
         }
     }
 

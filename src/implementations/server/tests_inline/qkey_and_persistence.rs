@@ -500,7 +500,7 @@ fn a_qkey_mode_gives_the_same_image_on_server_and_client() {
         for qkey_mode in MODES {
             let mut settings = StealthSettings::for_mode(server_mode);
             if server_mode != qkey_mode {
-                settings.stealth.use_tls_cover = Some(false);
+                settings.stealth.use_qpack_headers = Some(false);
                 settings.stealth.max_padding_size = Some(17);
             }
             let mut stealth = settings.to_runtime_config().expect("server projection");

@@ -210,7 +210,7 @@ mode = "dynamic"
 # The individual shape keys below (enable_traffic_padding,
 # enable_timing_obfuscation, enable_protocol_mimicry, padding_strategy,
 # max_padding_size, normalize_target_size, enable_http3_masquerading,
-# use_tls_cover, use_qpack_headers) are inert under mode = "dynamic" - the image
+# use_qpack_headers) are inert under mode = "dynamic" - the image
 # preset owns the whole wire shape, and a warning names every ignored key. They
 # apply to all other modes.
 # dynamic_wire_image = "stealth"
@@ -240,10 +240,6 @@ mode = "dynamic"
 # --disable-http3 overrides this key.
 # enable_http3_masquerading = true
 
-# TLS Cover - synthetic records before the handshake. No effect today: the records
-# do not reach the wire. The real handshake always comes from rustls.
-# use_tls_cover = true
-
 # QPACK headers - Use QPACK compression for HTTP/3 headers
 # use_qpack_headers = true
 
@@ -255,8 +251,8 @@ mode = "dynamic"
 # WARNING: Will impact latency
 # enable_timing_obfuscation = true
 
-# Protocol mimicry - bundle switch: true turns on HTTP/3 masquerading, QPACK
-# headers and TLS Cover together, except for those you write yourself.
+# Protocol mimicry - bundle switch: true turns on HTTP/3 masquerading and QPACK
+# headers together, except for those you write yourself.
 # enable_protocol_mimicry = true
 
 # DNS-over-HTTPS - Use encrypted DNS resolution. --disable-doh and --doh-provider

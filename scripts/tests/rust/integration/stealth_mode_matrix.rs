@@ -25,7 +25,6 @@ fn test_mode_feature_matrix_core_expectations() {
 
     assert!(perf.enable_http3_masquerading);
     assert!(perf.reality_cover_targets.is_empty());
-    assert!(perf.use_tls_cover);
     assert!(!perf.enable_traffic_padding);
     assert!(!perf.enable_timing_obfuscation);
 
@@ -33,14 +32,12 @@ fn test_mode_feature_matrix_core_expectations() {
     assert!(stealth.reality_cover_targets.is_empty());
     assert!(stealth.enable_traffic_padding);
     assert!(stealth.enable_timing_obfuscation);
-    assert!(stealth.use_tls_cover);
 
     assert!(anti.enable_http3_masquerading);
     assert!(!anti.reality_cover_targets.is_empty());
     assert!(anti.enable_traffic_padding);
     assert!(anti.enable_timing_obfuscation);
     assert!(anti.use_qpack_headers);
-    assert!(anti.use_tls_cover);
 
     assert_eq!(intelligent.mode, StealthMode::Dynamic);
     assert!(intelligent.dynamic_enabled);
@@ -55,7 +52,6 @@ fn test_stealth_max_escalation_stack_is_cumulative_and_reversible() {
     let anti = StealthConfig::stealth_max();
 
     assert!(stealth.enable_http3_masquerading >= perf.enable_http3_masquerading);
-    assert!(stealth.use_tls_cover >= perf.use_tls_cover);
 
     assert!(anti.enable_http3_masquerading >= stealth.enable_http3_masquerading);
     assert!(anti.reality_cover_targets.len() >= stealth.reality_cover_targets.len());
@@ -78,7 +74,6 @@ fn test_no_mode_silently_disables_required_primitives() {
     ];
     for mode in modes {
         let cfg = StealthConfig::from_mode(mode);
-        assert!(cfg.use_tls_cover, "mode {:?} must keep TLS Cover primitive enabled", mode);
         assert!(
             cfg.enable_http3_masquerading,
             "mode {:?} must keep HTTP/3 masquerading enabled",
@@ -106,9 +101,6 @@ fn test_no_mode_silently_disables_required_primitives() {
 
 #[test]
 fn test_conflicting_stealth_feature_combinations_are_rejected() {
-    let removed_push = StealthConfig::from_toml("[stealth]\nenable_server_push_cover = true\n");
-    assert!(removed_push.is_err(), "enable_server_push_cover was removed in TODO-1055");
-
     let mut invalid_choke = StealthConfig::stealth();
     invalid_choke.enable_realtime_choke = true;
     invalid_choke.choke_target_mbps = 0;

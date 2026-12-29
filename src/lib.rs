@@ -217,7 +217,6 @@ pub mod dns {
 // TLS Provider System (consolidated)
 // Compatibility aliases for existing paths.
 
-pub use crate::stealth::tls_cover;
 // Telemetry module - consolidated from previous scattered modules
 pub mod telemetry {
     pub use crate::optimize::telemetry::*;

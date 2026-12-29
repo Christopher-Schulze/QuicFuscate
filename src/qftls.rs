@@ -18,7 +18,6 @@ use qf_transport_version::{PROTOCOL_VERSION, PROTOCOL_VERSION_V2};
 
 mod packet_protection;
 mod private_protocol;
-mod tls_cover_provider;
 
 pub use packet_protection::{
     PacketProtectionLevelSnapshot, PacketProtectionOwner, PacketProtectionSnapshot,
@@ -34,7 +33,6 @@ pub use private_protocol::{
     PRIVATE_PACKET_PROTECTION_CAPSULE_TYPE, PRIVATE_PACKET_PROTECTION_VERSION,
     PRIVATE_PACKET_PROTECTION_VERSION_SHAPED, PRIVATE_TAG_LEN,
 };
-pub(crate) use tls_cover_provider::TlsCoverProvider;
 
 /// Compatibility export for the root TLS namespace. The canonical contract lives in the
 /// dependency-free transport-types leaf.
@@ -403,7 +401,6 @@ mod tests;
 /// TLS Provider abstraction used by transport.
 ///
 /// The actual protocol TLS engine is always rustls.
-/// Optional TLS cover behavior is composed on top of it.
 pub struct QuicTlsHandshakeKeys {
     /// Local packet sealer.
     pub seal: Box<dyn qf_crypto::aead::AeadSeal + Send + Sync>,
@@ -706,7 +703,7 @@ pub(crate) fn create_provider_for_version_with_ca_with_snapshot_and_clock_and_ma
     ech_config_list: Option<&[u8]>,
     early_data: bool,
 ) -> Result<Box<dyn QuicTlsProvider>, ConnectionError> {
-    Ok(Box::new(CombinedProvider::new_with_ca_with_snapshot_and_clock_and_max_udp_payload(
+    Ok(Box::new(RustlsProvider::new_with_ca_with_snapshot_and_clock_and_max_udp_payload(
         is_server,
         verify_peer,
         version,
@@ -719,338 +716,6 @@ pub(crate) fn create_provider_for_version_with_ca_with_snapshot_and_clock_and_ma
         ech_config_list,
         early_data,
     )?))
-}
-
-// ===============================
-// Combined Provider (rustls + optional TLS Cover)
-// rustls remains the TLS protocol owner; cover is an overlay only.
-// ===============================
-
-/// Combined TLS provider composing rustls (protocol owner) with an optional TLS cover overlay.
-pub struct CombinedProvider {
-    rustls: RustlsProvider,
-    cover: Option<TlsCoverProvider>,
-}
-
-impl CombinedProvider {
-    fn env_string(
-        environment: &crate::env_utils::EnvSnapshot,
-        name: &str,
-        default: &str,
-    ) -> String {
-        environment.first([name]).unwrap_or_else(|| default.to_string())
-    }
-
-    /// Create a new combined provider (rustls + optional TLS cover).
-    pub fn new(
-        is_server: bool,
-        verify_peer: bool,
-        version: u32,
-        version_information_parameter: &[u8],
-    ) -> Result<Self, ConnectionError> {
-        Self::new_with_ca(is_server, verify_peer, version, version_information_parameter, None)
-    }
-
-    fn new_with_ca(
-        is_server: bool,
-        verify_peer: bool,
-        version: u32,
-        version_information_parameter: &[u8],
-        verify_locations_file: Option<&str>,
-    ) -> Result<Self, ConnectionError> {
-        let environment = crate::env_utils::EnvSnapshot::capture();
-        Self::new_with_ca_with_snapshot(
-            is_server,
-            verify_peer,
-            version,
-            version_information_parameter,
-            verify_locations_file,
-            &environment,
-        )
-    }
-
-    fn new_with_ca_with_snapshot(
-        is_server: bool,
-        verify_peer: bool,
-        version: u32,
-        version_information_parameter: &[u8],
-        verify_locations_file: Option<&str>,
-        environment: &crate::env_utils::EnvSnapshot,
-    ) -> Result<Self, ConnectionError> {
-        Self::new_with_ca_with_snapshot_and_clock(
-            is_server,
-            verify_peer,
-            version,
-            version_information_parameter,
-            verify_locations_file,
-            environment,
-            &crate::time_source::ProtocolClock::default(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_with_ca_with_snapshot_and_clock(
-        is_server: bool,
-        verify_peer: bool,
-        version: u32,
-        version_information_parameter: &[u8],
-        verify_locations_file: Option<&str>,
-        environment: &crate::env_utils::EnvSnapshot,
-        clock: &crate::time_source::ProtocolClock,
-    ) -> Result<Self, ConnectionError> {
-        let connection_ids = if is_server {
-            qf_stealth::transport_params::HandshakeConnectionIds::server(&[], &[], None)
-        } else {
-            qf_stealth::transport_params::HandshakeConnectionIds::client(&[])
-        };
-        Self::new_with_ca_with_snapshot_and_clock_and_max_udp_payload(
-            is_server,
-            verify_peer,
-            version,
-            version_information_parameter,
-            verify_locations_file,
-            environment,
-            clock,
-            rustls_provider::DEFAULT_MAX_UDP_PAYLOAD_SIZE,
-            &connection_ids,
-            None,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_with_ca_with_snapshot_and_clock_and_max_udp_payload(
-        is_server: bool,
-        verify_peer: bool,
-        version: u32,
-        version_information_parameter: &[u8],
-        verify_locations_file: Option<&str>,
-        environment: &crate::env_utils::EnvSnapshot,
-        clock: &crate::time_source::ProtocolClock,
-        max_udp_payload_size: usize,
-        connection_ids: &qf_stealth::transport_params::HandshakeConnectionIds,
-        ech_config_list: Option<&[u8]>,
-        early_data: bool,
-    ) -> Result<Self, ConnectionError> {
-        let rustls = RustlsProvider::new_with_ca_with_snapshot_and_clock_and_max_udp_payload(
-            is_server,
-            verify_peer,
-            version,
-            version_information_parameter,
-            verify_locations_file,
-            environment,
-            clock,
-            max_udp_payload_size,
-            connection_ids,
-            ech_config_list,
-            early_data,
-        )?;
-        // Cover is optional and intentionally separated from TLS protocol semantics.
-        // It can be disabled via ENV QUICFUSCATE_TLS_COVER=0.
-        // In base/performance mode, cover keeps traffic shape with reduced timing overhead.
-        let cover_enabled = environment.flag("QUICFUSCATE_TLS_COVER", true);
-        let cover = if cover_enabled {
-            // Check stealth mode to determine TLS Cover behavior
-            let stealth_mode = Self::env_string(environment, "QUICFUSCATE_STEALTH_MODE", "stealth");
-
-            let mut tls_cover = TlsCoverProvider::new_with_snapshot(is_server, environment, clock)?;
-
-            // In base/performance mode, TLS Cover still runs but without artificial delays
-            if stealth_mode == "performance" || stealth_mode == "off" {
-                tls_cover.set_performance_mode(true);
-                log::info!("TLS Cover enabled in performance mode: full cover traffic, no delays");
-            } else {
-                log::info!(
-                    "TLS Cover enabled in stealth mode: full sophistication with timing/padding"
-                );
-            }
-
-            // Enable profile rotation if requested
-            if environment.flag("QUICFUSCATE_TLS_COVER_ROTATE", false) {
-                log::info!("TLS Cover profile rotation enabled");
-            }
-
-            // Enable telemetry if requested
-            if environment.flag("QUICFUSCATE_TLS_COVER_TELEMETRY", false) {
-                log::info!("TLS Cover telemetry enabled");
-            }
-
-            Some(tls_cover)
-        } else {
-            None
-        };
-        // Telemetry: 0 = rustls-only, 1 = rustls+tls-cover
-        let kind = if cover.is_some() { 1 } else { 0 };
-        crate::optimize::telemetry::TLS_PROVIDER_KIND.set(kind);
-        Ok(Self { rustls, cover })
-    }
-}
-
-impl QuicTlsProvider for CombinedProvider {
-    fn configure(&mut self, profile: &TlsProfile) -> Result<(), ConnectionError> {
-        // Configure rustls first (protocol semantics).
-        self.rustls.configure(profile)?;
-        // Apply session hint (ALPN/SNI bias) if available.
-        self.rustls.apply_session_hint_to_profile();
-        // Apply optional cover layer configuration.
-        if let Some(ref mut c) = self.cover {
-            c.set_performance_mode(profile.cover_performance_mode);
-        }
-        Ok(())
-    }
-
-    fn set_server_name(&mut self, name: &str) -> Result<(), ConnectionError> {
-        self.rustls.set_server_name(name)?;
-        Ok(())
-    }
-
-    fn provide_quic_data(&mut self, level: Level, data: &[u8]) -> Result<(), ConnectionError> {
-        if let Some(ref mut c) = self.cover {
-            if let Err(e) = c.provide_quic_data(level, data) {
-                log::debug!("TLS cover provider rejected QUIC data at level {:?}: {}", level, e);
-            }
-        }
-        self.rustls.provide_quic_data(level, data)
-    }
-
-    fn next_crypto_frame(
-        &mut self,
-        level: Level,
-        max_len: usize,
-    ) -> Result<Option<(u64, Vec<u8>)>, ConnectionError> {
-        // rustls-driven handshake frames always take priority.
-        if let Some(frame) = self.rustls.next_crypto_frame(level, max_len)? {
-            return Ok(Some(frame));
-        }
-        // Emit optional cover decoy frames before real handshake completion.
-        if let Some(ref mut c) = self.cover {
-            if !self.rustls.handshake_complete() {
-                return c.next_crypto_frame(level, max_len);
-            }
-        }
-        Ok(None)
-    }
-
-    fn ack_crypto(
-        &mut self,
-        level: Level,
-        offset: u64,
-        length: u64,
-    ) -> Result<(), ConnectionError> {
-        self.rustls.ack_crypto(level, offset, length)
-    }
-
-    fn requeue_crypto(
-        &mut self,
-        level: Level,
-        offset: u64,
-        length: u64,
-    ) -> Result<(), ConnectionError> {
-        self.rustls.requeue_crypto(level, offset, length)
-    }
-
-    fn requeue_all_crypto(&mut self, level: Level) {
-        self.rustls.requeue_all_crypto(level);
-    }
-
-    fn has_pending_handshake_send(&self) -> bool {
-        self.rustls.has_pending_handshake_send()
-    }
-
-    fn handshake_send_ready_at(&self) -> Option<std::time::Instant> {
-        // Earliest unblock across providers: a deferred rustls flight and a
-        // deferred cover frame both gate output, so the retry deadline is the
-        // earlier of the two. A provider reporting `None` is not gated.
-        let rustls_ready = self.rustls.handshake_send_ready_at();
-        let cover_ready = self.cover.as_ref().and_then(|cover| cover.handshake_send_ready_at());
-        match (rustls_ready, cover_ready) {
-            (Some(rustls_at), Some(cover_at)) => Some(rustls_at.min(cover_at)),
-            (rustls_ready, cover_ready) => rustls_ready.or(cover_ready),
-        }
-    }
-
-    fn poll_secrets_and_install(
-        &mut self,
-        installer: &dyn QuicTlsKeyInstaller,
-    ) -> Result<(), ConnectionError> {
-        if let Some(ref mut c) = self.cover {
-            if let Err(e) = c.poll_secrets_and_install() {
-                log::debug!("TLS cover provider secret poll/install failed: {}", e);
-            }
-        }
-        self.rustls.poll_secrets_and_install(installer)
-    }
-
-    fn handshake_complete(&self) -> bool {
-        self.rustls.handshake_complete()
-    }
-    fn handshake_resumed(&self) -> bool {
-        self.rustls.handshake_resumed()
-    }
-    fn early_data_accepted(&self) -> Option<bool> {
-        self.rustls.early_data_accepted()
-    }
-    fn alpn(&self) -> Option<&str> {
-        self.rustls.alpn()
-    }
-    fn peer_cert(&self) -> Option<Vec<u8>> {
-        self.rustls.peer_cert()
-    }
-    fn server_name_get(&self) -> Option<&str> {
-        self.rustls.server_name_get()
-    }
-    fn session_ticket(&self) -> Option<Zeroizing<Vec<u8>>> {
-        self.rustls.session_ticket()
-    }
-    fn enable_0rtt(&mut self) -> Result<(), ConnectionError> {
-        self.rustls.enable_0rtt()
-    }
-    fn reject_early_data(&mut self) -> Result<(), ConnectionError> {
-        self.rustls.reject_early_data()
-    }
-    fn get_0rtt_keys(&self) -> Option<(Vec<u8>, Vec<u8>)> {
-        self.rustls.get_0rtt_keys()
-    }
-    fn export_keying_material(
-        &self,
-        label: &[u8],
-        context: &[u8],
-        length: usize,
-    ) -> Result<SensitiveKeyingMaterial, ConnectionError> {
-        self.rustls.export_keying_material(label, context, length)
-    }
-    fn get_quic_transport_params(&self) -> Vec<u8> {
-        self.rustls.get_quic_transport_params()
-    }
-    fn set_peer_transport_params(&mut self, params: &[u8]) -> Result<(), ConnectionError> {
-        self.rustls.set_peer_transport_params(params)
-    }
-    fn peer_quic_transport_params(&self) -> Option<Vec<u8>> {
-        self.rustls.peer_quic_transport_params()
-    }
-    fn prepare_next_read_key(
-        &mut self,
-        installer: &dyn QuicTlsKeyInstaller,
-    ) -> Result<(), ConnectionError> {
-        self.rustls.prepare_next_read_key(installer)
-    }
-    fn key_update_write(
-        &mut self,
-        installer: &dyn QuicTlsKeyInstaller,
-    ) -> Result<(), ConnectionError> {
-        self.rustls.key_update_write(installer)
-    }
-    fn provider_name(&self) -> &str {
-        if self.cover.is_some() {
-            "rustls+tls-cover"
-        } else {
-            "rustls"
-        }
-    }
-    fn supports_ch_override(&self) -> bool {
-        // TLS Cover emits synthetic decoy records only; rustls owns the real ClientHello.
-        false
-    }
 }
 
 // ===============================
@@ -1190,7 +855,9 @@ impl RustlsProvider {
 
 impl QuicTlsProvider for RustlsProvider {
     fn configure(&mut self, profile: &TlsProfile) -> Result<(), ConnectionError> {
-        self.0.configure(profile)
+        self.0.configure(profile)?;
+        self.apply_session_hint_to_profile();
+        Ok(())
     }
     fn set_server_name(&mut self, name: &str) -> Result<(), ConnectionError> {
         self.0.set_server_name(name)

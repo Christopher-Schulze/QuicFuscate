@@ -64,17 +64,9 @@ use crate::optimize::OptimizationManager; // Assumed for integration
 use crate::telemetry;
 pub(crate) use qf_engine_types::RuntimePolicyGeneration;
 pub use qf_stealth::RateChoker;
-#[cfg(test)]
-pub(crate) use qf_stealth::TlsCoverCipherPreference;
 
 // Integrated test module (keeps src layout monolithic; tests live alongside)
 // Test module removed - tests are inline
-
-#[cfg(test)]
-pub(crate) use crate::qftls::TlsCoverProvider;
-
-/// TLS Cover record planning. The plaintext is opaque padding, not a ClientHello.
-pub mod tls_cover;
 
 /// TCP/ICMP fingerprint obfuscation (TODO-462).
 pub mod fingerprint;
@@ -95,8 +87,8 @@ pub(crate) use qf_stealth::CdnProvider;
 pub use qf_stealth::WireShape;
 pub use qf_stealth::{
     ActiveProbeDetector, ChaffGenerator, FecMode, Http3Masquerade, ProbeResponseMode, RotationMode,
-    StealthConfig, StealthMode, TlsClientHelloProfileCatalog, TlsCoverCipherSuite,
-    TrafficAnalysisPhase, TrafficAnalysisScheduler, CHAFF_PADDING_FRAME_BYTE,
+    StealthConfig, StealthMode, TlsClientHelloProfileCatalog, TrafficAnalysisPhase,
+    TrafficAnalysisScheduler, CHAFF_PADDING_FRAME_BYTE,
 };
 pub use qf_stealth::{BrowserProfile, FingerprintProfile, OsProfile};
 pub(crate) use qf_stealth::{BudgetLedger, WireBudget};

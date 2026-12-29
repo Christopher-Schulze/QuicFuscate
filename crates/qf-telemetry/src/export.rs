@@ -59,7 +59,6 @@ pub fn export_telemetry_text() -> String {
     let _ = writeln!(out, "quicfuscate_congestion_neon_batches {}", CONGESTION_NEON_BATCHES.get());
 
     // TLS provider
-    let _ = writeln!(out, "quicfuscate_tls_provider_kind {}", TLS_PROVIDER_KIND.get());
     let _ = writeln!(
         out,
         "quicfuscate_quic_packet_key_installs_total{{level=\"handshake\",owner=\"rustls-standard\",suite=\"tls-aes-128-gcm-sha256\"}} {}",
@@ -81,11 +80,6 @@ pub fn export_telemetry_text() -> String {
         QUIC_ONE_RTT_AES256_KEY_INSTALLS.get()
     );
 
-    // TLS Cover cipher usage
-    let _ = writeln!(out, "quicfuscate_tls-cover_chacha_ops {}", FAKETLS_CHACHA_OPS.get());
-    let _ = writeln!(out, "quicfuscate_tls-cover_aes_gcm_ops {}", FAKETLS_AES_GCM_OPS.get());
-    let _ =
-        writeln!(out, "quicfuscate_tls-cover_cipher_failures {}", FAKETLS_CIPHER_FAILURES.get());
     let _ = writeln!(out, "quicfuscate_wiedemann_usage {}", WIEDEMANN_USAGE.get());
     let _ = writeln!(out, "quicfuscate_wiedemann_scalar_ops {}", WIEDEMANN_SCALAR_OPS.get());
     let _ = writeln!(

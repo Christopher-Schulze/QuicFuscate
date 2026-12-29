@@ -113,7 +113,7 @@ pub struct Connection {
     /// O(1) instead of scanning `self.streams` on every `stream_send`.
     pub(super) send_buffered_bytes: usize,
 
-    // Unified TLS provider (rustls + optional TLS Cover)
+    // TLS provider (rustls)
     pub(super) tls_provider: Option<Box<dyn crate::qftls::QuicTlsProvider>>,
     pub(super) tls_profile: Option<qf_stealth::TlsProfile>,
     /// Immutable environment generation used by all TLS provider rebuilds for this connection.

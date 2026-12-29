@@ -113,10 +113,9 @@ impl StealthManager {
         clock: crate::time_source::ProtocolClock,
     ) -> Self {
         let env_snapshot = Arc::new(crate::env_utils::EnvSnapshot::capture());
-        let fingerprint = Arc::new(Mutex::new(FingerprintProfile::new_with_snapshot(
+        let fingerprint = Arc::new(Mutex::new(FingerprintProfile::new(
             config.initial_browser,
             config.initial_os,
-            &env_snapshot,
         )));
 
         let cover_targets = Self::cover_targets_for_config(&config);
@@ -407,11 +406,10 @@ impl StealthManager {
         if let Some(sni) = sni_override {
             profile.sni = Some(sni.to_string());
         }
-        profile.cover_performance_mode = matches!(
+        if matches!(
             self.config.mode,
             StealthMode::Off | StealthMode::Performance | StealthMode::Dynamic
-        );
-        if profile.cover_performance_mode {
+        ) {
             profile.timing_jitter = None;
         }
         profile

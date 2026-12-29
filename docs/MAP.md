@@ -92,7 +92,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | 2 | CLI server | `src/main/server.rs`: audit log, memory lock, TLS identity, listeners and TUN, then privilege drop -> `ServerRuntime` in `src/implementations/server/runtime_impl.rs` -> `runtime_impl/runtime_loop.rs` |
 | 3 | Embedded engine | `src/engine/engine.rs` -> `engine/config_projection.rs` and `engine/transport_config.rs` -> client or server runtime. `engine/observability.rs` owns state, statistics and events |
 | 4 | Configuration | TOML -> `EngineConfig` in `crates/qf-engine-types` with unknown keys rejected -> `validate()` -> `src/engine/app_config.rs` and the projections. Invalid values fail before a runtime or an admin write starts. `StealthSection::to_runtime_config` alone merges mode preset, written keys and CLI flags (`StealthFlags`) |
-| 5 | TLS | `src/qftls.rs` -> `qftls/rustls_provider.rs` (real handshake and keys) plus `qftls/tls_cover_provider.rs` (cover records, which do not reach the wire today) -> key installation in `src/transport/packet/context.rs` |
+| 5 | TLS | `src/qftls.rs` -> `qftls/rustls_provider.rs` (real handshake and keys) -> key installation in `src/transport/packet/context.rs` |
 | 6 | Private payload cipher | `src/qftls/private_protocol.rs` and `src/core/connection/private_packet_protection.rs` agree on AEGIS after QKey authentication. Header protection stays on the rustls keys |
 | 7 | QUIC version | ordered v2/v1 policy -> `crates/qf-transport-version` -> `src/transport/packet/version_negotiation.rs` -> authenticated check in `src/transport/connection/lifecycle/tls_and_crypto.rs` |
 | 8 | Recovery and congestion | `src/transport/connection/` -> `crates/qf-transport-recovery` -> `crates/qf-transport-cc`. `OutboundPacer` in `src/core/connection/types.rs` gates emission |
@@ -132,7 +132,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `src/transport/connection/` | lifecycle, receive, send, PMTU and public connection API |
 | `src/transport/packet/` | headers, connection setup, key context, Retry, version negotiation, Initial secrets |
 | `src/transport/h3/` | H3 connection, QPACK, MASQUE and WebTransport |
-| `src/qftls.rs`, `src/qftls/` | rustls provider, cover provider, packet-owner snapshots, private cipher negotiation |
+| `src/qftls.rs`, `src/qftls/` | rustls provider, packet-owner snapshots, private cipher negotiation |
 | `src/stealth/` | stealth manager, shared runtime workers, outer IP/UDP header options |
 | `src/fec/` | product FEC adapter, wire receiver and pool-backed codecs over `qf-fec` |
 | `src/brain.rs`, `src/brain/` | adaptive policy |

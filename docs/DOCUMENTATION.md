@@ -79,7 +79,6 @@ Source code decides. If this document and the code disagree, the document is wro
 | Server-side IP header normalization | `active` | decoded client traffic only |
 | Multi-hop MASQUE circuits | `experimental` | one to three hops |
 | ECH on the outer hop | `experimental` | CLI circuit client only |
-| TLS Cover records | `not wired` | built, but never sent |
 | Domain fronting, HTTP/3 Server Push cover, ECH GREASE, AF_XDP, standalone XOR layer | `removed` | |
 
 ## Runtime Complexity Layer Model
@@ -102,7 +101,7 @@ Start here for a security review. Read the row for your subsystem, then the name
 
 | Boundary | Owner | Rule |
 |---|---|---|
-| TLS handshake | `src/qftls.rs`, `src/qftls/` | rustls owns the handshake, certificate checks and key schedule. TLS cover records carry no security and do not reach the wire today |
+| TLS handshake | `src/qftls.rs`, `src/qftls/` | rustls owns the handshake, certificate checks and key schedule. |
 | Packet protection | `src/transport/packet.rs`, `src/transport/packet/` | keys and ranges are checked before a packet buffer changes. Missing keys fail closed |
 | Payload cipher | `crates/qf-crypto/`, `src/core/connection/private_packet_protection.rs` | AES-128-GCM from rustls, or AEGIS-128L after authentication; see "Cryptography Design" |
 | Authentication | `src/implementations/server/live_state/qkey_auth.rs`, `qkey_registry.rs` | the QKey secret is sent only in encrypted HTTP/3. No tunnel data is accepted before it is verified |
@@ -744,11 +743,7 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 
 | Variable | Default | Effect |
 |---|---|---|
-| `QUICFUSCATE_TLS_COVER` | on | `0` turns the synthetic TLS cover records off |
-| `QUICFUSCATE_TLS_COVER_PROFILE` | `chrome` | Profile name of the cover record generator |
-| `QUICFUSCATE_TLS_COVER_CIPHER` | `auto` | `auto`, `chacha` or `aes` for cover records |
-| `QUICFUSCATE_STEALTH_MODE` | `stealth` | Only tells the cover generator to skip padding and jitter when it is `performance` or `off`. It does not select the stealth mode, use the TOML key. |
-| `QUICFUSCATE_STEALTH_PADDING_MAX` | 0 | Maximum random extra bytes in cover records. The QUIC padding budget does not use it. |
+| `QUICFUSCATE_STEALTH_PADDING_MAX` | `max_padding_size` | Maximum padding of one packet in bytes |
 | `QUICFUSCATE_STEALTH_MAX_PADDING` | none | Old alias of the row above |
 | `QUICFUSCATE_STEALTH_JITTER_US` | mode value: 750, or 3000 with rotation | Maximum per-packet jitter in microseconds, 0 turns it off. Also delays cover records. |
 | `QUICFUSCATE_ACK_THRESHOLD` | transport value | Fixed ACK threshold. Locks the Brain out of ACK control. |
@@ -958,22 +953,10 @@ These names are in the source, but setting them changes nothing in a product bui
 
 | Variable | State |
 |---|---|
-| `QUICFUSCATE_BROWSER`, `QUICFUSCATE_BROWSER_PROFILE` | Not applied. Use `stealth.initial_browser`, or `--profile` with the CLI. |
-| `QUICFUSCATE_OS`, `QUICFUSCATE_OS_PROFILE` | Not applied. Use `stealth.initial_os`, or `--os` with the CLI. |
-| `QUICFUSCATE_NETWORK_FINGERPRINT_NORMALIZATION`, `QUICFUSCATE_SUPPRESS_ICMP_UNREACHABLE` | Not applied. Use the keys of the same meaning in `[stealth]`. |
-| `QUICFUSCATE_USE_TLS_COVER_EXTRAS`, `QUICFUSCATE_USE_TLS_COVER` | Not applied. Use `stealth.use_tls_cover`. |
-| `QUICFUSCATE_DOH`, `QUICFUSCATE_DOH_ENABLED`, `QUICFUSCATE_DOH_PROVIDER` | Not applied. Use `stealth.enable_doh` and `stealth.doh_provider`, or the DoH flags of the CLI. |
-| `QUICFUSCATE_REALITY_COVER_TARGETS`, `QUICFUSCATE_FRONTING_DOMAINS` | Not applied. Use `stealth.reality_cover_targets`, or `--cover-target` with the CLI. |
-| `QUICFUSCATE_H3_MASQUERADE`, `QUICFUSCATE_QPACK`, `QUICFUSCATE_STEALTH_PADDING` | Not applied. Use the `[stealth]` switches. |
-| `QUICFUSCATE_FINGERPRINT_ROTATION`, `QUICFUSCATE_FINGERPRINT_ROTATION_INTERVAL` | Not applied. Use `[fingerprint_rotation]`. |
-| `QUICFUSCATE_CHOKE_ENABLE`, `QUICFUSCATE_CHOKE_TARGET_MBPS`, `QUICFUSCATE_CHOKE_BURST_MS` | Not applied. There is no TOML key. |
-| `QUICFUSCATE_STEALTH_DYNAMIC` | Not applied. Use `mode = "dynamic"`. |
-| `QUICFUSCATE_FRONTING`, `QUICFUSCATE_SERVER_PUSH_COVER` | Feature removed |
 | `QUICFUSCATE_STEALTH_PADDING_STRATEGY`, `QUICFUSCATE_PADDING_STRATEGY` | Accepted, but the wire budget takes its shape from `stealth.padding_strategy` |
 | `QUICFUSCATE_STEALTH_ADAPTIVE_GRAN`, `QUICFUSCATE_STEALTH_MIMIC_BIAS` | Tune old padding strategies that no mode selects |
 | `QUICFUSCATE_PROFILE` | Parsed for the FEC observer, result not used |
 | `QUICFUSCATE_TLS_CH_OVERRIDE_TEMPLATE` | No TLS provider supports the override |
-| `QUICFUSCATE_TLS_COVER_ROTATE`, `QUICFUSCATE_TLS_COVER_TELEMETRY` | Only write a log line |
 
 ## Telemetry
 
@@ -1005,13 +988,13 @@ Programs that embed the library can call `telemetry::export_telemetry_text()`. C
 
 ### Process Metric Families
 
-Served by `/telemetry`. TLS Cover also exports `quicfuscate_tls-cover_chacha_ops`, `quicfuscate_tls-cover_aes_gcm_ops` and `quicfuscate_tls-cover_cipher_failures`. The hyphen is not valid in Prometheus names, so a Prometheus scraper must not read this endpoint directly.
+Served by `/telemetry`.
 
 | Family | Names | Gate |
 |---|---|---|
 | Memory pool | `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes`, `quicfuscate_mem_pool_allocations_total{source}` | always |
 | CPU dispatch | `quicfuscate_simd_usage_*`, `quicfuscate_simd_active`, `quicfuscate_cpu_feature_mask`, `quicfuscate_congestion_*_batches` | always |
-| TLS and keys | `quicfuscate_tls_provider_kind` (0 rustls only, 1 with TLS Cover), `quicfuscate_quic_packet_key_installs_total{level,owner,suite}`, `quicfuscate_aegis_plan` (1 after an AEGIS payload key is installed) | always |
+| TLS and keys | `quicfuscate_quic_packet_key_installs_total{level,owner,suite}`, `quicfuscate_aegis_plan` (1 after an AEGIS payload key is installed) | always |
 | MASQUE | `quicfuscate_masque_active`, `quicfuscate_masque_hint` | always |
 | Wiedemann solver | `quicfuscate_wiedemann_*` | always |
 | Rejects | `quicfuscate_admin_csrf_reject_total`, `quicfuscate_admin_origin_reject_total`, `quicfuscate_qkey_path_rebind_total`, `quicfuscate_engine_handshake_timeout_total` | always |
@@ -1519,7 +1502,7 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 `StealthSection::to_runtime_config` is the only projection. It starts from the mode preset and replaces a value only if its key is written in `[stealth]` or `[fingerprint_rotation]`. CLI flags are written into these keys before the projection. CLI client and server, configuration reload, engine client and server, desktop app, circuit hops and a mode change at runtime all use it.
 
 - `mode = "off"` alone is valid, and `mode = "stealth"` or `"Stealth MAX"` alone has padding, timing and cover PING.
-- In `dynamic` the frozen image owns the packet shape. `enable_http3_masquerading`, `use_tls_cover`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `padding_strategy`, `max_padding_size` and `normalize_target_size` have no effect there. A warning names the written ones.
+- In `dynamic` the frozen image owns the packet shape. `enable_http3_masquerading`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `padding_strategy`, `max_padding_size` and `normalize_target_size` have no effect there. A warning names the written ones.
 - An empty list is a written value: `reality_cover_targets = []` turns the built-in targets of `Stealth MAX` off.
 - A key that contradicts the mode, such as `enable_traffic_padding = true` in `performance`, is an error.
 
@@ -1532,7 +1515,7 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 | `mode = "stealth"` | Padding, timing and cover PING are now on |
 | `mode = "Stealth MAX"` | In addition the built-in cover targets and the rotation through all profiles every 120 s are on, and timing goes up to 3000 us |
 | `mode = "performance"` | Protocol mimicry is off. The wire image is unchanged |
-| `mode = "manual"` | Masquerading, QPACK, TLS cover, mimicry and DoH are now off. Write the ones you need |
+| `mode = "manual"` | Masquerading, QPACK, mimicry and DoH are now off. Write the ones you need |
 | `mode = "off"` | Accepted, with everything off |
 
 To keep the old image, write the keys, for example `enable_traffic_padding = false` and `enable_timing_obfuscation = false`. Files copied from an older `config/quicfuscate.toml` contain all keys and therefore keep their image. Delete the keys to get the full mode. One exception: such a file has `reality_cover_targets = []`, so `Stealth MAX` on the CLI now runs without the built-in cover targets it had before. On the CLI, `initial_browser`, `initial_os`, `enable_doh`, `doh_provider`, `reality_cover_targets`, `use_utls`, `kill_switch` and `heartbeat_timeout_ms` of the file now take effect.
@@ -1544,7 +1527,7 @@ To keep the old image, write the keys, for example `enable_traffic_padding = fal
 - `dynamic` requires `dynamic_enabled`.
 - QPACK persona headers require HTTP/3 masquerade. `enable_http3_masquerading = false` alone therefore turns them off too.
 - DoH requires a non-empty `doh_provider`.
-- `enable_protocol_mimicry = true` is a bundle. It turns on masquerade, QPACK and `use_tls_cover`, except for those written themselves.
+- `enable_protocol_mimicry = true` is a bundle. It turns on masquerade and QPACK, except for those written themselves.
 - Each cover target must be `host` or `host:port`.
 - Unknown keys in `[stealth]` are rejected.
 
@@ -1808,19 +1791,6 @@ The engine client sends `connection.sni`. If it is empty, it uses the host of th
 QuicFuscate has no domain fronting. The SNI must be a name that the server certificate covers.
 
 A QKey names a host that the certificate of its server covers, see [QKey Lifecycle](#qkey-lifecycle). Keys of servers up to 0.6.1 may contain a name of a public CDN instead. Clients recognize them and use the host of the endpoint.
-
-### TLS Cover Overlay
-
-`TlsCoverProvider` can build synthetic encrypted records before the handshake completes. It does not own or change the real ClientHello. Its keys come from fresh OS entropy through HKDF with separate domains for profile and role. Reused or retired keys are rejected.
-
-Current state: the overlay does not reach the wire. Every transport send first polls the provider, and that poll marks the cover handshake as complete. `use_tls_cover` also has no runtime effect beyond a warning when it is `false`. There is no certificate-chain emulator and no ticket generator. Do not count TLS Cover as a stealth layer.
-
-| Variable | Effect |
-|---|---|
-| `QUICFUSCATE_TLS_COVER=0` | Do not create the provider (default: create) |
-| `QUICFUSCATE_TLS_COVER_CIPHER=auto\|chacha\|aes` | Record cipher. `auto` uses AES-128-GCM with hardware AES, else ChaCha20-Poly1305 |
-| `QUICFUSCATE_TLS_COVER_PROFILE` | Label for key derivation only |
-| `QUICFUSCATE_TLS_COVER_ROTATE`, `QUICFUSCATE_TLS_COVER_TELEMETRY` | Log line only |
 
 ### Persona Catalog
 
@@ -2177,7 +2147,7 @@ The negotiation runs in capsule `0x41` on the accepted MASQUE flow. It starts af
 | Use | Implementation |
 |---|---|
 | AES-128-GCM, AES-256-GCM, AES header protection | ring through rustls or `RingAesGcm128` and `RingAesHp` |
-| ChaCha20-Poly1305 | ring. Not offered in QUIC. Used for the TLS Cover records |
+| ChaCha20-Poly1305 | ring. Not offered in QUIC. Used by rustls for DoH and Reality connections |
 | AEGIS-128L | `aegis` 0.9.18 through `LibAegis128L` |
 | SHA-256, HMAC, HKDF | ring |
 | TLS handshake, X25519, P-256, P-384 | rustls with ring |
@@ -3223,7 +3193,6 @@ Global atomics are used where a lock on the packet path would cost too much.
 | `NEXT_MEMORY_POOL_ID` | `crates/qf-memory-pool` | Pool identity for thread caches |
 | `REPAIR_ID_COUNTER` | `crates/qf-fec` | FEC repair packet IDs |
 | `NEXT_STEALTH_RUNTIME_GENERATION` | `src/stealth/runtime.rs` | Runtime owner identity |
-| `TLS_OVERRIDE_REQUIRED` | `src/qftls.rs` | TLS cover override |
 
 Brain hints are not global. `BrainFecHints` and `IntelligentLevelHints` belong to one connection. New shared state should follow that pattern. Use a global only for metrics, ID counters and process-wide settings.
 

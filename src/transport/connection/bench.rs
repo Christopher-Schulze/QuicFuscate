@@ -140,8 +140,7 @@ pub fn bench_rustls_quic_handshake_latency(iteration: u64) -> Duration {
     .expect("accept benchmark server");
     server.set_destination_cid(ConnectionId::from_ref(client_scid));
 
-    let environment =
-        Arc::new(crate::env_utils::EnvSnapshot::from_pairs([("QUICFUSCATE_TLS_COVER", "0")]));
+    let environment = Arc::new(crate::env_utils::EnvSnapshot::default());
     client.set_environment_snapshot(Arc::clone(&environment));
     server.set_environment_snapshot(environment);
     client.enable_tls("benchmark").expect("enable benchmark client TLS");

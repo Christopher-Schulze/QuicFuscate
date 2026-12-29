@@ -1337,7 +1337,7 @@ impl Connection {
     // Real-TLS Integration Methods
     // ============================================================================
 
-    /// Enable rustls-backed TLS provider with optional TLS Cover layer.
+    /// Enable the rustls-backed TLS provider.
     pub(crate) fn enable_tls(
         &mut self,
         profile_name: &str,

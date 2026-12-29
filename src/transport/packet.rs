@@ -11,7 +11,6 @@ pub(crate) use private_selection::{
     PrivatePacketProtectionSelection, ReadKeys,
 };
 
-pub use qf_crypto::{TlsCoverCipherKind, TlsCoverInstallOutcome, TlsCoverKeyMaterial};
 pub use qf_transport_crypto_stream::CryptoStream;
 // no direct varint helpers used here
 
@@ -889,7 +888,7 @@ pub(crate) struct OneRttCrypto {
     pub(crate) private_read_boundary: Option<u64>,
 }
 
-/// Per-connection cryptographic state (AEAD keys, HP keys, TLS Cover cipher, CryptoStreams).
+/// Per-connection cryptographic state (AEAD keys, HP keys, CryptoStreams).
 #[derive(Default)]
 pub struct CryptoContext {
     /// Secret-free effective packet-protection state for diagnostics and policy truth.
@@ -950,11 +949,6 @@ pub struct CryptoContext {
     private_read_epoch: u32,
     /// Whether 0-RTT early data is enabled for this context.
     pub zero_rtt_enabled: bool,
-    tls_cover_cipher: qf_crypto::TlsCoverCipherState,
-    /// TLS Cover write sequence number.
-    pub tls_cover_write_seq: u64,
-    /// TLS Cover read sequence number.
-    pub tls_cover_read_seq: u64,
     /// CRYPTO frame stream for Initial encryption level.
     pub crypto_initial: CryptoStream,
     /// CRYPTO frame stream for 0-RTT encryption level.

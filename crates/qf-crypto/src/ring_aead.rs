@@ -1,7 +1,7 @@
 //! Audited ring AEAD and QUIC header-protection owners.
 //!
 //! Live Initial AES-128-GCM, AES header protection, Retry integrity tags,
-//! TLS-Cover records, and QKey-registry at-rest envelopes use these types.
+//! and QKey-registry at-rest envelopes use these types.
 
 use crate::aead::{
     require_exact_key_iv, require_exact_length, require_minimum_length, AeadOpen, AeadSeal,

@@ -24,11 +24,6 @@ pub(crate) use qf_telemetry as telemetry;
 
 #[cfg(test)]
 mod tests;
-mod tls_cover;
-
-pub use tls_cover::{
-    TlsCoverCipherKind, TlsCoverCipherState, TlsCoverInstallOutcome, TlsCoverKeyMaterial,
-};
 
 /// Manages cryptographic keys and provides secure random data.
 /// This manager ensures that all cryptographic operations are backed by

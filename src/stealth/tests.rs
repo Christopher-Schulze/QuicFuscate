@@ -8,12 +8,10 @@ fn canonical_stealth_modes_keep_padding_ssot() {
     let stealth = StealthConfig::stealth();
     assert_eq!(stealth.wire_shape, WireShape::PersonaTrace);
     assert!(stealth.enable_http3_masquerading);
-    assert!(stealth.use_tls_cover);
 
     let anti_dpi = StealthConfig::stealth_max();
     assert_eq!(anti_dpi.wire_shape, WireShape::PersonaTrace);
     assert!(anti_dpi.enable_http3_masquerading);
-    assert!(anti_dpi.use_tls_cover);
     assert!(!anti_dpi.enable_realtime_choke);
 
     let dynamic = StealthConfig::dynamic();
@@ -45,39 +43,6 @@ fn validate_rejects_off_mode_runtime_features() {
     cfg.enable_http3_masquerading = true;
     let err = cfg.validate().expect_err("off mode with runtime stealth features must be rejected");
     assert!(err.contains("off mode cannot enable stealth transport/runtime features"));
-}
-
-#[test]
-fn runtime_tls_profile_tracks_cover_performance_mode_from_stealth_mode() {
-    let optimization = Arc::new(OptimizationManager::new());
-    let crypto = Arc::new(CryptoManager::new());
-
-    let performance = StealthManager::new(
-        StealthConfig::performance(),
-        Arc::clone(&optimization),
-        Arc::clone(&crypto),
-    );
-    let intelligent = StealthManager::new(
-        StealthConfig::dynamic(),
-        Arc::clone(&optimization),
-        Arc::clone(&crypto),
-    );
-    let stealth = StealthManager::new(
-        StealthConfig::stealth(),
-        Arc::clone(&optimization),
-        Arc::clone(&crypto),
-    );
-
-    let perf_profile = performance.runtime_tls_profile(None);
-    let intelligent_profile = intelligent.runtime_tls_profile(None);
-    let stealth_profile = stealth.runtime_tls_profile(None);
-
-    assert!(perf_profile.cover_performance_mode);
-    assert!(intelligent_profile.cover_performance_mode);
-    assert!(!stealth_profile.cover_performance_mode);
-    assert!(perf_profile.timing_jitter.is_none());
-    assert!(intelligent_profile.timing_jitter.is_none());
-    assert!(stealth_profile.timing_jitter.is_some());
 }
 
 #[test]
@@ -156,177 +121,6 @@ fn intelligent_actuators_stay_inside_cap_and_arm_reality_under_pressure() {
     assert!(hints.repair_ratio_ppm > 100_000);
     assert!((80_000..=320_000).contains(&hints.repair_ratio_ppm));
     assert!((2..=20).contains(&hints.repair_interval_pkts));
-}
-
-// --- TLS Cover Tests (TODO-297) ---
-
-#[test]
-fn tls_cover_cipher_suite_tls_id_roundtrip() {
-    use super::TlsCoverCipherSuite;
-    assert_eq!(TlsCoverCipherSuite::Aes128Gcm.tls_id(), 0x1301);
-    assert_eq!(TlsCoverCipherSuite::ChaCha20Poly1305.tls_id(), 0x1303);
-    // Verify as_str matches expected names
-    assert_eq!(TlsCoverCipherSuite::Aes128Gcm.as_str(), "aes-128-gcm");
-    assert_eq!(TlsCoverCipherSuite::ChaCha20Poly1305.as_str(), "chacha20-poly1305");
-}
-
-#[test]
-fn tls_cover_cipher_preference_parse_variants() {
-    use super::TlsCoverCipherPreference;
-    assert_eq!(TlsCoverCipherPreference::parse("auto"), Some(TlsCoverCipherPreference::Auto));
-    assert_eq!(
-        TlsCoverCipherPreference::parse("chacha"),
-        Some(TlsCoverCipherPreference::ChaCha20Poly1305)
-    );
-    assert_eq!(
-        TlsCoverCipherPreference::parse("chacha20poly1305"),
-        Some(TlsCoverCipherPreference::ChaCha20Poly1305)
-    );
-    assert_eq!(TlsCoverCipherPreference::parse("aes"), Some(TlsCoverCipherPreference::Aes128Gcm));
-    assert_eq!(
-        TlsCoverCipherPreference::parse("aes-128-gcm"),
-        Some(TlsCoverCipherPreference::Aes128Gcm)
-    );
-    assert_eq!(TlsCoverCipherPreference::parse(""), Some(TlsCoverCipherPreference::Auto));
-    assert_eq!(TlsCoverCipherPreference::parse("unknown"), None);
-}
-
-#[test]
-fn tls_cover_resolve_cipher_auto_selects_based_on_hardware() {
-    use super::{TlsCoverCipherSuite, TlsCoverProvider};
-    let resolved = TlsCoverProvider::resolve_cipher_suite(super::TlsCoverCipherPreference::Auto);
-    // On any platform, must return a valid variant
-    assert!(
-        resolved == TlsCoverCipherSuite::Aes128Gcm
-            || resolved == TlsCoverCipherSuite::ChaCha20Poly1305
-    );
-}
-
-#[test]
-fn tls_cover_resolve_cipher_explicit_chacha() {
-    use super::{TlsCoverCipherSuite, TlsCoverProvider};
-    let resolved =
-        TlsCoverProvider::resolve_cipher_suite(super::TlsCoverCipherPreference::ChaCha20Poly1305);
-    assert_eq!(resolved, TlsCoverCipherSuite::ChaCha20Poly1305);
-}
-
-#[test]
-fn tls_cover_resolve_cipher_explicit_aes() {
-    use super::{TlsCoverCipherSuite, TlsCoverProvider};
-    let resolved =
-        TlsCoverProvider::resolve_cipher_suite(super::TlsCoverCipherPreference::Aes128Gcm);
-    assert_eq!(resolved, TlsCoverCipherSuite::Aes128Gcm);
-}
-
-#[test]
-fn tls_cover_material_derivation_is_domain_separated() {
-    use super::TlsCoverProvider;
-
-    let entropy = [0xA5u8; 32];
-    let chrome_client =
-        TlsCoverProvider::derive_tls_cover_material_from_entropy("chrome", false, &entropy)
-            .expect("legal TLS Cover length");
-    let chrome_server =
-        TlsCoverProvider::derive_tls_cover_material_from_entropy("chrome", true, &entropy)
-            .expect("legal TLS Cover length");
-    let firefox_client =
-        TlsCoverProvider::derive_tls_cover_material_from_entropy("firefox", false, &entropy)
-            .expect("legal TLS Cover length");
-
-    assert_ne!(chrome_client, chrome_server, "client and server material must differ");
-    assert_ne!(chrome_client, firefox_client, "profile rotation must derive fresh material");
-    assert_eq!(
-        chrome_client,
-        TlsCoverProvider::derive_tls_cover_material_from_entropy("chrome", false, &entropy)
-            .expect("legal TLS Cover length"),
-        "fixed entropy and context must remain deterministic"
-    );
-}
-
-#[test]
-fn tls_cover_material_is_fresh_for_each_provider_connection() {
-    use super::TlsCoverProvider;
-
-    let first = TlsCoverProvider::derive_tls_cover_material("chrome", false).expect("first derive");
-    let second =
-        TlsCoverProvider::derive_tls_cover_material("chrome", false).expect("second derive");
-    assert_ne!(first, second, "independent connections must not reuse key and IV material");
-}
-
-#[test]
-fn tls_cover_entropy_failure_is_typed_and_fail_closed() {
-    use super::TlsCoverProvider;
-
-    let previous = crate::rng::test_force_secure_entropy_failure(true);
-    let result = TlsCoverProvider::derive_tls_cover_material("chrome", false);
-    crate::rng::test_force_secure_entropy_failure(previous);
-
-    match result {
-        Err(crate::error::ConnectionError::CryptoError(message)) => {
-            assert_eq!(message, "TLS cover entropy source unavailable");
-        }
-        other => panic!("TLS cover entropy failure did not fail closed: {other:?}"),
-    }
-}
-
-#[test]
-fn tls_cover_server_hello_cipher_matches_resolved() {
-    use super::{BrowserProfile, FingerprintProfile, OsProfile, TlsCoverProvider};
-    let _env_lock = acquire_env_lock();
-    // Clear env to ensure default Auto behavior
-    let _cipher = EnvGuard::set("QUICFUSCATE_TLS_COVER_CIPHER", "auto");
-
-    let pref = TlsCoverProvider::cipher_preference_from_env();
-    let expected_id = TlsCoverProvider::resolve_cipher_suite(pref).tls_id();
-
-    // Check across all browser/OS combinations
-    for browser in [
-        BrowserProfile::Chrome,
-        BrowserProfile::Firefox,
-        BrowserProfile::Safari,
-        BrowserProfile::Edge,
-    ] {
-        for os in [
-            OsProfile::Windows,
-            OsProfile::MacOS,
-            OsProfile::Linux,
-            OsProfile::IOS,
-            OsProfile::Android,
-        ] {
-            let profile = FingerprintProfile::new(browser, os);
-            let sh = profile
-                .server_hello
-                .as_ref()
-                .unwrap_or_else(|| panic!("no ServerHello for {:?}/{:?}", browser, os));
-            assert_eq!(
-                sh.cipher_suite, expected_id,
-                "ServerHello cipher mismatch for {:?}/{:?}: got 0x{:04X}, expected 0x{:04X}",
-                browser, os, sh.cipher_suite, expected_id
-            );
-        }
-    }
-}
-
-#[test]
-fn tls_cover_server_hello_cipher_respects_explicit_chacha() {
-    use super::{BrowserProfile, FingerprintProfile, OsProfile};
-    let _env_lock = acquire_env_lock();
-    let _cipher = EnvGuard::set("QUICFUSCATE_TLS_COVER_CIPHER", "chacha");
-
-    let profile = FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Windows);
-    let sh = profile.server_hello.as_ref().expect("no ServerHello");
-    assert_eq!(sh.cipher_suite, 0x1303, "explicit chacha preference must yield 0x1303");
-}
-
-#[test]
-fn tls_cover_server_hello_cipher_respects_explicit_aes() {
-    use super::{BrowserProfile, FingerprintProfile, OsProfile};
-    let _env_lock = acquire_env_lock();
-    let _cipher = EnvGuard::set("QUICFUSCATE_TLS_COVER_CIPHER", "aes");
-
-    let profile = FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Windows);
-    let sh = profile.server_hello.as_ref().expect("no ServerHello");
-    assert_eq!(sh.cipher_suite, 0x1301, "explicit aes preference must yield 0x1301");
 }
 
 // --- FlowShaper Jitter Tests ---

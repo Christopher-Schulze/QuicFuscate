@@ -25,7 +25,7 @@ use crate::{
 
 /// Keys of release 0.6.1 that never had an effect and are gone. A file that still
 /// contains them has to start.
-const REMOVED_KEYS: &[&str] = &["nat_traversal"];
+const REMOVED_KEYS: &[&str] = &["nat_traversal", "stealth.use_tls_cover"];
 
 /// The file without its removed keys, or `None` if it has none.
 fn without_removed_keys(source: &str) -> Option<toml::Table> {
@@ -361,8 +361,6 @@ pub struct StealthSection {
     /// Enable HTTP/3 masquerading. `false` takes the QPACK headers along unless
     /// `use_qpack_headers` is written.
     pub enable_http3_masquerading: Option<bool>,
-    /// Use TLS Cover
-    pub use_tls_cover: Option<bool>,
     /// Use QPACK headers
     pub use_qpack_headers: Option<bool>,
     /// Enable traffic padding
@@ -370,7 +368,7 @@ pub struct StealthSection {
     /// Enable timing obfuscation
     pub enable_timing_obfuscation: Option<bool>,
     /// Enable protocol mimicry. `true` switches on HTTP/3 masquerading, QPACK
-    /// headers and TLS Cover, except for those written themselves.
+    /// headers, except for those written themselves.
     pub enable_protocol_mimicry: Option<bool>,
     /// Enable DNS-over-HTTPS
     pub enable_doh: Option<bool>,
@@ -589,7 +587,6 @@ impl StealthSection {
     fn written_shape_keys(&self) -> Vec<&'static str> {
         [
             ("enable_http3_masquerading", self.enable_http3_masquerading.is_some()),
-            ("use_tls_cover", self.use_tls_cover.is_some()),
             ("use_qpack_headers", self.use_qpack_headers.is_some()),
             ("enable_traffic_padding", self.enable_traffic_padding.is_some()),
             ("enable_timing_obfuscation", self.enable_timing_obfuscation.is_some()),
@@ -606,7 +603,6 @@ impl StealthSection {
     fn without_shape_keys(&self) -> Self {
         Self {
             enable_http3_masquerading: None,
-            use_tls_cover: None,
             use_qpack_headers: None,
             enable_traffic_padding: None,
             enable_timing_obfuscation: None,
@@ -678,7 +674,6 @@ impl StealthSection {
         set(&mut runtime.enable_http3_masquerading, written.enable_http3_masquerading);
         runtime.use_qpack_headers &= runtime.enable_http3_masquerading;
         set(&mut runtime.use_qpack_headers, written.use_qpack_headers);
-        set(&mut runtime.use_tls_cover, written.use_tls_cover);
         set(&mut runtime.enable_traffic_padding, written.enable_traffic_padding);
         set(&mut runtime.enable_timing_obfuscation, written.enable_timing_obfuscation);
         set(&mut runtime.max_padding_size, written.max_padding_size);
@@ -925,8 +920,6 @@ mod tests {
             }),
             ("stealth", "use_qpack_headers = false", true, |c| c.use_qpack_headers = false),
             ("stealth", "use_qpack_headers = true", true, |c| c.use_qpack_headers = true),
-            ("stealth", "use_tls_cover = false", true, |c| c.use_tls_cover = false),
-            ("stealth", "use_tls_cover = true", true, |c| c.use_tls_cover = true),
             ("stealth", "enable_traffic_padding = false", true, |c| {
                 c.enable_traffic_padding = false
             }),
@@ -945,7 +938,6 @@ mod tests {
                 c.enable_protocol_mimicry = true;
                 c.enable_http3_masquerading = true;
                 c.use_qpack_headers = true;
-                c.use_tls_cover = true;
             }),
             ("stealth", "max_padding_size = 300", true, |c| c.max_padding_size = 300),
             ("stealth", "enable_doh = false", false, |c| c.enable_doh = false),
@@ -1049,11 +1041,10 @@ mod tests {
         assert_eq!(fixed.normalize_target_size, 1200);
 
         let mixed = project(
-            "[stealth]\nmode = \"manual\"\nenable_protocol_mimicry = true\nuse_tls_cover = false\n",
+            "[stealth]\nmode = \"manual\"\nenable_protocol_mimicry = true\nuse_qpack_headers = false\n",
         )
         .expect("bundle with an exception");
-        assert!(mixed.enable_http3_masquerading && mixed.use_qpack_headers);
-        assert!(!mixed.use_tls_cover);
+        assert!(mixed.enable_http3_masquerading && !mixed.use_qpack_headers);
     }
 
     #[test]
@@ -1200,7 +1191,7 @@ mod tests {
     fn another_mode_projects_its_full_image_and_keeps_the_remaining_keys() {
         for own_mode in MODES {
             let mut settings = StealthSettings::for_mode(own_mode);
-            settings.stealth.use_tls_cover = Some(true);
+            settings.stealth.enable_protocol_mimicry = Some(false);
             settings.stealth.max_padding_size = Some(17);
             settings.stealth.suppress_icmp_unreachable = Some(true);
             settings.fingerprint_rotation.enabled = Some(false);
@@ -1830,9 +1821,10 @@ suppress_icmp_unreachable = true
     /// Keys without an effect must not keep a server from starting after an update.
     #[test]
     fn a_file_with_removed_keys_still_starts_and_keeps_its_other_values() {
-        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n";
+        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\n";
         let config = EngineConfig::from_toml(source).expect("removed keys are ignored");
         assert_eq!(config.connection.remote, "127.0.0.1:4433");
+        assert_eq!(config.stealth.mode, StealthMode::Performance);
 
         let error = EngineConfig::from_toml(&format!("{source}[engine]\nunknown = true\n"))
             .expect_err("other unknown keys stay an error");

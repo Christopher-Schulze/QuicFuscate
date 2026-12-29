@@ -695,9 +695,7 @@ fn retry_requeues_early_stream_data_without_resetting_application_packet_numbers
     let original_dcid = ConnectionId::from_ref(b"retry-original");
     client.set_initial_dcid(original_dcid);
     client.config.enable_early_data = true;
-    client.set_environment_snapshot(std::sync::Arc::new(
-        crate::env_utils::EnvSnapshot::from_pairs([("QUICFUSCATE_TLS_COVER", "0")]),
-    ));
+    client.set_environment_snapshot(std::sync::Arc::new(crate::env_utils::EnvSnapshot::default()));
     client.enable_tls("retry-early-data-test").unwrap();
     assert_eq!(client.stream_send_replay_safe_0rtt(4, b"queued", true), Ok(6));
     assert!(client.has_sendable_early_stream_frame());
@@ -960,10 +958,7 @@ fn complete_live_version_handshake(
         server.set_retry_source_cid(retry_source_cid);
     }
 
-    let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::from_pairs([(
-        "QUICFUSCATE_TLS_COVER",
-        "0",
-    )]));
+    let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::default());
     if client.tls_provider.is_none() {
         client.set_environment_snapshot(std::sync::Arc::clone(&environment));
     }
@@ -1134,7 +1129,7 @@ fn live_v1_and_v2_retry_recover_after_a_lost_post_retry_initial() {
         let original_dcid = ConnectionId::from_ref(b"version-original");
         client.set_initial_dcid(original_dcid);
         client.set_environment_snapshot(std::sync::Arc::new(
-            crate::env_utils::EnvSnapshot::from_pairs([("QUICFUSCATE_TLS_COVER", "0")]),
+            crate::env_utils::EnvSnapshot::default(),
         ));
         client.enable_tls("version-retry-test").unwrap();
         let mut profile = crate::qftls::TlsProfile::chrome_130();
@@ -1217,10 +1212,7 @@ fn live_server_initial_prevents_later_retry_on_both_versions() {
         )
         .unwrap();
         server.set_destination_cid(client.scid);
-        let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::from_pairs([(
-            "QUICFUSCATE_TLS_COVER",
-            "0",
-        )]));
+        let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::default());
         client.set_environment_snapshot(std::sync::Arc::clone(&environment));
         server.set_environment_snapshot(std::sync::Arc::clone(&environment));
         client.enable_tls("retry-after-initial").unwrap();
@@ -1299,10 +1291,7 @@ fn live_v2_tls_rejects_missing_version_information_from_either_peer() {
         )
         .unwrap();
         server.set_destination_cid(ConnectionId::from_ref(client_scid));
-        let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::from_pairs([(
-            "QUICFUSCATE_TLS_COVER",
-            "0",
-        )]));
+        let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::default());
         client.set_environment_snapshot(std::sync::Arc::clone(&environment));
         server.set_environment_snapshot(environment);
         client.enable_tls("version-information-negative").unwrap();
@@ -1421,10 +1410,7 @@ fn live_v1_and_v2_tls_reject_wrong_cid_parameters_with_peer_received_close() {
             )
             .unwrap();
             server.set_destination_cid(client.scid);
-            let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::from_pairs([(
-                "QUICFUSCATE_TLS_COVER",
-                "0",
-            )]));
+            let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::default());
             client.set_environment_snapshot(std::sync::Arc::clone(&environment));
             server.set_environment_snapshot(environment);
             client.enable_tls("cid-parameter-negative").unwrap();
@@ -2462,10 +2448,7 @@ fn live_tls_client_server(
     )
     .unwrap();
     server.set_destination_cid(client.scid);
-    let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::from_pairs([(
-        "QUICFUSCATE_TLS_COVER",
-        "0",
-    )]));
+    let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::default());
     client.set_environment_snapshot(std::sync::Arc::clone(&environment));
     server.set_environment_snapshot(environment);
     client.enable_tls(label).unwrap();
@@ -2760,10 +2743,7 @@ fn live_udp_first_flights_carry_rfc_length_and_coalesce() {
         )
         .unwrap();
         server.set_destination_cid(client.scid);
-        let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::from_pairs([(
-            "QUICFUSCATE_TLS_COVER",
-            "0",
-        )]));
+        let environment = std::sync::Arc::new(crate::env_utils::EnvSnapshot::default());
         client.set_environment_snapshot(std::sync::Arc::clone(&environment));
         server.set_environment_snapshot(environment);
         client.enable_tls("udp-flight").unwrap();

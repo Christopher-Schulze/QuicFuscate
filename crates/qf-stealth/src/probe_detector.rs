@@ -148,7 +148,7 @@ impl ActiveProbeDetector {
     pub fn generate_fake_response(&self, probe_type: &str) -> Vec<u8> {
         match probe_type {
             "GFW_TLS_Probe" => {
-                // TLS Cover alert
+                // TLS handshake_failure alert
                 vec![0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]
             }
             "DPI_QUIC_Scan" => {

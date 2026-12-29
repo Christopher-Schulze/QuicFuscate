@@ -252,13 +252,6 @@ mod stealth_coverage_tests {
     }
 
     #[test]
-    fn config_toml_rejects_enable_server_push_cover() {
-        let toml = "[stealth]\nenable_server_push_cover = true\n";
-        let err = StealthConfig::from_toml(toml).expect_err("server push cover must be rejected");
-        assert!(err.to_string().contains("removed in TODO-1055"));
-    }
-
-    #[test]
     fn config_validate_rejects_performance_with_timing() {
         let mut cfg = StealthConfig::performance();
         cfg.enable_timing_obfuscation = true;
@@ -273,7 +266,6 @@ mod stealth_coverage_tests {
         assert!(cfg.enable_traffic_padding);
         assert!(cfg.enable_timing_obfuscation);
         assert!(cfg.enable_http3_masquerading);
-        assert!(cfg.use_tls_cover);
         assert!(cfg.enable_cover_ping);
         assert_eq!(cfg.wire_shape, WireShape::PersonaTrace);
         // TODO-1054: the fixed interval grid is gone — the persona trace
@@ -290,18 +282,16 @@ mod stealth_coverage_tests {
     }
 
     #[test]
-    fn protocol_mimicry_flag_enables_concrete_h3_tls_cover_knobs() {
+    fn protocol_mimicry_flag_enables_the_h3_keys() {
         let mut cfg = StealthConfig::manual();
         cfg.enable_protocol_mimicry = true;
         cfg.enable_http3_masquerading = false;
         cfg.use_qpack_headers = false;
-        cfg.use_tls_cover = false;
 
         cfg.normalize_protocol_mimicry_bundle();
 
         assert!(cfg.enable_http3_masquerading);
         assert!(cfg.use_qpack_headers);
-        assert!(cfg.use_tls_cover);
     }
 
     #[test]
@@ -387,7 +377,6 @@ mod stealth_coverage_tests {
         assert!(!cfg.enable_traffic_padding);
         assert!(!cfg.enable_timing_obfuscation);
         assert!(!cfg.enable_http3_masquerading);
-        assert!(!cfg.use_tls_cover);
         assert!(cfg.reality_cover_targets.is_empty());
         assert!(!cfg.enable_doh);
         assert!(!cfg.enable_cover_ping);
@@ -413,73 +402,6 @@ mod stealth_coverage_tests {
         assert!(m.cover_ping_enabled());
         let m = make_manager(StealthConfig::performance());
         assert!(!m.cover_ping_enabled());
-    }
-
-    // =========================================================================
-    // 5. apply_env_overrides
-    // =========================================================================
-
-    #[test]
-    fn env_override_known_modes() {
-        let _lock = acquire_env_lock();
-        for (value, expected) in [
-            ("performance", StealthMode::Performance),
-            ("stealth", StealthMode::Stealth),
-            ("Stealth MAX", StealthMode::StealthMax),
-            ("dynamic", StealthMode::Dynamic),
-            ("off", StealthMode::Off),
-            ("manual", StealthMode::Manual),
-        ] {
-            let _guard = EnvGuard::set("QUICFUSCATE_STEALTH_MODE", value);
-            let mut cfg = StealthConfig::stealth();
-            cfg.apply_env_overrides();
-            assert_eq!(cfg.mode, expected, "mode override '{}' failed", value);
-        }
-    }
-
-    #[test]
-    fn env_override_unknown_mode_keeps_original() {
-        let _lock = acquire_env_lock();
-        let _guard = EnvGuard::set("QUICFUSCATE_STEALTH_MODE", "nonexistent_mode");
-        let mut cfg = StealthConfig::stealth();
-        cfg.apply_env_overrides();
-        // Unknown mode triggers a warning but keeps the original config
-        assert_eq!(cfg.mode, StealthMode::Stealth);
-    }
-
-    #[test]
-    fn env_override_browser_and_os() {
-        let _lock = acquire_env_lock();
-        let _b = EnvGuard::set("QUICFUSCATE_BROWSER", "firefox");
-        let _o = EnvGuard::set("QUICFUSCATE_OS", "linux");
-        let mut cfg = StealthConfig::stealth();
-        cfg.apply_env_overrides();
-        assert_eq!(cfg.initial_browser, BrowserProfile::Firefox);
-        assert_eq!(cfg.initial_os, OsProfile::Linux);
-    }
-
-    #[test]
-    fn env_override_padding_max() {
-        let _lock = acquire_env_lock();
-        let _p = EnvGuard::set("QUICFUSCATE_STEALTH_PADDING_MAX", "512");
-        let mut cfg = StealthConfig::stealth();
-        cfg.apply_env_overrides();
-        assert_eq!(cfg.max_padding_size, 512);
-    }
-
-    #[test]
-    fn snapshot_env_overrides_skip_invalid_aliases_and_retain_defaults() {
-        let environment = crate::env_utils::EnvSnapshot::from_pairs([
-            ("QUICFUSCATE_STEALTH_PADDING_STRATEGY", "unsupported"),
-            ("QUICFUSCATE_PADDING_STRATEGY", "browser"),
-            ("QUICFUSCATE_STEALTH_PADDING", "malformed"),
-        ]);
-        let mut config = StealthConfig::stealth();
-
-        config.apply_env_overrides_with_snapshot(&environment);
-
-        assert_eq!(config.wire_shape, WireShape::PersonaTrace);
-        assert!(config.enable_traffic_padding);
     }
 
     // =========================================================================
@@ -566,27 +488,6 @@ mod stealth_coverage_tests {
         let fp = FingerprintProfile::new(BrowserProfile::Safari, OsProfile::IOS);
         assert!(fp.user_agent.contains("iPhone"));
         assert!(fp.user_agent.contains("Safari"));
-    }
-
-    #[test]
-    fn fingerprint_profile_does_not_store_a_synthetic_client_hello() {
-        let fp = FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Windows);
-        assert!(fp.server_hello.is_some());
-        assert!(fp.user_agent.contains("Chrome/"));
-    }
-
-    #[test]
-    fn fingerprint_profile_has_server_hello() {
-        let fp = FingerprintProfile::new(BrowserProfile::Firefox, OsProfile::Linux);
-        assert!(fp.server_hello.is_some());
-        let sh = fp.server_hello.as_ref().expect("server_hello");
-        assert_eq!(sh.tls_version, 0x0303);
-        // Cipher should be a valid TLS 1.3 cipher
-        assert!(
-            sh.cipher_suite == 0x1301 || sh.cipher_suite == 0x1303,
-            "unexpected cipher 0x{:04X}",
-            sh.cipher_suite
-        );
     }
 
     #[test]
@@ -946,18 +847,9 @@ mod stealth_coverage_tests {
     // =========================================================================
 
     #[test]
-    fn runtime_tls_profile_performance_mode_is_cover_performance() {
-        let m = make_manager(StealthConfig::performance());
-        let profile = m.runtime_tls_profile(None);
-        assert!(profile.cover_performance_mode);
-        assert!(profile.timing_jitter.is_none());
-    }
-
-    #[test]
     fn runtime_tls_profile_stealth_mode_has_timing_jitter() {
         let m = make_manager(StealthConfig::stealth());
         let profile = m.runtime_tls_profile(None);
-        assert!(!profile.cover_performance_mode);
         assert!(profile.timing_jitter.is_some());
     }
 

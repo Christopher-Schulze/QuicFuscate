@@ -76,9 +76,7 @@ pub(super) fn validate_server_identity_pem(
 /// rustls QUIC TLS provider with standard TLS resumption and packet-key installation.
 /// Build the shared rustls provider with the project's real-TLS ChaCha policy.
 ///
-/// This provider is used on both client and server connections. TLS Cover's
-/// synthetic record cipher remains independently configurable and is not part
-/// of this ClientHello negotiation policy.
+/// This provider is used on both client and server connections.
 fn crypto_provider_without_chacha() -> rustls::crypto::CryptoProvider {
     let mut provider = rustls::crypto::ring::default_provider();
     provider.cipher_suites.retain(|suite| {
@@ -1165,9 +1163,7 @@ impl RustlsProviderImpl {
         // caller. The synchronous provider API cannot await, so the
         // handshake I/O flush observes this deadline instead.
         self.profile = Some(profile.clone());
-        let profile_ready_at = if profile.cover_performance_mode {
-            None
-        } else if let Some(jitter) = profile.timing_jitter {
+        let profile_ready_at = if let Some(jitter) = profile.timing_jitter {
             match self.clock.checked_deadline_after(jitter) {
                 Some(ready_at) => Some(ready_at),
                 None => {

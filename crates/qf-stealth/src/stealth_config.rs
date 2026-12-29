@@ -127,8 +127,6 @@ pub struct StealthConfig {
     /// exchanges) never carry browser headers — under AEAD nobody could
     /// read them anyway (TODO-1055).
     pub enable_http3_masquerading: bool,
-    /// Enable TLS Cover extras (synthetic cert chain, cover PSK).
-    pub use_tls_cover: bool,
     /// Allow the persona's QPACK profile (table capacity, blocked streams,
     /// static-index subset) when outer-hop headers are encoded. When false,
     /// the H3 layer runs with a minimal QPACK profile (TODO-1055).
@@ -169,19 +167,6 @@ impl StealthConfig {
         T: std::str::FromStr,
     {
         environment.parse_first(names)
-    }
-
-    fn env_csv_first<const N: usize>(
-        environment: &EnvSnapshot,
-        names: [&str; N],
-    ) -> Option<Vec<String>> {
-        Self::env_first(environment, names).map(|value| {
-            value
-                .split(',')
-                .map(|entry| entry.trim().to_string())
-                .filter(|entry| !entry.is_empty())
-                .collect()
-        })
     }
 
     #[doc(hidden)]
@@ -276,7 +261,6 @@ impl StealthConfig {
             dynamic_wire_image: DynamicWireImage::Stealth,
             maybenot_machine: None,
             enable_http3_masquerading: true,
-            use_tls_cover: true,
             use_qpack_headers: true,
             normalize_target_size: 0,
             // Cover PING: enabled in Stealth mode — the persona trace
@@ -295,7 +279,6 @@ impl StealthConfig {
             // probe traffic relays to hosts that present their own certificate.
             reality_cover_targets: targets.targets().to_vec(),
             enable_http3_masquerading: true,
-            use_tls_cover: true,
             use_qpack_headers: true,
             initial_browser: BrowserProfile::Chrome,
             initial_os: OsProfile::Windows,
@@ -405,7 +388,6 @@ impl StealthConfig {
             dynamic_wire_image: DynamicWireImage::Stealth,
             maybenot_machine: None,
             enable_http3_masquerading: false,
-            use_tls_cover: false,
             use_qpack_headers: false,
             normalize_target_size: 0,
             enable_cover_ping: false,
@@ -443,7 +425,6 @@ impl StealthConfig {
             dynamic_wire_image: DynamicWireImage::Stealth,
             maybenot_machine: None,
             enable_http3_masquerading: false,
-            use_tls_cover: false,
             use_qpack_headers: false,
             normalize_target_size: 0,
             enable_cover_ping: false,
@@ -459,7 +440,6 @@ impl StealthConfig {
             // explicit Reality cover targets are configured.
             reality_cover_targets: vec![],
             enable_http3_masquerading: true,
-            use_tls_cover: true,
             // QPACK on: real Chrome sends QPACK; omitting it breaks the browser fingerprint
             use_qpack_headers: true,
             // Fingerprint: stable Chromium/Windows baseline
@@ -523,7 +503,7 @@ impl StealthConfig {
         cfg
     }
 
-    /// Binds the legacy protocol-mimicry flag to concrete H3/TLS cover knobs.
+    /// Binds the legacy protocol-mimicry flag to the HTTP/3 and QPACK keys.
     ///
     /// The flag is intentionally treated as a bundle alias. This prevents a
     /// misleading state where `enable_protocol_mimicry=true` exists in config
@@ -535,7 +515,6 @@ impl StealthConfig {
         }
         self.enable_http3_masquerading = true;
         self.use_qpack_headers = true;
-        self.use_tls_cover = true;
     }
 }
 
@@ -554,223 +533,6 @@ impl StealthConfig {
     #[doc(hidden)]
     pub fn masque_proxy_override(environment: &EnvSnapshot) -> Option<String> {
         Self::env_first(environment, ["QUICFUSCATE_MASQUE_PROXY"])
-    }
-
-    /// Parses a TOML string and constructs a `StealthConfig` from the
-    /// `[stealth]` table. Unknown keys are ignored. This does not apply
-    /// environment overrides; call `apply_env_overrides` separately if needed.
-    pub fn from_toml(s: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        #[derive(serde::Deserialize)]
-        struct Root {
-            stealth: Option<Section>,
-        }
-
-        #[derive(serde::Deserialize)]
-        struct Section {
-            mode: Option<StealthMode>,
-            initial_browser: Option<BrowserProfile>,
-            initial_os: Option<OsProfile>,
-            enable_network_fingerprint_normalization: Option<bool>,
-            suppress_icmp_unreachable: Option<bool>,
-            #[serde(alias = "use_tls_cover_extras")]
-            use_tls_cover: Option<bool>,
-            enable_doh: Option<bool>,
-            doh_provider: Option<String>,
-            enable_http3_masquerading: Option<bool>,
-            use_qpack_headers: Option<bool>,
-            enable_domain_fronting: Option<bool>,
-            fronting_domains: Option<Vec<String>>,
-            reality_cover_targets: Option<Vec<String>>,
-            enable_traffic_padding: Option<bool>,
-            enable_timing_obfuscation: Option<bool>,
-            enable_protocol_mimicry: Option<bool>,
-            padding_strategy: Option<String>,
-            wire_shape: Option<String>,
-            wire_cap_bytes_per_sec: Option<u64>,
-            wire_cap_bytes_per_burst: Option<u64>,
-            max_padding_size: Option<usize>,
-            enable_fingerprint_rotation: Option<bool>,
-            fingerprint_rotation_interval: Option<u64>,
-            enable_realtime_choke: Option<bool>,
-            choke_target_mbps: Option<u32>,
-            choke_burst_ms: Option<u32>,
-            dynamic_enabled: Option<bool>,
-            dynamic_wire_image: Option<DynamicWireImage>,
-            maybenot_machine: Option<String>,
-            // Removed in TODO-1055 — keys stay parseable for config
-            // compatibility; `enable_server_push_cover = true` is rejected.
-            enable_server_push_cover: Option<bool>,
-            server_push_intensity: Option<f32>,
-            server_push_base_path: Option<String>,
-            server_push_burst_interval: Option<u64>,
-            normalize_target_size: Option<usize>,
-            enable_cover_ping: Option<bool>,
-            cover_ping_interval_ms: Option<u64>,
-        }
-        fn parse_padding_strategy(value: &str) -> Option<WireShape> {
-            parse_wire_shape_value(value)
-        }
-
-        let root: Root = toml::from_str(s)?;
-        let mut cfg = StealthConfig::default();
-        if let Some(sec) = root.stealth {
-            if let Some(mode) = sec.mode {
-                cfg = StealthConfig::from_mode(mode);
-                // TODO-1059: for `dynamic` the wire image is part of the
-                // preset, so it must be selected before the per-key overrides
-                // below land on top of it.
-                if cfg.mode == StealthMode::Dynamic {
-                    if let Some(image) = sec.dynamic_wire_image {
-                        cfg = StealthConfig::dynamic_with_image(image);
-                    }
-                }
-            }
-            if let Some(v) = sec.initial_browser {
-                cfg.initial_browser = v;
-            }
-            if let Some(v) = sec.initial_os {
-                cfg.initial_os = v;
-            }
-            if let Some(v) = sec.enable_network_fingerprint_normalization {
-                cfg.enable_network_fingerprint_normalization = v;
-            }
-            if let Some(v) = sec.suppress_icmp_unreachable {
-                cfg.suppress_icmp_unreachable = v;
-            }
-            if let Some(v) = sec.use_tls_cover {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.use_tls_cover = v;
-                }
-            }
-            if let Some(v) = sec.enable_doh {
-                cfg.enable_doh = v;
-            }
-            if let Some(v) = sec.doh_provider {
-                cfg.doh_provider = v;
-            }
-            if let Some(v) = sec.enable_http3_masquerading {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.enable_http3_masquerading = v;
-                }
-            }
-            if let Some(v) = sec.use_qpack_headers {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.use_qpack_headers = v;
-                }
-            }
-            if sec.enable_domain_fronting == Some(true) {
-                return Err(
-                    "stealth.enable_domain_fronting was removed in TODO-1048: SNI must equal the certificate name of the hop; set stealth.reality_cover_targets to the Reality cover hosts instead"
-                        .into(),
-                );
-            }
-            if let Some(v) = sec.fronting_domains {
-                // Deprecated alias: entries become cover targets - hostnames the
-                // hop presents or relays, never an SNI/certificate mismatch.
-                cfg.reality_cover_targets = v;
-            }
-            if let Some(v) = sec.reality_cover_targets {
-                cfg.reality_cover_targets = v;
-            }
-            if sec.maybenot_machine.is_some() {
-                cfg.maybenot_machine = sec.maybenot_machine;
-            }
-            // TODO-1059: under `dynamic` the image preset owns the whole wire
-            // shape — the per-key shape overrides stay inert so `mode =
-            // "dynamic"` alone always yields the frozen image.
-            if let Some(v) = sec.enable_traffic_padding {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.enable_traffic_padding = v;
-                }
-            }
-            if let Some(v) = sec.enable_timing_obfuscation {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.enable_timing_obfuscation = v;
-                }
-            }
-            if let Some(v) = sec.enable_protocol_mimicry {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.enable_protocol_mimicry = v;
-                }
-            }
-            if cfg.mode != StealthMode::Dynamic {
-                if let Some(v) = sec.padding_strategy.as_deref().and_then(parse_padding_strategy) {
-                    cfg.wire_shape = v;
-                }
-                if let Some(v) = sec.wire_shape.as_deref().and_then(parse_padding_strategy) {
-                    cfg.wire_shape = v;
-                }
-            }
-            if let Some(v) = sec.wire_cap_bytes_per_sec {
-                cfg.wire_cap_bytes_per_sec = v;
-            }
-            if let Some(v) = sec.wire_cap_bytes_per_burst {
-                cfg.wire_cap_bytes_per_burst = v;
-            }
-            if let Some(v) = sec.max_padding_size {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.max_padding_size = v;
-                }
-            }
-            if let Some(v) = sec.enable_fingerprint_rotation {
-                cfg.enable_fingerprint_rotation = v;
-            }
-            if let Some(v) = sec.fingerprint_rotation_interval {
-                cfg.fingerprint_rotation_interval = v;
-            }
-            if let Some(v) = sec.enable_realtime_choke {
-                cfg.enable_realtime_choke = v;
-            }
-            if let Some(v) = sec.choke_target_mbps {
-                cfg.choke_target_mbps = v;
-            }
-            if let Some(v) = sec.choke_burst_ms {
-                cfg.choke_burst_ms = v;
-            }
-            if let Some(v) = sec.dynamic_enabled {
-                cfg.dynamic_enabled = v;
-            }
-            if cfg.mode != StealthMode::Dynamic {
-                if let Some(image) = sec.dynamic_wire_image {
-                    cfg.dynamic_wire_image = image;
-                }
-            }
-            if sec.enable_server_push_cover == Some(true) {
-                return Err(
-                    "stealth.enable_server_push_cover was removed in TODO-1055: fake PUSH_PROMISE bursts only spent the wire budget on header bytes no observer could read; persona-shaped requests run on the outer MASQUE hop and debit the wire ledger"
-                        .into(),
-                );
-            }
-            // server_push_intensity, server_push_base_path and
-            // server_push_burst_interval are parsed and ignored.
-            let _ = (
-                sec.server_push_intensity,
-                sec.server_push_base_path,
-                sec.server_push_burst_interval,
-            );
-            if let Some(v) = sec.normalize_target_size {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.normalize_target_size = v;
-                }
-            }
-            if let Some(v) = sec.enable_cover_ping {
-                if cfg.mode != StealthMode::Dynamic {
-                    cfg.enable_cover_ping = v;
-                }
-            }
-            if let Some(v) = sec.cover_ping_interval_ms {
-                cfg.cover_ping_interval_ms = v;
-            }
-        }
-        cfg.normalize_protocol_mimicry_bundle();
-        Ok(cfg)
-    }
-
-    /// Reads a TOML file at `path` and delegates to [`StealthConfig::from_toml`].
-    /// Environment overrides are not applied automatically.
-    pub fn from_file(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let contents = std::fs::read_to_string(path)?;
-        Self::from_toml(&contents)
     }
 
     /// Validate the configuration values.
@@ -823,174 +585,7 @@ impl StealthConfig {
                 "stealth.reality_cover_targets entry '{invalid}' is not a valid host or host:port"
             ));
         }
-        if !self.use_tls_cover {
-            // Informative notice: TLS Cover extras are automatically disabled
-            // (CertChainEmulator, cover PSK/tickets). Real TLS path remains fully active.
-            log::warn!(
-                "TLS Cover extras disabled: synthetic cert chain and cover PSK are not used"
-            );
-        }
         Ok(())
-    }
-
-    /// Applies environment variable overrides for stealth settings.
-    /// Supported variables:
-    /// - QUICFUSCATE_BROWSER / QUICFUSCATE_BROWSER_PROFILE: chrome|firefox|safari|edge (case-insensitive)
-    /// - QUICFUSCATE_OS / QUICFUSCATE_OS_PROFILE: windows|linux|macos|android|ios (case-insensitive)
-    /// - QUICFUSCATE_NETWORK_FINGERPRINT_NORMALIZATION: 0|1|true|false
-    /// - QUICFUSCATE_SUPPRESS_ICMP_UNREACHABLE: 0|1|true|false
-    /// - QUICFUSCATE_USE_TLS_COVER_EXTRAS: 0|1|true|false
-    /// - QUICFUSCATE_DOH / QUICFUSCATE_DOH_ENABLED: 0|1|true|false
-    /// - QUICFUSCATE_DOH_PROVIDER: URL
-    /// - QUICFUSCATE_REALITY_COVER_TARGETS: comma-separated host or host:port list
-    ///   (QUICFUSCATE_FRONTING_DOMAINS is accepted as a deprecated alias)
-    /// - QUICFUSCATE_H3_MASQUERADE: 0|1|true|false
-    /// - QUICFUSCATE_QPACK: 0|1|true|false
-    /// - QUICFUSCATE_STEALTH_PADDING: 0|1|true|false
-    /// - QUICFUSCATE_STEALTH_PADDING_MAX / QUICFUSCATE_STEALTH_MAX_PADDING: integer bytes
-    /// - QUICFUSCATE_STEALTH_PADDING_STRATEGY / QUICFUSCATE_PADDING_STRATEGY: random|fixed|adaptive|browser|browser-mimic|1|2|3|4
-    /// - QUICFUSCATE_FINGERPRINT_ROTATION: 0|1|true|false
-    /// - QUICFUSCATE_FINGERPRINT_ROTATION_INTERVAL: integer seconds
-    ///
-    /// Removed in TODO-1055 (parsed and ignored / `true` warns):
-    /// QUICFUSCATE_SERVER_PUSH_COVER, QUICFUSCATE_SERVER_PUSH_INTENSITY,
-    /// QUICFUSCATE_SERVER_PUSH_BASE_PATH, QUICFUSCATE_SERVER_PUSH_BURST_INTERVAL.
-    pub fn apply_env_overrides(&mut self) {
-        let environment = EnvSnapshot::capture();
-        self.apply_env_overrides_with_snapshot(&environment);
-    }
-
-    #[doc(hidden)]
-    pub fn apply_env_overrides_with_snapshot(&mut self, environment: &EnvSnapshot) {
-        // Primary mode override first (sets a known baseline)
-        if let Some(v) = Self::env_first(environment, ["QUICFUSCATE_STEALTH_MODE"]) {
-            let m = v.trim();
-            *self = match m {
-                "performance" => StealthConfig::performance(),
-                "stealth" => StealthConfig::stealth(),
-                "Stealth MAX" => StealthConfig::stealth_max(),
-                "dynamic" => StealthConfig::dynamic(),
-                "manual" => StealthConfig::manual(),
-                "off" => StealthConfig::off(),
-                _ => {
-                    log::warn!("Unknown QUICFUSCATE_STEALTH_MODE='{}' - ignoring", m);
-                    self.clone()
-                }
-            };
-        }
-
-        if let Some(bp) = environment
-            .first_with(["QUICFUSCATE_BROWSER", "QUICFUSCATE_BROWSER_PROFILE"], Self::parse_browser)
-        {
-            self.initial_browser = bp;
-        }
-        if let Some(os) =
-            environment.first_with(["QUICFUSCATE_OS", "QUICFUSCATE_OS_PROFILE"], Self::parse_os)
-        {
-            self.initial_os = os;
-        }
-        if let Some(b) =
-            Self::env_bool_first(environment, ["QUICFUSCATE_NETWORK_FINGERPRINT_NORMALIZATION"])
-        {
-            self.enable_network_fingerprint_normalization = b;
-        }
-        if let Some(b) =
-            Self::env_bool_first(environment, ["QUICFUSCATE_SUPPRESS_ICMP_UNREACHABLE"])
-        {
-            self.suppress_icmp_unreachable = b;
-        }
-        if let Some(b) = Self::env_bool_first(
-            environment,
-            ["QUICFUSCATE_USE_TLS_COVER_EXTRAS", "QUICFUSCATE_USE_TLS_COVER"],
-        ) {
-            self.use_tls_cover = b;
-        }
-        if let Some(b) =
-            Self::env_bool_first(environment, ["QUICFUSCATE_DOH", "QUICFUSCATE_DOH_ENABLED"])
-        {
-            self.enable_doh = b;
-        }
-        if let Some(v) = Self::env_first(environment, ["QUICFUSCATE_DOH_PROVIDER"]) {
-            self.doh_provider = v;
-        }
-        if Self::env_bool_first(environment, ["QUICFUSCATE_FRONTING"]) == Some(true) {
-            log::warn!(
-                "QUICFUSCATE_FRONTING was removed in TODO-1048 (SNI must equal the hop certificate name); set QUICFUSCATE_REALITY_COVER_TARGETS instead"
-            );
-        }
-        if Self::env_bool_first(environment, ["QUICFUSCATE_SERVER_PUSH_COVER"]) == Some(true) {
-            log::warn!(
-                "QUICFUSCATE_SERVER_PUSH_COVER was removed in TODO-1055: fake PUSH_PROMISE bursts only spent the wire budget on header bytes no observer could read"
-            );
-        }
-        if let Some(domains) = Self::env_csv_first(
-            environment,
-            ["QUICFUSCATE_REALITY_COVER_TARGETS", "QUICFUSCATE_FRONTING_DOMAINS"],
-        ) {
-            self.reality_cover_targets = domains;
-        }
-        if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_H3_MASQUERADE"]) {
-            self.enable_http3_masquerading = b;
-        }
-        if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_QPACK"]) {
-            self.use_qpack_headers = b;
-        }
-        if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_STEALTH_PADDING"]) {
-            self.enable_traffic_padding = b;
-        }
-        if let Some(n) = Self::env_parse_first(
-            environment,
-            ["QUICFUSCATE_STEALTH_PADDING_MAX", "QUICFUSCATE_STEALTH_MAX_PADDING"],
-        ) {
-            self.max_padding_size = n;
-        }
-        if let Some(shape) = self.transport_wire_shape_override(environment) {
-            self.wire_shape = shape;
-        }
-        if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_FINGERPRINT_ROTATION"]) {
-            self.enable_fingerprint_rotation = b;
-        }
-        if let Some(n) =
-            Self::env_parse_first(environment, ["QUICFUSCATE_FINGERPRINT_ROTATION_INTERVAL"])
-        {
-            self.fingerprint_rotation_interval = n;
-        }
-
-        // Optional fine-grained overrides
-        if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_CHOKE_ENABLE"]) {
-            self.enable_realtime_choke = b;
-        }
-        if let Some(n) = Self::env_parse_first(environment, ["QUICFUSCATE_CHOKE_TARGET_MBPS"]) {
-            self.choke_target_mbps = n;
-        }
-        if let Some(n) = Self::env_parse_first(environment, ["QUICFUSCATE_CHOKE_BURST_MS"]) {
-            self.choke_burst_ms = n;
-        }
-        if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_STEALTH_DYNAMIC"]) {
-            self.dynamic_enabled = b;
-        }
-        self.normalize_protocol_mimicry_bundle();
-    }
-
-    fn parse_browser(s: &str) -> Option<BrowserProfile> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "chrome" => Some(BrowserProfile::Chrome),
-            "firefox" => Some(BrowserProfile::Firefox),
-            "safari" => Some(BrowserProfile::Safari),
-            "edge" => Some(BrowserProfile::Edge),
-            _ => None,
-        }
-    }
-
-    fn parse_os(s: &str) -> Option<OsProfile> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "windows" | "win" => Some(OsProfile::Windows),
-            "linux" => Some(OsProfile::Linux),
-            "mac" | "macos" | "darwin" => Some(OsProfile::MacOS),
-            "android" => Some(OsProfile::Android),
-            "ios" => Some(OsProfile::IOS),
-            _ => None,
-        }
     }
 }
 
@@ -1036,8 +631,7 @@ fn is_valid_cover_target(target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::StealthConfig;
-    use crate::{BrowserProfile, DynamicWireImage, OsProfile, StealthMode, WireShape};
-    use qf_common::env_utils::EnvSnapshot;
+    use crate::{StealthMode, WireShape};
 
     #[test]
     fn mode_constructors_preserve_distinct_runtime_contracts() {
@@ -1050,55 +644,10 @@ mod tests {
         assert_eq!(stealth.mode, StealthMode::Stealth);
         assert_eq!(stealth.wire_shape, WireShape::PersonaTrace);
         assert_eq!(stealth.wire_cap_bytes_per_sec, 65536);
-        assert!(stealth.use_tls_cover);
 
         let intelligent = StealthConfig::dynamic();
         assert_eq!(intelligent.mode, StealthMode::Dynamic);
         assert!(intelligent.dynamic_enabled);
-    }
-
-    #[test]
-    fn toml_projection_applies_mode_before_explicit_fields() {
-        let config = StealthConfig::from_toml(
-            "[stealth]\nmode = 'Stealth MAX'\ninitial_browser = 'Firefox'\ninitial_os = 'Linux'\nmax_padding_size = 384\n",
-        )
-        .expect("parse stealth configuration");
-
-        assert_eq!(config.mode, StealthMode::StealthMax);
-        assert_eq!(config.initial_browser, BrowserProfile::Firefox);
-        assert_eq!(config.initial_os, OsProfile::Linux);
-        assert_eq!(config.max_padding_size, 384);
-        assert!(!config.reality_cover_targets.is_empty());
-    }
-
-    #[test]
-    fn snapshot_mode_baseline_precedes_granular_overrides() {
-        let environment = EnvSnapshot::from_pairs([
-            ("QUICFUSCATE_STEALTH_MODE", "manual"),
-            ("QUICFUSCATE_BROWSER", "safari"),
-            ("QUICFUSCATE_OS", "macos"),
-            ("QUICFUSCATE_STEALTH_PADDING", "true"),
-            ("QUICFUSCATE_STEALTH_PADDING_STRATEGY", "browser-mimic"),
-            ("QUICFUSCATE_STEALTH_PADDING_MAX", "192"),
-            ("QUICFUSCATE_STEALTH_DYNAMIC", "false"),
-            ("QUICFUSCATE_H3_MASQUERADE", "false"),
-            ("QUICFUSCATE_QPACK", "false"),
-            ("QUICFUSCATE_USE_TLS_COVER", "false"),
-            ("QUICFUSCATE_SERVER_PUSH_COVER", "false"),
-        ]);
-        let mut config = StealthConfig::off();
-        config.enable_protocol_mimicry = true;
-        config.apply_env_overrides_with_snapshot(&environment);
-
-        assert_eq!(config.mode, StealthMode::Manual);
-        assert_eq!(config.initial_browser, BrowserProfile::Safari);
-        assert_eq!(config.initial_os, OsProfile::MacOS);
-        // Legacy "browser-mimic" maps onto the persona trace shape.
-        assert_eq!(config.wire_shape, WireShape::PersonaTrace);
-        assert_eq!(config.max_padding_size, 192);
-        assert!(!config.enable_http3_masquerading);
-        assert!(!config.use_qpack_headers);
-        assert!(!config.use_tls_cover);
     }
 
     #[test]
@@ -1133,102 +682,7 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    #[test]
-    fn removed_domain_fronting_key_fails_toml_parse() {
-        let toml = "[stealth]\nenable_domain_fronting = true\n";
-        match StealthConfig::from_toml(toml) {
-            Err(err) => assert!(err.to_string().contains("reality_cover_targets")),
-            Ok(_) => panic!("fronting must be rejected"),
-        }
-    }
-
-    #[test]
-    fn legacy_fronting_domains_map_to_cover_targets() {
-        let toml = "[stealth]\nfronting_domains = [\"a.example\", \"b.example\"]\n";
-        let cfg = StealthConfig::from_toml(toml).expect("legacy alias maps");
-        assert_eq!(cfg.reality_cover_targets, vec!["a.example", "b.example"]);
-    }
-
     // TODO-1059: `mode = "dynamic"` freezes one wire image at connect. The
     // image preset owns the whole packet shape — per-key shape overrides stay
     // inert so the operator cannot accidentally unfreeze the image.
-
-    #[test]
-    fn toml_dynamic_defaults_to_stealth_image() {
-        let cfg =
-            StealthConfig::from_toml("[stealth]\nmode = 'dynamic'\n").expect("parse dynamic mode");
-        assert_eq!(cfg.mode, StealthMode::Dynamic);
-        assert_eq!(cfg.dynamic_wire_image, DynamicWireImage::Stealth);
-        assert!(cfg.enable_traffic_padding);
-        assert!(cfg.enable_timing_obfuscation);
-        assert!(cfg.enable_protocol_mimicry);
-        assert_eq!(cfg.wire_shape, WireShape::PersonaTrace);
-        assert!(cfg.enable_cover_ping);
-    }
-
-    #[test]
-    fn toml_dynamic_ignores_every_shape_override() {
-        let toml = "[stealth]\n\
-            mode = 'dynamic'\n\
-            use_tls_cover = false\n\
-            enable_http3_masquerading = false\n\
-            use_qpack_headers = false\n\
-            enable_traffic_padding = false\n\
-            enable_timing_obfuscation = false\n\
-            enable_protocol_mimicry = false\n\
-            padding_strategy = 'fixed-cell'\n\
-            wire_shape = 'fixed-cell'\n\
-            max_padding_size = 0\n\
-            normalize_target_size = 1400\n\
-            enable_cover_ping = false\n\
-            reality_cover_targets = ['cdn.example']\n\
-            doh_provider = 'https://dns.quad9.net/dns-query'\n";
-        let cfg = StealthConfig::from_toml(toml).expect("parse dynamic with overrides");
-
-        // The frozen stealth image wins over every shape key.
-        assert_eq!(cfg.dynamic_wire_image, DynamicWireImage::Stealth);
-        assert!(cfg.enable_traffic_padding, "padding key must be inert");
-        assert!(cfg.enable_timing_obfuscation, "timing key must be inert");
-        assert!(cfg.enable_protocol_mimicry, "mimicry key must be inert");
-        assert!(cfg.enable_http3_masquerading, "masquerade key must be inert");
-        assert!(cfg.use_qpack_headers, "qpack key must be inert");
-        assert!(cfg.use_tls_cover, "tls-cover key must be inert");
-        assert!(cfg.enable_cover_ping, "cover-ping key must be inert");
-        assert_eq!(cfg.wire_shape, WireShape::PersonaTrace, "shape keys must be inert");
-        assert_ne!(cfg.max_padding_size, 0, "max_padding_size must be inert");
-        assert_ne!(cfg.normalize_target_size, 1400, "normalize_target must be inert");
-
-        // Non-shape keys still apply: persona identity, cover targets, DoH.
-        assert_eq!(cfg.reality_cover_targets, vec!["cdn.example"]);
-        assert_eq!(cfg.doh_provider, "https://dns.quad9.net/dns-query");
-    }
-
-    #[test]
-    fn toml_dynamic_wire_image_performance_selects_thin_image() {
-        let toml = "[stealth]\n\
-            mode = 'dynamic'\n\
-            dynamic_wire_image = 'performance'\n\
-            enable_traffic_padding = true\n";
-        let cfg = StealthConfig::from_toml(toml).expect("parse performance image");
-        assert_eq!(cfg.mode, StealthMode::Dynamic);
-        assert_eq!(cfg.dynamic_wire_image, DynamicWireImage::Performance);
-        assert!(!cfg.enable_traffic_padding, "thin image owns padding — key inert");
-        assert!(!cfg.enable_timing_obfuscation);
-        assert!(!cfg.enable_protocol_mimicry);
-        assert!(!cfg.enable_cover_ping);
-    }
-
-    #[test]
-    fn toml_explicit_modes_still_honor_shape_overrides() {
-        let toml = "[stealth]\n\
-            mode = 'stealth'\n\
-            enable_traffic_padding = false\n\
-            max_padding_size = 96\n\
-            enable_cover_ping = false\n";
-        let cfg = StealthConfig::from_toml(toml).expect("parse stealth overrides");
-        assert_eq!(cfg.mode, StealthMode::Stealth);
-        assert!(!cfg.enable_traffic_padding);
-        assert_eq!(cfg.max_padding_size, 96);
-        assert!(!cfg.enable_cover_ping);
-    }
 }

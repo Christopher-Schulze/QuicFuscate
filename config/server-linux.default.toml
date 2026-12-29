@@ -95,7 +95,6 @@ mode = "performance"
 # overrides the key. "dynamic" ignores the packet-shape keys and logs a warning.
 # The shown values are those of mode = "performance".
 # enable_http3_masquerading = true
-# use_tls_cover = true
 # use_qpack_headers = true
 # enable_traffic_padding = false
 # enable_timing_obfuscation = false

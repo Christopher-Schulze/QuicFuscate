@@ -25,7 +25,7 @@ QuicFuscate is a Cargo workspace. The product runtime stays in the root `quicfus
   - `src/core.rs` - QUIC session and I/O core
   - `crates/qf-crypto/` - packet protection. rustls AES-128-GCM is the handshake and stealth payload. `off` and `performance` use libaegis AEGIS-128L after authentication
   - `crates/qf-fec/` - FEC backend. The root `src/fec/` module is the compatibility projection
-  - `src/stealth/` - DoH, HTTP/3 masquerading, TLS Cover, fingerprinting, Reality cover targets, QPACK helpers
+  - `src/stealth/` - DoH, HTTP/3 masquerading, fingerprinting, Reality cover targets, QPACK helpers
   - TLS fingerprints: rustls builds the ClientHello, shaped by the persona catalog (no on-disk profiles required).
 - Script workflow
   - Consolidated build/test/audit/bench scripts under `scripts/{build,benchmarks,tests,utils}/`
@@ -81,7 +81,7 @@ Before opening a PR, all of the following must be true:
 
 ## Module Boundaries & Layout
 - Keep the FEC logic consolidated in `src/fec/`. New submodules only when extracting large inline blocks
-- Stealth functionality belongs in `src/stealth/` (DoH, TLS Cover, HTTP/3 masquerading, Reality cover targets, QPACK)
+- Stealth functionality belongs in `src/stealth/` (DoH, HTTP/3 masquerading, Reality cover targets, QPACK)
 - QUIC stream/session internals stay in `src/core.rs`
 - TLS fingerprint handling belongs to `src/stealth/` (in-memory generation + caching)
 
@@ -113,7 +113,7 @@ Component conventions:
 - Server raw-IP fingerprint normalization is connection-frozen with the TLS/H3 persona and runs only after decoded TUN/MASQUE uplink. Preserve disabled byte identity, SYN-only TCP policy, fragments, PMTUD messages, and checksums.
 - Changes to network-stack profiles require exact packet vectors, `rt-core-connection-basics`, `rt-stealth-config-toml`, and the `fingerprint_normalizer` allocation/throughput benchmark.
 - Use the CLI to list available fingerprints and verify selection
-- Ensure TLS Cover and real TLS fingerprint modes remain consistent with the profile set
+- Ensure that the TLS fingerprint stays consistent with the profile set
 
 ### Fingerprint refresh policy (persona catalog)
 The persona catalog lives in code (`crates/qf-stealth/src/fingerprint_profile.rs`
@@ -128,7 +128,7 @@ Refresh procedure, per release cadence (or whenever the gate fires):
 2. Verify the wire shape, not just strings: `cargo test --offline --lib every_supported_persona_controls_the_real_rustls_client_hello_order`. Compare that rustls hello with current browser captures. Do not mint a synthetic hello for the comparison.
 3. Keep the mandatory-for-QUIC fields honest: `quic_transport_params`
    (0x0039) must always ride h3-first hellos, and TLS 1.2 cipher suites must never appear in an
-   h3-first hello - both are regression-tested in `tls_cover.rs`.
+   h3-first hello - both are regression-tested in `src/qftls/tests.rs`.
 
 
 ## Configuration & Docs

@@ -194,42 +194,6 @@ impl CryptoContext {
         }
     }
 
-    /// Install or rotate the TLS Cover cipher without permitting counter reuse.
-    pub fn install_tls_cover_cipher(
-        &mut self,
-        material: TlsCoverKeyMaterial<'_>,
-    ) -> Result<TlsCoverInstallOutcome, ConnectionError> {
-        self.tls_cover_cipher.install(
-            material,
-            &mut self.tls_cover_write_seq,
-            &mut self.tls_cover_read_seq,
-        )
-    }
-
-    #[inline]
-    /// Returns the TLS Cover cipher algorithm in use, if configured.
-    pub fn tls_cover_cipher_kind(&self) -> Option<TlsCoverCipherKind> {
-        self.tls_cover_cipher.cipher_kind()
-    }
-
-    /// Encrypt a TLS Cover record using the configured TLS Cover cipher.
-    pub fn encrypt_tls_cover_record(
-        &mut self,
-        aad: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, ConnectionError> {
-        self.tls_cover_cipher.encrypt_record(&mut self.tls_cover_write_seq, aad, plaintext)
-    }
-
-    /// Decrypt a TLS Cover record using the configured TLS Cover cipher.
-    pub fn decrypt_tls_cover_record(
-        &mut self,
-        aad: &[u8],
-        ciphertext: &mut [u8],
-    ) -> Result<usize, ConnectionError> {
-        self.tls_cover_cipher.decrypt_record(&mut self.tls_cover_read_seq, aad, ciphertext)
-    }
-
     /// Install AES-GCM for Initial packets (compatibility path).
     /// QUIC initial keys are direction-specific, so we accept read/write secrets separately.
     pub fn install_aes_gcm_initial(

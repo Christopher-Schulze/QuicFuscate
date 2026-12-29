@@ -47,8 +47,6 @@ impl TelemetryConfig {
     }
 }
 
-/// TLS provider gauge: 0 = rustls-only, 1 = rustls+tls-cover (unified).
-pub static TLS_PROVIDER_KIND: SafeGauge = SafeGauge::new();
 /// rustls Handshake key installs negotiated as TLS_AES_128_GCM_SHA256.
 pub static QUIC_HANDSHAKE_AES128_KEY_INSTALLS: Counter = Counter::new();
 /// rustls Handshake key installs negotiated as TLS_AES_256_GCM_SHA384.
@@ -291,12 +289,6 @@ pub static SIMD_USAGE_NEON: AtomicU64 = AtomicU64::new(0);
 pub static SIMD_USAGE_SVE2: AtomicU64 = AtomicU64::new(0);
 /// Cumulative scalar fallback usage counter.
 pub static SIMD_USAGE_SCALAR: AtomicU64 = AtomicU64::new(0);
-/// TLS-cover layer ChaCha20 cipher operations.
-pub static FAKETLS_CHACHA_OPS: Counter = Counter::new();
-/// TLS-cover layer AES-GCM cipher operations.
-pub static FAKETLS_AES_GCM_OPS: Counter = Counter::new();
-/// TLS-cover layer cipher operation failures.
-pub static FAKETLS_CIPHER_FAILURES: Counter = Counter::new();
 
 /// Bitmask of detected CPU features (see CPU_MASK_* constants).
 pub static CPU_FEATURE_MASK: AtomicI64 = AtomicI64::new(0);
