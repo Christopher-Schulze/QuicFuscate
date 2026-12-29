@@ -27,6 +27,8 @@ use crate::{
 /// contains them has to start.
 const REMOVED_KEYS: &[&str] = &[
     "nat_traversal",
+    // Written by the admin panel up to 0.6.1.
+    "adaptive_fec",
     "stealth.use_tls_cover",
     "fec.initial_mode",
     "fec.window_excellent",
@@ -1831,7 +1833,7 @@ suppress_icmp_unreachable = true
     /// Keys without an effect must not keep a server from starting after an update.
     #[test]
     fn a_file_with_removed_keys_still_starts_and_keeps_its_other_values() {
-        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\n\n[fec]\nmode = \"off\"\ninitial_mode = \"auto\"\nwindow_excellent = 0\nwindow_good = 10\nwindow_fair = 30\nwindow_poor = 50\nenable_partial = true\nenable_pid = true\n";
+        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\n\n[fec]\nmode = \"off\"\ninitial_mode = \"auto\"\nwindow_excellent = 0\nwindow_good = 10\nwindow_fair = 30\nwindow_poor = 50\nenable_partial = true\nenable_pid = true\n\n[adaptive_fec]\ninitial_mode = \"off\"\nforce_on = false\n";
         let config = EngineConfig::from_toml(source).expect("removed keys are ignored");
         assert_eq!(config.connection.remote, "127.0.0.1:4433");
         assert_eq!(config.stealth.mode, StealthMode::Performance);

@@ -204,8 +204,6 @@
     markConfigEdit();
     fecPreset = preset;
     configText = setSectionValue(configText, "fec", "mode", preset === "off" ? '"off"' : '"auto"');
-    configText = setSectionValue(configText, "adaptive_fec", "initial_mode", preset === "off" ? '"off"' : '"auto"');
-    configText = setSectionValue(configText, "adaptive_fec", "force_on", "false");
     dirty = true;
     setConfigDirty(true);
   }

@@ -40,10 +40,6 @@ mode = "dynamic"
 [fec]
 mode = "auto"
 
-[adaptive_fec]
-initial_mode = "auto"
-force_on = false
-
 [transport]
 cc_algorithm = "bbr3"
 enable_pacing = true
@@ -206,6 +202,17 @@ describe("ConfigurationView", () => {
       expect.objectContaining({ config: expect.any(String) }),
       adminApiSchemas.configWrite,
     );
+  });
+
+  // The server rejects a file with an unknown section, so nothing could be saved.
+  test("the FEC preset changes only the key that the server reads", async () => {
+    render(ConfigurationView);
+    await waitFor(() => expect(screen.getByLabelText("MTU")).toBeInTheDocument());
+    await fireEvent.keyDown(screen.getByLabelText("FEC preset"), { key: "ArrowDown" });
+    await fireEvent.pointerUp(await screen.findByRole("option", { name: "Off" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(_postedConfig).toContain(`[fec]\nmode = "off"`));
+    expect(_postedConfig.replace(`mode = "off"`, `mode = "auto"`).trim()).toBe(BASE_CONFIG.trim());
   });
 
   test("save API failure keeps dirty state (Save button stays enabled)", async () => {
