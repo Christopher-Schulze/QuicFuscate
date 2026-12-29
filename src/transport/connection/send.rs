@@ -409,9 +409,6 @@ impl Connection {
                 if !self.is_established && self.stats.recv > 0 && self.stats.sent > 0 {
                     self.is_established = true;
                 }
-                if let Some(ledger) = self.wire_ledger.as_mut() {
-                    ledger.note_wire_send(now);
-                }
                 return Ok((
                     used,
                     SendInfo {
@@ -720,19 +717,14 @@ impl Connection {
                 self.dgram_send_queue.len(), self.pending_control.len(), self.has_pending_application_ack(), self.writable_streams.len(), self.pending_probe_spaces.len());
             return Err(ConnectionError::Done);
         }
-        let prior_pad_target =
-            self.admitted_batch_frames.iter().any(|frame| frame.staged_pad_target);
         let padded_limit = match fec {
             FecRole::Source { .. } => out.len() - REPAIR_PACKET_GROWTH,
             FecRole::None | FecRole::Repair => out.len(),
         };
-        let (padded_end, staged_pad_target, pad_spend) = self.maybe_apply_stealth_padding(
+        let (padded_end, pad_spend) = self.maybe_apply_stealth_padding(
             &mut out[..padded_limit],
-            pn_off,
-            pn_len,
             off,
             self.admitted_batch_wire_reserved.saturating_add(staged_wire_spend),
-            !prior_pad_target,
         )?;
         off = padded_end;
         staged_wire_spend = staged_wire_spend.saturating_add(pad_spend);
@@ -746,7 +738,6 @@ impl Connection {
             staged_terminal_close,
             staged_ack,
             staged_probe_index,
-            staged_pad_target,
             staged_wire_spend,
             emitted_chaff,
             wrote_ack_eliciting,
@@ -790,9 +781,6 @@ impl Connection {
         off = self.seal_short_header_packet(out, pn, pn_off, pn_len, off)?;
         self.commit_staged_short_header_effects(std::slice::from_ref(&frame))?;
         let info = self.account_admitted_short_header(off, &frame);
-        if let Some(ledger) = self.wire_ledger.as_mut() {
-            ledger.note_wire_send(now);
-        }
         Ok((off, info))
     }
 
@@ -889,9 +877,6 @@ impl Connection {
         produced.extend(sealed_now);
         for (total, frame) in sealed_lengths.into_iter().zip(frames) {
             let info = self.account_admitted_short_header(total, &frame);
-            if let Some(ledger) = self.wire_ledger.as_mut() {
-                ledger.note_wire_send(frame.now);
-            }
             produced.push((total, info));
         }
         Ok(produced)
@@ -1008,9 +993,6 @@ impl Connection {
             self.pmtu_above_floor_pns.insert(pn);
         }
         self.zero_rtt_sent_pns.insert(pn);
-        if let Some(ledger) = self.wire_ledger.as_mut() {
-            ledger.note_wire_send(now);
-        }
         Ok((
             used,
             SendInfo {
@@ -1144,9 +1126,6 @@ impl Connection {
             self.pending_probe_spaces.remove(index);
         }
         for frame in frames {
-            if frame.staged_pad_target {
-                self.pad_short_header_to = None;
-            }
             if let Some(ack) = &frame.staged_ack {
                 self.commit_staged_application_ack(ack);
             }
@@ -1171,8 +1150,7 @@ impl Connection {
 
     /// Atomically ask the ledger to pay `bytes` for a repair datagram.
     /// `true` = paid, the caller may emit; `false` = denied, the caller
-    /// must drop or delay the repair - repairs are never sent over the
-    /// cap. Without an installed ledger the spend always succeeds
+    /// must drop or delay the repair. Without an installed ledger the spend always succeeds
     /// (off/performance carry no stealth budget).
     pub(crate) fn try_spend_wire_repair(&mut self, bytes: u64) -> bool {
         match self.wire_ledger.as_mut() {
@@ -1181,40 +1159,23 @@ impl Connection {
         }
     }
 
-    /// How many repairs of `bytes` may be sent now. No limit without a ledger.
-    pub(crate) fn affordable_wire_repairs(&mut self, bytes: u64) -> usize {
+    /// Note one FEC protected packet of `bytes`. Tells whether a repair of that
+    /// size may be sent now. No limit without a ledger.
+    pub(crate) fn note_protected_wire_packet(&mut self, bytes: u64) -> bool {
         match self.wire_ledger.as_mut() {
-            Some(ledger) => ledger.affordable_repairs(bytes, self.clock.now()),
-            None => usize::MAX,
+            Some(ledger) => ledger.note_protected_packet(bytes, self.clock.now()),
+            None => true,
         }
     }
 
     /// Atomically ask the ledger to pay `bytes` for cover traffic
-    /// (cover PING datagram etc.). Same contract as
+    /// (HTTP/3 cover, keepalive PING). Same contract as
     /// [`Self::try_spend_wire_repair`].
     pub(crate) fn try_spend_wire_cover(&mut self, bytes: u64) -> bool {
         match self.wire_ledger.as_mut() {
             Some(ledger) => ledger.try_spend_cover(bytes, self.clock.now()),
             None => true,
         }
-    }
-
-    pub(crate) fn can_stage_wire_spend(&mut self, bytes: u64, reserved: u64, now: Instant) -> bool {
-        self.wire_ledger.as_mut().is_none_or(|ledger| ledger.can_stage_spend(bytes, reserved, now))
-    }
-
-    /// Ask the persona trace whether a client packet is due now and the
-    /// shared budget can pay for it (TODO-1054). Returns the captured wire
-    /// length the PING datagram must be padded to - the caller pads via
-    /// `set_short_header_pad_target` - or `None` to stay silent. Ledgerless
-    /// connections (`off`/`performance`) have no trace and never answer
-    /// `Some`. A traffic-analysis defense owns sizes and rhythm alone, so the
-    /// trace stays silent next to it.
-    pub(crate) fn cover_ping_due(&mut self) -> Option<u64> {
-        if self.config.traffic_analysis_defense != TrafficAnalysisDefense::Off {
-            return None;
-        }
-        self.wire_ledger.as_mut()?.cover_ping_due(self.clock.now())
     }
 
     /// Whether an idle-timeout keepalive PING is due (TODO-1054 risk):
@@ -1233,116 +1194,6 @@ impl Connection {
         }
         self.idle_keepalive_mark = Some(self.last_activity);
         true
-    }
-
-    /// Compute stealth padding length given current plaintext payload length and budget.
-    ///
-    /// - With a `BudgetLedger` installed (TODO-1052): the ledger is the only
-    ///   padding authority - persona-trace classes or fixed cell, capped by
-    ///   the remaining shared allowance.
-    /// - `TrafficAnalysisDefense::FullPadding`/`ConstantRate`: always pad to
-    ///   the full available budget (no rate gating).
-    /// - Otherwise: legacy probabilistic strategy dispatch gated by
-    ///   `stealth_padding_rate`.
-    #[inline(always)]
-    pub(crate) fn compute_stealth_padding(&mut self, cur_pt_len: usize, budget: usize) -> usize {
-        // Traffic analysis defense modes take precedence over the legacy
-        // probabilistic path. They never skip padding based on rate.
-        match self.config.traffic_analysis_defense {
-            TrafficAnalysisDefense::FullPadding | TrafficAnalysisDefense::ConstantRate => {
-                return budget;
-            }
-            TrafficAnalysisDefense::Off => {}
-        }
-
-        // TODO-1052: when a wire ledger is installed it is the only padding
-        // authority. It replays the persona's captured length classes (or
-        // the fixed cell), enforces the shared per-second/burst cap, and
-        // returns 0 when exhausted or when no class fits - the packet
-        // then goes out at its natural length. The `stealth_padding_rate`
-        // RNG gate is dead under the ledger: the cap is the only throttle.
-        if let Some(ledger) = self.wire_ledger.as_mut() {
-            // `stealth_padding_max_size` belongs to the dead strategy
-            // model - under the ledger the allowance and the physical
-            // space left in the datagram are the only bounds.
-            let max = budget;
-            if max == 0 || !self.config.stealth_padding_enabled {
-                return 0;
-            }
-            return ledger.padding_target(cur_pt_len, max, self.clock.now());
-        }
-
-        if !self.config.stealth_padding_enabled {
-            return 0;
-        }
-        // Gradual padding rate: only pad a fraction of packets based on the
-        // configured rate (0-100%). At 100%, every packet is padded; at 50%,
-        // only half of packets receive padding. This implements the gradual
-        // stealth escalation from TODO-416.
-        let padding_rate = self.config.stealth_padding_rate;
-        if padding_rate == 0 {
-            return 0;
-        }
-        if padding_rate < 100 {
-            let roll = crate::transport::rand::fast_rand_u64_uniform(100) as u8;
-            if roll >= padding_rate {
-                return 0;
-            }
-        }
-        let strategy = self.config.stealth_padding_strategy;
-        if strategy == 3 && self.config.stealth_adaptive_granularity == 64 {
-            let rem = cur_pt_len & 63;
-            if rem == 0 {
-                return 0;
-            }
-            let max = self.config.stealth_padding_max_size.min(budget);
-            return (64 - rem).min(max);
-        }
-        let max = self.config.stealth_padding_max_size.min(budget);
-        if max == 0 {
-            return 0;
-        }
-        match strategy {
-            // 1 = Random [0..=max]
-            1 => crate::transport::rand::fast_rand_u64_uniform((max as u64).saturating_add(1))
-                as usize,
-            // 2 = Fixed (always pad up to max budget)
-            2 => max,
-            // 3 = Adaptive (pad up to next 64B boundary, capped by max)
-            3 => {
-                let g = self.config.stealth_adaptive_granularity.max(1) as usize;
-                let rem = if g.is_power_of_two() { cur_pt_len & (g - 1) } else { cur_pt_len % g };
-                if rem == 0 {
-                    0
-                } else {
-                    let pad = g - rem;
-                    if pad < max {
-                        pad
-                    } else {
-                        max
-                    }
-                }
-            }
-            // 4 = BrowserMimic: bias profile to small values; bucket depends on bias
-            4 => {
-                let (bucket_div, samples) = match self.config.stealth_mimic_bias {
-                    1 => (8usize, 3), // very small (Safari/iOS)
-                    2 => (6usize, 2), // small (Firefox/Linux)
-                    4 => (5usize, 2), // mobile (Android)
-                    _ => (4usize, 2), // default (Chromium/Windows)
-                };
-                let bucket = (max / bucket_div).max(1) as u64;
-                let mut val = crate::transport::rand::fast_rand_u64_uniform(bucket + 1);
-                for _ in 1..samples {
-                    let r = crate::transport::rand::fast_rand_u64_uniform(bucket + 1);
-                    if r < val {
-                        val = r;
-                    }
-                }
-                std::cmp::min(val as usize, max)
-            }
-            _ => 0,
-        }
     }
 
     /// Write and seal one Initial or Handshake packet without changing any state.

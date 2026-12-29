@@ -38,7 +38,7 @@ fn config_wire_format_and_stealth_setters_are_safe() {
     let mut cfg = Config::new_with_version(PROTOCOL_VERSION).expect("config");
     cfg.set_application_protos_wire_format(b"").expect("wire format");
     cfg.set_application_protos_wire_format(b"\x02h3\x08http/1.1").expect("wire format");
-    cfg.set_stealth_padding(true, 2, 128);
+    cfg.set_stealth_padding(true);
     cfg.set_stealth_timing(true, 250);
     cfg.set_ack_eliciting_threshold(3);
     cfg.set_external_pacing(true);
@@ -106,24 +106,6 @@ fn early_data_with_strike_register() {
     cfg.set_strike_register(register);
     cfg.enable_early_data();
     assert!(cfg.is_early_data_enabled());
-}
-
-// --- Stealth Padding Config Tests ---
-
-#[test]
-fn stealth_padding_strategies_all_configurable() {
-    let mut cfg = Config::new_with_version(PROTOCOL_VERSION).expect("config");
-    // Strategy codes: 1=Random, 2=Fixed, 3=Adaptive, 4=BrowserMimic,
-    // 6=PersonaTrace, 7=FixedCell (TODO-1052: the wire ledger owns shape;
-    // legacy codes still parse for compatibility).
-    for strategy in [1u8, 2, 3, 4, 6, 7] {
-        cfg.set_stealth_padding(true, strategy, 256);
-        if strategy == 7 {
-            cfg.set_stealth_normalize_target(1200);
-        }
-    }
-    // Disabling works
-    cfg.set_stealth_padding(false, 1, 0);
 }
 
 #[test]

@@ -93,22 +93,13 @@ pub struct Config {
     pub(crate) active_connection_id_limit: u64,
     pub(crate) stateless_reset_token: Option<[u8; 16]>,
     pub(crate) initial_token: Option<Vec<u8>>,
-    // Stealth padding knobs (set by StealthManager)
+    // Set by StealthManager. The wire budget of the connection picks the size.
     pub(crate) stealth_padding_enabled: bool,
-    pub(crate) stealth_padding_strategy: u8, // 0=off,1=random,2=fixed,3=adaptive,4=browser-mimic,5=packet-normalize
-    pub(crate) stealth_padding_max_size: usize,
-    pub(crate) stealth_normalize_target_size: usize,
-    /// Padding application rate (0-100%): fraction of packets that receive padding.
-    pub(crate) stealth_padding_rate: u8,
     // Stealth timing knobs
     pub(crate) stealth_timing_enabled: bool,
     pub(crate) stealth_timing_max_jitter_us: u32,
     /// Timing obfuscation rate (0-100%): scales jitter magnitude.
     pub(crate) stealth_timing_rate: u8,
-    // Adaptive padding granularity (bytes), default 64
-    pub(crate) stealth_adaptive_granularity: u16,
-    // BrowserMimic bias code: 1=very small (Safari/iOS), 2=small (Firefox/Linux), 3=default (Chromium/Windows), 4=mobile (Android)
-    pub(crate) stealth_mimic_bias: u8,
     // ACK policy: number of ack-eliciting packets before sending ACK (Chrome-like tuning)
     pub(crate) ack_eliciting_threshold: u64,
     // When true, pacing/timing is controlled by the connection send clock
@@ -208,15 +199,9 @@ impl Config {
             stateless_reset_token: None,
             initial_token: None,
             stealth_padding_enabled: false,
-            stealth_padding_strategy: 0,
-            stealth_padding_max_size: 0,
-            stealth_normalize_target_size: 0,
-            stealth_padding_rate: 100,
             stealth_timing_enabled: false,
             stealth_timing_max_jitter_us: 0,
             stealth_timing_rate: 100,
-            stealth_adaptive_granularity: 64,
-            stealth_mimic_bias: 3,
             ack_eliciting_threshold: 2,
             external_pacing: false,
             strike_register: None,
@@ -680,40 +665,6 @@ mod tests {
         let excessive =
             MigrationPolicy { cooldown: std::time::Duration::from_millis(60_001), ..policy };
         assert!(cfg.set_migration_policy(excessive).is_err());
-    }
-
-    #[test]
-    fn test_stealth_padding_configuration() {
-        let mut cfg = default_config();
-        cfg.set_stealth_padding(true, 3, 128);
-        assert!(cfg.stealth_padding_enabled);
-        assert_eq!(cfg.stealth_padding_strategy, 3);
-        assert_eq!(cfg.stealth_padding_max_size, 128);
-    }
-
-    #[test]
-    fn test_stealth_mimic_bias_valid_range() {
-        let mut cfg = default_config();
-        for bias in 1..=4u8 {
-            cfg.set_stealth_mimic_bias(bias);
-            assert_eq!(cfg.stealth_mimic_bias, bias);
-        }
-        // Out of range falls back to default 3
-        cfg.set_stealth_mimic_bias(0);
-        assert_eq!(cfg.stealth_mimic_bias, 3);
-        cfg.set_stealth_mimic_bias(5);
-        assert_eq!(cfg.stealth_mimic_bias, 3);
-        cfg.set_stealth_mimic_bias(255);
-        assert_eq!(cfg.stealth_mimic_bias, 3);
-    }
-
-    #[test]
-    fn test_stealth_adaptive_granularity_zero_becomes_one() {
-        let mut cfg = default_config();
-        cfg.set_stealth_adaptive_granularity(0);
-        assert_eq!(cfg.stealth_adaptive_granularity, 1);
-        cfg.set_stealth_adaptive_granularity(64);
-        assert_eq!(cfg.stealth_adaptive_granularity, 64);
     }
 
     #[test]

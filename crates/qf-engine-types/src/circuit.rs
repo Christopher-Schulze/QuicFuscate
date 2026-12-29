@@ -93,8 +93,6 @@ pub struct HopPolicyOverrides {
     pub enable_traffic_padding: Option<bool>,
     /// Segment-local timing-obfuscation switch.
     pub enable_timing_obfuscation: Option<bool>,
-    /// Segment-local cover-PING switch.
-    pub enable_cover_ping: Option<bool>,
 }
 
 /// One independently authenticated circuit hop.
@@ -762,7 +760,6 @@ mod tests {
             fec_mode: Some(crate::FecMode::Off),
             enable_traffic_padding: Some(false),
             enable_timing_obfuscation: Some(true),
-            enable_cover_ping: Some(false),
         };
         circuit.validate(1500).expect("per-hop policy");
         let encoded = toml::to_string(&circuit).expect("serialize circuit");

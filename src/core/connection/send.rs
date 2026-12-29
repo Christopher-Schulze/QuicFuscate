@@ -268,7 +268,7 @@ impl QuicFuscateConnection {
     /// unconditionally.
     pub fn queue_keepalive_ping(&mut self) {
         if self.conn.try_spend_wire_cover(48) {
-            self.conn.queue_cover_ping();
+            self.conn.queue_ping();
         } else {
             crate::telemetry::COVER_PING_BUDGET_SKIPPED.inc();
         }
@@ -409,7 +409,7 @@ impl QuicFuscateConnection {
             Err(error) => return self.abandon_fec_window(&error),
         };
         // Computing a repair that the wire budget cannot pay would be wasted.
-        let affordable = self.conn.affordable_wire_repairs(source.data_len as u64) > 0;
+        let affordable = self.conn.note_protected_wire_packet(source.data_len as u64);
         let repair = match self.fec.encode(source, affordable) {
             crate::fec::Coded::Nothing => return,
             crate::fec::Coded::Unaffordable => {
@@ -618,24 +618,11 @@ impl QuicFuscateConnection {
             return self.emit_queued_packet(buf, now);
         }
 
-        // Cover PING (TODO-1054): no fixed grid. The persona trace inside
-        // the wire ledger decides *when* a client packet is due and how
-        // long its datagram is; the same padder pads the PING packet to
-        // the captured length. A denied slot is consumed — never a burst.
-        if established && !path_control_pending && self.stealth_manager.cover_ping_enabled() {
-            if let Some(trace_len) = self.conn.cover_ping_due() {
-                self.conn.queue_cover_ping();
-                self.conn.set_short_header_pad_target(trace_len as usize);
-            }
-        }
-
-        // Idle keepalive (TODO-1054 risk): when the trace stays silent
-        // past max_idle_timeout/2, one PING keeps the connection alive.
-        // It spends the same cover budget and is recorded as a keepalive,
-        // not as mimicry — there is no second grid.
+        // One PING keeps an idle connection alive. It is not mimicry, but the wire
+        // budget pays for it like for cover.
         if established && !path_control_pending && self.conn.idle_keepalive_due() {
             if self.conn.try_spend_wire_cover(48) {
-                self.conn.queue_cover_ping();
+                self.conn.queue_ping();
                 crate::telemetry::COVER_PING_IDLE_KEEPALIVE.inc();
             } else {
                 crate::telemetry::COVER_PING_BUDGET_SKIPPED.inc();

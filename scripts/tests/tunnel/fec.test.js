@@ -97,7 +97,9 @@ test("adapts to loss and stops when the path is clean again", () => withNetwork(
 
   await client.impair("loss", "20%");
   await until("repair under loss", ({ idle, repairs, switches, overhead }) => idle === 0 && repairs > 0 && switches > 0 && overhead > 0);
-  expect((await client.udp(SERVER, { count: 1000 })).loss).toBeLessThan(0.35);
+  const { loss } = await client.udp(SERVER, { count: 1000 });
+  console.log("tunnel loss with adaptive repair at 20% link loss:", loss);
+  expect(loss).toBeLessThan(0.1);
 
   await client.impair();
   await until("no repair on the clean path", ({ idle, connections }) => idle === connections);

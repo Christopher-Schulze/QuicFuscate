@@ -52,8 +52,6 @@ pub fn bench_paired_1rtt_connections_stealth(stealth_on: bool) -> BenchConnectio
     config.stealth_timing_enabled = stealth_on;
     config.stealth_timing_max_jitter_us = if stealth_on { 2_500 } else { 0 };
     config.stealth_padding_enabled = stealth_on;
-    config.stealth_padding_strategy = if stealth_on { 3 } else { 0 };
-    config.stealth_padding_max_size = if stealth_on { 256 } else { 0 };
     config.external_pacing = !stealth_on;
 
     let client_scid = [0x11u8; 8];
@@ -101,6 +99,16 @@ pub fn bench_paired_1rtt_connections_stealth(stealth_on: bool) -> BenchConnectio
     server.stats.recv = 1;
     client.stats.sent = 1;
     server.stats.sent = 1;
+
+    if stealth_on {
+        let sizes = qf_stealth::persona_packet_sizes(qf_stealth::EngineFamily::Chromium);
+        let budget =
+            qf_stealth::WireBudget { cap_bytes_per_sec: u64::MAX, cap_bytes_per_burst: u64::MAX };
+        for connection in [&mut client, &mut server] {
+            let now = connection.clock.now();
+            connection.set_wire_ledger(Some(qf_stealth::BudgetLedger::new(budget, &sizes, now)));
+        }
+    }
 
     let recv_info = RecvInfo { from: peer_server, to: local_server, ecn: None };
     BenchConnectionPair { client, server, recv_info }
@@ -239,27 +247,6 @@ pub fn bench_retry_case() -> BenchRetryCase {
 
 #[cfg(feature = "benches")]
 impl Connection {
-    /// Configure stealth padding for transport-padding benchmarks.
-    pub fn bench_set_stealth_padding(
-        &mut self,
-        enabled: bool,
-        strategy: u8,
-        max_size: usize,
-        rate: u8,
-        granularity: u16,
-        mimic_bias: u8,
-    ) {
-        self.config.set_stealth_padding(enabled, strategy, max_size);
-        self.config.set_stealth_padding_rate(rate);
-        self.config.set_stealth_adaptive_granularity(granularity);
-        self.config.set_stealth_mimic_bias(mimic_bias);
-    }
-
-    /// Run the transport stealth-padding decision logic for Criterion benchmarks.
-    pub fn bench_compute_stealth_padding(&mut self, cur_pt_len: usize, budget: usize) -> usize {
-        self.compute_stealth_padding(cur_pt_len, budget)
-    }
-
     /// Configure Brain runtime gates for transport/brain benchmarks.
     pub fn bench_set_brain_runtime(
         &mut self,

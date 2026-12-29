@@ -278,7 +278,10 @@ pub struct PersistedHopPolicy {
     pub fec_mode: Option<quicfuscate::engine::FecMode>,
     pub enable_traffic_padding: Option<bool>,
     pub enable_timing_obfuscation: Option<bool>,
-    pub enable_cover_ping: Option<bool>,
+    /// Written by releases up to 0.6.1. Old profiles must still load.
+    #[serde(rename = "enableCoverPing", skip_serializing)]
+    #[specta(skip)]
+    pub removed_cover_ping: Option<serde::de::IgnoredAny>,
 }
 
 fn default_circuit_max_hops() -> u8 {
@@ -463,7 +466,6 @@ fn sanitize_persisted_circuit(mut circuit: PersistedCircuit) -> Option<Persisted
                     fec_mode: hop.policy.fec_mode,
                     enable_traffic_padding: hop.policy.enable_traffic_padding,
                     enable_timing_obfuscation: hop.policy.enable_timing_obfuscation,
-                    enable_cover_ping: hop.policy.enable_cover_ping,
                 },
                 ..quicfuscate::engine::HopConfig::default()
             })
@@ -1371,7 +1373,6 @@ fn build_client_engine_config_with_circuit(
                     fec_mode: hop.policy.fec_mode,
                     enable_traffic_padding: hop.policy.enable_traffic_padding,
                     enable_timing_obfuscation: hop.policy.enable_timing_obfuscation,
-                    enable_cover_ping: hop.policy.enable_cover_ping,
                 },
                 ..quicfuscate::engine::HopConfig::default()
             });
@@ -3054,6 +3055,16 @@ mod tests {
     }
 
     #[test]
+    fn hop_policy_of_an_old_release_still_loads() {
+        let old = r#"{"enableTrafficPadding":false,"enableCoverPing":true}"#;
+        let policy: PersistedHopPolicy = serde_json::from_str(old).expect("old hop policy");
+        assert_eq!(policy.enable_traffic_padding, Some(false));
+        let saved = serde_json::to_string(&policy).expect("saved hop policy");
+        assert!(!saved.contains("CoverPing"), "{saved}");
+        assert!(serde_json::from_str::<PersistedHopPolicy>(r#"{"unknown":1}"#).is_err());
+    }
+
+    #[test]
     fn circuit_slots_roundtrip_secrets_and_preserve_native_policy() {
         let store = secrets::MemorySecretStore::new();
         let make_circuit = |id: &str, remote: &str, sni: &str, token_byte: char| {
@@ -3086,7 +3097,7 @@ mod tests {
                         fec_mode: Some(quicfuscate::engine::FecMode::Off),
                         enable_traffic_padding: Some(false),
                         enable_timing_obfuscation: Some(true),
-                        enable_cover_ping: Some(false),
+                        removed_cover_ping: None,
                     },
                     has_token: true,
                 }],

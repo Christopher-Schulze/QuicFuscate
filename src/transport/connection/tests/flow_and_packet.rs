@@ -1475,16 +1475,11 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     pair.client.dgram_send(&[0xa5; 32]).unwrap();
     let now = pair.client.clock.now();
     pair.client.set_wire_ledger(Some(qf_stealth::BudgetLedger::new(
-        qf_stealth::WireBudget {
-            cap_bytes_per_sec: 1000,
-            cap_bytes_per_burst: 1000,
-            shape: qf_stealth::WireShape::FixedCell,
-        },
-        None,
-        900,
+        qf_stealth::WireBudget { cap_bytes_per_sec: 1000, cap_bytes_per_burst: 1000 },
+        &[900],
         now,
     )));
-    pair.client.set_short_header_pad_target(900);
+    pair.client.config.stealth_padding_enabled = true;
     let before_sent = pair.client.stats.sent;
     let before_stream_sent_bytes = pair.client.stats.stream_sent_bytes;
     let before_conn_bytes_sent = pair.client.conn_bytes_sent;
@@ -1514,7 +1509,6 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     assert_eq!(pair.client.streams.get(&0).unwrap().send_buf, before_source);
     assert_eq!(pair.client.stream_retransmit_queue, before_stream_queue);
     assert_eq!(pair.client.writable_streams, before_writable_queue);
-    assert_eq!(pair.client.pad_short_header_to, Some(900));
     assert_eq!(pair.client.wire_ledger_mut().unwrap().remaining(now), before_budget);
 
     let mut storage = vec![vec![0u8; 2048]; 2];
@@ -1526,7 +1520,6 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     assert!(pair.client.pending_probe_spaces.is_empty());
     assert_eq!(pair.client.dgram_send_queue_len(), 0);
     assert_eq!(pair.client.stats.sent, before_sent + 2);
-    assert_eq!(pair.client.pad_short_header_to, None);
     assert!(pair.client.wire_ledger_mut().unwrap().remaining(now) < before_budget);
     for (index, (len, _)) in produced.iter().enumerate() {
         pair.server.recv(&mut storage[index][..*len], &pair.recv_info).expect("peer opens retry");
@@ -1882,18 +1875,25 @@ fn failed_admitted_run_does_not_mark_pmtu_probe_sent() {
     assert!(matches!(pair.server.dgram_recv_vec(), Err(ConnectionError::Done)));
 }
 
+/// The size that an observer sees must be the one of the browser. Padding used to
+/// ignore header, packet number and tag, so every padded packet was too long.
 #[test]
-fn short_header_pad_target_sets_sealed_length() {
-    let mut pair = bench_paired_1rtt_connections();
+fn padding_hits_the_size_on_the_wire() {
+    let sizes = qf_stealth::persona_packet_sizes(qf_stealth::EngineFamily::Chromium);
+    let mut pair = bench_paired_1rtt_connections_stealth(true);
+    pair.client.config.stealth_timing_enabled = false;
     pair.client.enable_datagrams(4, 4);
     pair.client.recovery.cwnd = 64 * 1024;
     pair.client.cwnd = pair.client.recovery.cwnd;
-    pair.client.dgram_send(&[0x11u8; 20]).expect("datagram");
-    pair.client.set_short_header_pad_target(900);
-    let mut buf = [0u8; 2048];
-    let (len, _) = pair.client.send(&mut buf).expect("padded send");
-    assert_eq!(len, 900);
-    assert!(!buf.starts_with(&[0xF1, 0xEC]));
+    let mut packet = [0u8; 1500];
+    // The largest size does not fit into the 1200 bytes that every path carries, so
+    // that packet keeps its own length of 29 bytes more than its payload.
+    for (payload, size) in [(1, sizes[0]), (20, sizes[1]), (400, sizes[1]), (900, 929)] {
+        pair.client.dgram_send(&vec![0x11; payload]).expect("datagram");
+        let (length, _) = pair.client.send(&mut packet).expect("padded packet");
+        assert_eq!(length, size, "payload of {payload} bytes");
+        pair.server.recv(&mut packet[..length], &pair.recv_info).expect("packet opens");
+    }
 }
 
 // ---- Broken packets --------------------------------------------------

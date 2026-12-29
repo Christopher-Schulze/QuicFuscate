@@ -1228,44 +1228,11 @@ impl Connection {
     pub(super) fn maybe_apply_stealth_padding(
         &mut self,
         out: &mut [u8],
-        pn_off: usize,
-        pn_len: usize,
         mut off: usize,
         reserved_wire_spend: u64,
-        allow_pad_target: bool,
-    ) -> Result<(usize, bool, u64), crate::error::ConnectionError> {
-        // --- Traffic analysis defense modes (TODO-455) ---
-        //
-        // FullPadding / ConstantRate take precedence over the legacy
-        // probabilistic padding path. They pad EVERY 1-RTT packet to a fixed
-        // target size regardless of `stealth_padding_rate`, eliminating
-        // size-based traffic analysis.
+    ) -> Result<(usize, u64), crate::error::ConnectionError> {
+        // A traffic-analysis defense comes first: it pads every 1-RTT packet to one size.
         let defense = self.config.traffic_analysis_defense;
-        if let Some(target) = self.pad_short_header_to.filter(|_| allow_pad_target) {
-            let tag_reserve = self.tag_reserve_1rtt();
-            let avail = out.len().saturating_sub(off + tag_reserve);
-            let mut staged_spend = 0;
-            if target > off + tag_reserve {
-                let pad_len = (target - off - tag_reserve).min(avail);
-                // TODO-1052: the image-matching pad rides the shared wire
-                // ledger like every other stealth byte. Under an exhausted
-                // ledger the repair datagram goes out unpadded rather than
-                // spending bytes the budget never granted.
-                if pad_len > 0
-                    && self.can_stage_wire_spend(
-                        pad_len as u64,
-                        reserved_wire_spend,
-                        self.clock.now(),
-                    )
-                {
-                    off += frames::write_padding(pad_len, &mut out[off..])?;
-                    if self.wire_ledger.is_some() {
-                        staged_spend = pad_len as u64;
-                    }
-                }
-            }
-            return Ok((off, true, staged_spend));
-        }
         if matches!(defense, TrafficAnalysisDefense::FullPadding)
             || matches!(defense, TrafficAnalysisDefense::ConstantRate)
         {
@@ -1285,38 +1252,26 @@ impl Connection {
                     off += frames::write_padding(pad_len, &mut out[off..])?;
                 }
             }
-            return Ok((off, false, 0));
+            return Ok((off, 0));
         }
 
         if self.config.stealth_padding_enabled {
-            let tag_reserve = self.tag_reserve_1rtt();
-            let avail = out.len().saturating_sub(off + tag_reserve);
-
-            let ad_len = pn_off + pn_len;
-            let pt_len_now = off.saturating_sub(ad_len);
-            if avail > 0 {
-                let now = self.clock.now();
-                let pad_len = if let Some(ledger) = self.wire_ledger.as_mut() {
-                    ledger.preview_padding_target(pt_len_now, avail, reserved_wire_spend, now)
-                } else {
-                    self.compute_stealth_padding(pt_len_now, avail)
-                };
-                if pad_len > 0 {
-                    let written = frames::write_padding(pad_len, &mut out[off..])?;
-                    off += written;
-                    let staged_spend = if self.wire_ledger.is_some() { written as u64 } else { 0 };
-                    return Ok((off, false, staged_spend));
+            // The size on the wire counts, so header, packet number and tag are part of it.
+            let packet_len = off + self.tag_reserve_1rtt();
+            let room = out.len().saturating_sub(packet_len);
+            if let Some(ledger) = self.wire_ledger.as_mut() {
+                let pad = ledger.padding(packet_len, room, reserved_wire_spend, self.clock.now());
+                if pad > 0 {
+                    off += frames::write_padding(pad, &mut out[off..])?;
+                    return Ok((off, pad as u64));
                 }
             }
         }
-        Ok((off, false, 0))
+        Ok((off, 0))
     }
 
-    /// Queues a cover PING frame to be emitted in the next outgoing 1-RTT packet.
-    ///
-    /// The PING is ack-eliciting: the peer sends an ACK, generating symmetric traffic
-    /// that matches idle HTTP/3 keepalive patterns observed in real browser sessions.
-    pub(crate) fn queue_cover_ping(&mut self) {
+    /// Queues one PING for the next 1-RTT packet. The peer answers with an ACK.
+    pub(crate) fn queue_ping(&mut self) {
         if self.is_established() {
             Self::queue_control_frame(&mut self.pending_control, Frame::Ping { mtu_probe: None });
         }
@@ -1324,7 +1279,7 @@ impl Connection {
 
     /// Queues a QUIC PADDING frame of `len` zero bytes into the next
     /// outgoing 1-RTT packet (TODO-1061). PADDING is not ack-eliciting -
-    /// unlike a cover PING it adds wire bytes without soliciting an ACK,
+    /// unlike a PING it adds wire bytes without soliciting an ACK,
     /// which is what a Maybenot `SendPadding` action asks for.
     pub(crate) fn queue_cover_padding(&mut self, len: usize) {
         if self.is_established() && len > 0 {

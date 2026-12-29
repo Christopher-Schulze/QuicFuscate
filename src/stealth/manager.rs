@@ -372,20 +372,17 @@ impl StealthManager {
         } else {
             (self.config.wire_cap_bytes_per_sec, self.config.wire_cap_bytes_per_burst)
         };
-        let budget = WireBudget {
-            cap_bytes_per_sec: cap_sec,
-            cap_bytes_per_burst: cap_burst,
-            shape: self.config.wire_shape,
-        };
-        let trace = match self.config.wire_shape {
-            WireShape::PersonaTrace => Some(qf_stealth::wire_budget::persona_trace(
-                qf_stealth::transport_params::EngineFamily::from_browser(
-                    self.current_fingerprint().browser,
-                ),
-            )),
-            WireShape::FixedCell => None,
-        };
-        Some(BudgetLedger::new(budget, trace, self.config.normalize_target_size, now))
+        let budget = WireBudget { cap_bytes_per_sec: cap_sec, cap_bytes_per_burst: cap_burst };
+        Some(match self.config.wire_shape {
+            WireShape::PersonaTrace => {
+                let browser = self.current_fingerprint().browser;
+                let engine = qf_stealth::EngineFamily::from_browser(browser);
+                BudgetLedger::new(budget, &qf_stealth::persona_packet_sizes(engine), now)
+            }
+            WireShape::FixedCell => {
+                BudgetLedger::new(budget, &[self.config.normalize_target_size], now)
+            }
+        })
     }
 
     /// Returns a clone of the current fingerprint profile for TLS/ALPN mapping.
@@ -546,29 +543,7 @@ impl StealthManager {
             config.set_external_pacing(enabled);
         }
 
-        // Apply stealth padding knobs to transport config so Connection::send() can pad before sealing.
-        // TODO-1052: the wire shape is the only strategy; 6 = persona trace,
-        // 7 = fixed cell. The BudgetLedger (installed on the connection)
-        // enforces the shared cap across repairs, padding, and cover.
-        let strategy_code = match self.config.wire_shape {
-            WireShape::PersonaTrace => 6,
-            WireShape::FixedCell => 7,
-        };
-        config.set_stealth_padding(
-            self.config.enable_traffic_padding,
-            strategy_code,
-            self.config.max_padding_size,
-        );
-        // Set default adaptive granularity (bytes) - sensible default 64
-        config.set_stealth_adaptive_granularity(64);
-        let fingerprint = self.current_fingerprint();
-        let bias_default = match (fingerprint.browser, fingerprint.os) {
-            (BrowserProfile::Safari, _) | (_, OsProfile::IOS) => 1,
-            (BrowserProfile::Firefox, OsProfile::Linux) => 2,
-            (_, OsProfile::Android) => 4,
-            _ => 3,
-        };
-        config.set_stealth_mimic_bias(bias_default);
+        config.set_stealth_padding(self.config.enable_traffic_padding);
 
         // Apply stealth timing knobs (simple per-packet jitter in microseconds)
         // Defaults: Stealth (no rotation) ~750us; StealthMax (rotation on) ~3000us.
@@ -579,40 +554,12 @@ impl StealthManager {
             config.set_stealth_timing(false, 0);
         }
 
-        // ENV overrides (optional):
-        // - QUICFUSCATE_STEALTH_PADDING_MAX = <usize>
-        // - QUICFUSCATE_STEALTH_PADDING_STRATEGY = persona-trace|fixed-cell
-        //   (legacy spellings random|adaptive|browser|fixed|normalize collapse)
-        // - QUICFUSCATE_STEALTH_JITTER_US = <u32>
-        if let Some(v) = self.config.transport_padding_max_override(&self.env_snapshot) {
-            config.set_stealth_padding(self.config.enable_traffic_padding, strategy_code, v);
-        }
-        if let Some(shape) = self.config.transport_wire_shape_override(&self.env_snapshot) {
-            let scode = match shape {
-                WireShape::PersonaTrace => 6,
-                WireShape::FixedCell => 7,
-            };
-            config.set_stealth_padding(
-                self.config.enable_traffic_padding,
-                scode,
-                self.config.max_padding_size,
-            );
-        }
         if let Some(us) = self.config.transport_jitter_override_us(&self.env_snapshot) {
             if us > 0 {
                 config.set_stealth_timing(true, us);
             } else {
                 config.set_stealth_timing(false, 0);
             }
-        }
-        if let Some(gran) = self.config.transport_adaptive_granularity_override(&self.env_snapshot)
-        {
-            config.set_stealth_adaptive_granularity(gran);
-        }
-        if let Some(code) = self.config.transport_mimic_bias_override(&self.env_snapshot) {
-            config.set_stealth_mimic_bias(code);
-        } else {
-            config.set_stealth_mimic_bias(bias_default);
         }
     }
 
@@ -1168,16 +1115,6 @@ impl StealthManager {
         &self,
     ) -> Option<std::sync::Arc<crate::reality::CoverMaterial>> {
         self.cover_cache.as_ref()?.get()
-    }
-
-    /// Whether this connection may emit cover PINGs at all (TODO-1054).
-    /// This is only a policy gate: the fixed interval grid is gone — the
-    /// persona trace inside the wire ledger decides *when* a PING is due
-    /// and how long its datagram is. `off`/`performance` and FixedCell
-    /// (no trace) never emit.
-    pub(crate) fn cover_ping_enabled(&self) -> bool {
-        self.config.enable_cover_ping
-            && !matches!(self.config.mode, StealthMode::Off | StealthMode::Performance)
     }
 
     /// Polls for upstream responses to route back to the scanner.

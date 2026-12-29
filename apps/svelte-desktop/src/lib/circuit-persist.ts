@@ -81,7 +81,6 @@ function normalizeHopPolicy(
     fecMode,
     enableTrafficPadding: readOptionalBoolean(rawPolicy, "enableTrafficPadding", "enable_traffic_padding"),
     enableTimingObfuscation: readOptionalBoolean(rawPolicy, "enableTimingObfuscation", "enable_timing_obfuscation"),
-    enableCoverPing: readOptionalBoolean(rawPolicy, "enableCoverPing", "enable_cover_ping"),
   };
 }
 

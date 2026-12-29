@@ -37,7 +37,8 @@ pub use tls_client_hello::TlsClientHelloProfileCatalog;
 pub use tls_profile::{profile_from_fingerprint, TlsProfile};
 #[doc(hidden)]
 pub use traffic::RateChoker;
-pub use wire_budget::{BudgetLedger, PersonaTrace, WireBudget, WireShape};
+pub use transport_params::EngineFamily;
+pub use wire_budget::{persona_packet_sizes, BudgetLedger, WireBudget, WireShape};
 
 #[doc(hidden)]
 pub use chaff::{

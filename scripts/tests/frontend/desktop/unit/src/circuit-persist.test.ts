@@ -75,7 +75,6 @@ describe("normalizePersistedCircuit diversity roundtrip", () => {
       fecMode: "off",
       enableTrafficPadding: true,
       enableTimingObfuscation: false,
-      enableCoverPing: true,
     });
   });
 });

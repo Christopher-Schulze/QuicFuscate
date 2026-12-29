@@ -266,11 +266,7 @@ mod stealth_coverage_tests {
         assert!(cfg.enable_traffic_padding);
         assert!(cfg.enable_timing_obfuscation);
         assert!(cfg.enable_http3_masquerading);
-        assert!(cfg.enable_cover_ping);
         assert_eq!(cfg.wire_shape, WireShape::PersonaTrace);
-        // TODO-1054: the fixed interval grid is gone — the persona trace
-        // inside the wire ledger decides when a cover PING is due.
-        assert_eq!(cfg.cover_ping_interval_ms, 0);
     }
 
     #[test]
@@ -379,29 +375,7 @@ mod stealth_coverage_tests {
         assert!(!cfg.enable_http3_masquerading);
         assert!(cfg.reality_cover_targets.is_empty());
         assert!(!cfg.enable_doh);
-        assert!(!cfg.enable_cover_ping);
         assert!(!cfg.dynamic_enabled);
-        assert_eq!(cfg.max_padding_size, 0);
-    }
-
-    // =========================================================================
-    // 4. Cover traffic (Cover PING)
-    // =========================================================================
-
-    #[test]
-    fn cover_ping_disabled_when_off() {
-        let m = make_manager(StealthConfig::off());
-        assert!(!m.cover_ping_enabled());
-    }
-
-    #[test]
-    fn cover_ping_enabled_in_stealth() {
-        let m = make_manager(StealthConfig::stealth());
-        // Policy gate only: the wire ledger's persona trace owns the
-        // schedule — this flag just says cover PINGs may be considered.
-        assert!(m.cover_ping_enabled());
-        let m = make_manager(StealthConfig::performance());
-        assert!(!m.cover_ping_enabled());
     }
 
     // =========================================================================
@@ -809,26 +783,6 @@ mod stealth_coverage_tests {
     // =========================================================================
     // 17. WireShape coverage (TODO-1052)
     // =========================================================================
-
-    #[test]
-    fn wire_shape_env_parsing_collapses_legacy_spellings() {
-        let environment = crate::env_utils::EnvSnapshot::from_pairs([(
-            "QUICFUSCATE_STEALTH_PADDING_STRATEGY",
-            "browser-mimic",
-        )]);
-        let cfg = StealthConfig::stealth();
-        assert_eq!(cfg.transport_wire_shape_override(&environment), Some(WireShape::PersonaTrace));
-        let environment = crate::env_utils::EnvSnapshot::from_pairs([(
-            "QUICFUSCATE_STEALTH_PADDING_STRATEGY",
-            "normalize",
-        )]);
-        assert_eq!(cfg.transport_wire_shape_override(&environment), Some(WireShape::FixedCell));
-        let environment = crate::env_utils::EnvSnapshot::from_pairs([(
-            "QUICFUSCATE_STEALTH_PADDING_STRATEGY",
-            "bogus",
-        )]);
-        assert_eq!(cfg.transport_wire_shape_override(&environment), None);
-    }
 
     #[test]
     fn anti_dpi_keeps_normalize_target_as_fixed_cell_size() {

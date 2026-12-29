@@ -187,9 +187,9 @@ pub const UDP_SOCKET_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 mod tests {
     use super::*;
 
-    fn make_conn_with_padding(enabled: bool, strategy: u8, max_size: usize) -> Connection {
+    fn make_conn_with_padding(enabled: bool) -> Connection {
         let mut cfg = Config::new_with_version(PROTOCOL_VERSION).unwrap();
-        cfg.set_stealth_padding(enabled, strategy, max_size);
+        cfg.set_stealth_padding(enabled);
         // dummy addresses
         let local: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
         let peer: std::net::SocketAddr = "127.0.0.1:4433".parse().unwrap();
@@ -197,191 +197,48 @@ mod tests {
         packet::connect(None, &scid, local, peer, &mut cfg).unwrap()
     }
 
-    fn make_conn_with_defense(mode: config::TrafficAnalysisDefense) -> Connection {
-        let mut cfg = Config::new_with_version(PROTOCOL_VERSION).unwrap();
-        cfg.set_traffic_analysis_defense(mode);
-        // Set a low padding rate to prove FullPadding ignores it.
-        cfg.set_stealth_padding_rate(0);
-        cfg.set_stealth_padding(true, 1, 64);
-        let local: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let peer: std::net::SocketAddr = "127.0.0.1:4433".parse().unwrap();
-        let scid = [0u8; 8];
-        packet::connect(None, &scid, local, peer, &mut cfg).unwrap()
-    }
-
-    #[test]
-    fn test_padding_random_bounds() {
-        let mut conn = make_conn_with_padding(true, 1, 64);
-        for _ in 0..16 {
-            let v = conn.compute_stealth_padding(100, 1000);
-            assert!(v <= 64);
-        }
-    }
-
-    #[test]
-    fn test_padding_fixed_exact_max() {
-        let mut conn = make_conn_with_padding(true, 2, 128);
-        let v = conn.compute_stealth_padding(200, 1000);
-        assert_eq!(v, 128);
-        // Budget caps
-        let v2 = conn.compute_stealth_padding(200, 10);
-        assert_eq!(v2, 10);
-    }
-
-    #[test]
-    fn test_padding_adaptive_to_next_64() {
-        let mut conn = make_conn_with_padding(true, 3, 64);
-        let v = conn.compute_stealth_padding(48, 1000);
-        assert_eq!(v, 16); // 48 -> pad 16 to reach 64 boundary
-                           // already aligned => 0
-        let v2 = conn.compute_stealth_padding(128, 1000);
-        assert_eq!(v2, 0);
-        // cap by max
-        let v3 = conn.compute_stealth_padding(1, 8);
-        assert_eq!(v3, 8);
-    }
-
-    #[test]
-    fn test_padding_adaptive_non_power_of_two_granularity() {
-        let mut cfg = Config::new_with_version(PROTOCOL_VERSION).unwrap();
-        cfg.set_stealth_padding(true, 3, 128);
-        cfg.set_stealth_adaptive_granularity(30);
-        let local: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let peer: std::net::SocketAddr = "127.0.0.1:4433".parse().unwrap();
-        let scid = [0u8; 8];
-        let mut conn = packet::connect(None, &scid, local, peer, &mut cfg).unwrap();
-
-        assert_eq!(conn.compute_stealth_padding(44, 1000), 16);
-        assert_eq!(conn.compute_stealth_padding(60, 1000), 0);
-        assert_eq!(conn.compute_stealth_padding(61, 8), 8);
-    }
-
-    #[test]
-    fn test_padding_browser_mimic_quarter_cap() {
-        let mut conn = make_conn_with_padding(true, 4, 100);
-        for _ in 0..16 {
-            let v = conn.compute_stealth_padding(500, 1000);
-            assert!(v <= 25);
-        }
-    }
-
-    // --- Traffic analysis defense (TODO-455) ---
-
-    #[test]
-    fn test_full_padding_pads_all_packets_regardless_of_rate() {
-        // FullPadding mode must pad every packet to the full budget, ignoring
-        // stealth_padding_rate (set to 0 here, which would skip all padding in
-        // the legacy Off path).
-        let mut conn = make_conn_with_defense(config::TrafficAnalysisDefense::FullPadding);
-        for _ in 0..32 {
-            // Various payload sizes - every call must return the full budget.
-            let v = conn.compute_stealth_padding(1, 1000);
-            assert_eq!(v, 1000, "FullPadding must pad to full budget");
-            let v = conn.compute_stealth_padding(500, 800);
-            assert_eq!(v, 800, "FullPadding must pad to full budget");
-            let v = conn.compute_stealth_padding(0, 64);
-            assert_eq!(v, 64, "FullPadding must pad to full budget even for empty payload");
-        }
-    }
-
-    #[test]
-    fn test_constant_rate_pads_all_packets_regardless_of_rate() {
-        let mut conn = make_conn_with_defense(config::TrafficAnalysisDefense::ConstantRate);
-        for _ in 0..16 {
-            let v = conn.compute_stealth_padding(100, 512);
-            assert_eq!(v, 512, "ConstantRate must pad to full budget at the compute layer");
-        }
-    }
-
-    #[test]
-    fn test_off_mode_preserves_probabilistic_padding() {
-        // Off mode with rate 0 should never pad (legacy behavior preserved).
-        let mut conn = make_conn_with_defense(config::TrafficAnalysisDefense::Off);
-        for _ in 0..32 {
-            let v = conn.compute_stealth_padding(100, 1000);
-            assert_eq!(v, 0, "Off mode with rate 0 must not pad");
-        }
-    }
-
     // --- Wire byte budget ledger (TODO-1052) ---
 
-    fn ledger_conn(shape: qf_stealth::WireShape, cap_sec: u64, cap_burst: u64) -> Connection {
-        let mut conn = make_conn_with_padding(true, 1, 64);
-        let budget = qf_stealth::WireBudget {
-            cap_bytes_per_sec: cap_sec,
-            cap_bytes_per_burst: cap_burst,
-            shape,
-        };
-        let trace = match shape {
-            qf_stealth::WireShape::PersonaTrace => Some(qf_stealth::wire_budget::persona_trace(
-                qf_stealth::transport_params::EngineFamily::Chromium,
-            )),
-            qf_stealth::WireShape::FixedCell => None,
-        };
-        conn.set_wire_ledger(Some(qf_stealth::BudgetLedger::new(
-            budget,
-            trace,
-            1200,
-            std::time::Instant::now(),
-        )));
+    fn ledger_conn(cap_sec: u64, cap_burst: u64) -> Connection {
+        let mut conn = make_conn_with_padding(true);
+        let budget =
+            qf_stealth::WireBudget { cap_bytes_per_sec: cap_sec, cap_bytes_per_burst: cap_burst };
+        let now = std::time::Instant::now();
+        conn.set_wire_ledger(Some(qf_stealth::BudgetLedger::new(budget, &[1200], now)));
         conn
-    }
-
-    #[test]
-    fn ledger_is_the_only_padding_authority_when_installed() {
-        // With a ledger the legacy RNG strategy (code 1, max 64) is dead:
-        // the padder must follow the persona trace classes, which means
-        // pads can exceed the strategy's 64-byte ceiling.
-        let mut conn = ledger_conn(qf_stealth::WireShape::PersonaTrace, 1 << 20, 1 << 20);
-        // The smallest trace class above the payload is the pad target —
-        // for Chromium that is the request class, far past the dead
-        // strategy's 64-byte ceiling.
-        let next_class = qf_stealth::wire_budget::persona_trace(
-            qf_stealth::transport_params::EngineFamily::Chromium,
-        )
-        .length_classes()
-        .iter()
-        .copied()
-        .find(|class| *class as usize > 100)
-        .expect("fixture has a class above 100") as usize;
-        let v = conn.compute_stealth_padding(100, 1200);
-        assert!(v > 64, "trace-shaped pad must ignore the strategy cap: {v}");
-        assert_eq!(v, next_class - 100, "pad must land exactly on the next class");
     }
 
     #[test]
     fn ledger_gates_deny_repairs_cover_and_pad_once_spent() {
         // Tiny budget: 100/sec, 60 burst. Repairs are the first spender.
-        let mut conn = ledger_conn(qf_stealth::WireShape::FixedCell, 100, 60);
+        let mut conn = ledger_conn(100, 60);
         assert!(conn.try_spend_wire_repair(40));
         // 60 burst left minus 40 spent = 20.
         assert!(conn.try_spend_wire_cover(20));
         // Burst is exhausted: every spender class is denied.
         assert!(!conn.try_spend_wire_repair(1));
         assert!(!conn.try_spend_wire_cover(1));
-        assert!(!conn.can_stage_wire_spend(1, 0, std::time::Instant::now()));
     }
 
     #[test]
     fn ledgerless_connection_never_blocks_stealth_spenders() {
         // `off`/`performance` own no ledger: the gates are pass-through so
         // functional traffic is never gated by a budget that does not exist.
-        let mut conn = make_conn_with_padding(false, 0, 0);
+        let mut conn = make_conn_with_padding(false);
         for _ in 0..8 {
             assert!(conn.try_spend_wire_repair(1 << 20));
             assert!(conn.try_spend_wire_cover(1 << 20));
-            assert!(conn.can_stage_wire_spend(1 << 20, 0, std::time::Instant::now()));
         }
     }
 
-    // --- Trace-driven cover PING + idle keepalive (TODO-1054) ---
+    // --- Idle keepalive ---
 
     #[test]
     fn idle_keepalive_fires_once_per_silent_stretch() {
         use qf_common::time_source::test_support::ManualTimeSource;
         let clock = ManualTimeSource::new(std::time::Instant::now(), std::time::SystemTime::now());
         let _guard = crate::time_source::install_for_test(clock.clone());
-        let mut conn = make_conn_with_padding(false, 0, 0);
+        let mut conn = make_conn_with_padding(false);
         // Default max_idle_timeout is 30 s: past 15 s of peer silence one
         // keepalive is due — it is a keepalive, not mimicry, and it does
         // not form a grid.
@@ -391,21 +248,6 @@ mod tests {
         assert!(!conn.idle_keepalive_due(), "one per silent stretch, not per poll");
         clock.advance(std::time::Duration::from_secs(60));
         assert!(!conn.idle_keepalive_due(), "still no second keepalive without inbound");
-    }
-
-    #[test]
-    fn cover_ping_due_requires_a_ledger_and_trace() {
-        // Ledgerless connection: never due.
-        let mut conn = make_conn_with_padding(false, 0, 0);
-        assert_eq!(conn.cover_ping_due(), None);
-        // FixedCell ledger: no trace, never due.
-        let mut conn = ledger_conn(qf_stealth::WireShape::FixedCell, 1 << 20, 1 << 20);
-        assert_eq!(conn.cover_ping_due(), None);
-        // PersonaTrace ledger: the first captured send is due once the
-        // connection has been quiet for its delta.
-        let mut conn = ledger_conn(qf_stealth::WireShape::PersonaTrace, 1 << 20, 1 << 20);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        assert!(conn.cover_ping_due().is_some(), "first trace send is nearly immediate");
     }
 
     // --- QUIC version negotiation (TODO-453) ---

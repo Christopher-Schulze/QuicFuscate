@@ -325,7 +325,6 @@ export type PersistedHopPolicy_Deserialize = {
 	fecMode?: FecMode | null,
 	enableTrafficPadding?: boolean | null,
 	enableTimingObfuscation?: boolean | null,
-	enableCoverPing?: boolean | null,
 };
 
 export type PersistedHopPolicy_Serialize = {
@@ -333,7 +332,6 @@ export type PersistedHopPolicy_Serialize = {
 	fecMode: FecMode | null,
 	enableTrafficPadding: boolean | null,
 	enableTimingObfuscation: boolean | null,
-	enableCoverPing: boolean | null,
 };
 
 export type PersistedState = PersistedState_Serialize | PersistedState_Deserialize;

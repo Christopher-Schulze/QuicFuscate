@@ -6,23 +6,6 @@ use crate::{
 };
 use qf_common::env_utils::EnvSnapshot;
 
-/// Maps a legacy or current padding-strategy spelling onto the TODO-1052
-/// wire shape. `random`, `adaptive`, and `browser*` collapse onto
-/// `PersonaTrace`; `fixed`/`constant`/`*normalize*` collapse onto
-/// `FixedCell`. `off`/`performance` modes never install a ledger, so a
-/// mapped shape there is inert.
-fn parse_wire_shape_value(value: &str) -> Option<WireShape> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "random" | "1" | "adaptive" | "3" | "browser" | "browser_mimic" | "browser-mimic"
-        | "browsermimic" | "mimic" | "4" | "persona-trace" | "persona_trace" | "trace" => {
-            Some(WireShape::PersonaTrace)
-        }
-        "fixed" | "constant" | "2" | "5" | "normalize" | "packet-normalize" | "packetnormalize"
-        | "packet_normalize" | "fixed-cell" | "fixed_cell" | "cell" => Some(WireShape::FixedCell),
-        _ => None,
-    }
-}
-
 /// The single wire image `dynamic` mode freezes at connect time (TODO-1059).
 ///
 /// Once the connection is established the image never changes: escalation may
@@ -92,7 +75,7 @@ pub struct StealthConfig {
     /// Applies to the next-session cursor only.
     pub fingerprint_rotation_mode: RotationMode,
     /// Wire-image shape for stealth padding (TODO-1052): `PersonaTrace`
-    /// replays captured persona length classes, `FixedCell` normalizes to
+    /// pads to the packet sizes of the persona's browser, `FixedCell` normalizes to
     /// `normalize_target_size`. Only reachable through stealth modes; `off`
     /// and `performance` install no ledger and add zero stealth bytes.
     pub wire_shape: WireShape,
@@ -101,8 +84,6 @@ pub struct StealthConfig {
     pub wire_cap_bytes_per_sec: u64,
     /// Shared wire byte budget: maximum stealth bytes in one drain burst.
     pub wire_cap_bytes_per_burst: u64,
-    /// Maximum padding size in bytes.
-    pub max_padding_size: usize,
     /// Next-session persona rotation interval in seconds (TODO-1056).
     /// Bounds the cursor advance rate only — never a handshake timer.
     pub fingerprint_rotation_interval: u64,
@@ -132,14 +113,6 @@ pub struct StealthConfig {
     pub use_qpack_headers: bool,
     /// Target packet size in bytes for PacketNormalize padding strategy (0 = disabled).
     pub normalize_target_size: usize,
-    /// Emit cover PING frames post-handshake (TODO-1054). When set, the
-    /// persona trace inside the wire ledger decides when a PING is due and
-    /// how long its datagram is — this is a policy switch, not a cadence.
-    pub enable_cover_ping: bool,
-    /// Deprecated: the fixed interval grid was removed in TODO-1054. The
-    /// key still parses for config compatibility but its value is ignored —
-    /// `enable_cover_ping` alone selects trace-driven emission vs. none.
-    pub cover_ping_interval_ms: u64,
 }
 
 /// FEC operation modes.
@@ -184,45 +157,8 @@ impl StealthConfig {
     }
 
     #[doc(hidden)]
-    pub fn transport_padding_max_override(&self, environment: &EnvSnapshot) -> Option<usize> {
-        Self::env_parse_first(
-            environment,
-            ["QUICFUSCATE_STEALTH_PADDING_MAX", "QUICFUSCATE_STEALTH_MAX_PADDING"],
-        )
-    }
-
-    #[doc(hidden)]
-    pub fn transport_wire_shape_override(&self, environment: &EnvSnapshot) -> Option<WireShape> {
-        environment.first_with(
-            ["QUICFUSCATE_STEALTH_PADDING_STRATEGY", "QUICFUSCATE_PADDING_STRATEGY"],
-            parse_wire_shape_value,
-        )
-    }
-
-    #[doc(hidden)]
     pub fn transport_jitter_override_us(&self, environment: &EnvSnapshot) -> Option<u32> {
         Self::env_parse_first(environment, ["QUICFUSCATE_STEALTH_JITTER_US"])
-    }
-
-    #[doc(hidden)]
-    pub fn transport_adaptive_granularity_override(
-        &self,
-        environment: &EnvSnapshot,
-    ) -> Option<u16> {
-        Self::env_parse_first(environment, ["QUICFUSCATE_STEALTH_ADAPTIVE_GRAN"])
-    }
-
-    #[doc(hidden)]
-    pub fn transport_mimic_bias_override(&self, environment: &EnvSnapshot) -> Option<u8> {
-        environment.first_with(["QUICFUSCATE_STEALTH_MIMIC_BIAS"], |value| {
-            match value.to_ascii_lowercase().as_str() {
-                "1" | "very_small" | "safari" => Some(1),
-                "2" | "small" | "firefox" => Some(2),
-                "4" | "mobile" | "android" => Some(4),
-                "3" | "default" | "chromium" | "chrome" | "edge" => Some(3),
-                _ => None,
-            }
-        })
     }
 
     /// Creates Stealth mode - balanced features with minimal overhead (sweetspot).
@@ -246,7 +182,6 @@ impl StealthConfig {
             wire_shape: WireShape::PersonaTrace,
             wire_cap_bytes_per_sec: 65536,
             wire_cap_bytes_per_burst: 16384,
-            max_padding_size: 86, // Slightly higher for better smoothing
             fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: true,
@@ -264,8 +199,6 @@ impl StealthConfig {
             normalize_target_size: 0,
             // Cover PING: enabled in Stealth mode — the persona trace
             // decides when a ping is due (TODO-1054), no fixed interval.
-            enable_cover_ping: true,
-            cover_ping_interval_ms: 0,
         }
     }
 
@@ -291,7 +224,6 @@ impl StealthConfig {
             wire_shape: WireShape::PersonaTrace,
             wire_cap_bytes_per_sec: 65536,
             wire_cap_bytes_per_burst: 16384,
-            max_padding_size: 256,
             fingerprint_rotation_interval: 120, // next-session cursor cadence (never mid-connection)
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: true,
@@ -306,8 +238,6 @@ impl StealthConfig {
             normalize_target_size: 1200,
             // Cover PING: enabled — the persona trace decides when a ping
             // is due (TODO-1054), no fixed interval.
-            enable_cover_ping: true,
-            cover_ping_interval_ms: 0,
         }
     }
 
@@ -375,7 +305,6 @@ impl StealthConfig {
             wire_shape: WireShape::PersonaTrace,
             wire_cap_bytes_per_sec: 0,
             wire_cap_bytes_per_burst: 0,
-            max_padding_size: 0,
             fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: false,
@@ -389,8 +318,6 @@ impl StealthConfig {
             enable_http3_masquerading: false,
             use_qpack_headers: false,
             normalize_target_size: 0,
-            enable_cover_ping: false,
-            cover_ping_interval_ms: 0,
         }
     }
 
@@ -412,7 +339,6 @@ impl StealthConfig {
             wire_cap_bytes_per_sec: 0,
             wire_cap_bytes_per_burst: 0,
             // Inert until padding is switched on.
-            max_padding_size: 256,
             fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: false,
@@ -426,8 +352,6 @@ impl StealthConfig {
             enable_http3_masquerading: false,
             use_qpack_headers: false,
             normalize_target_size: 0,
-            enable_cover_ping: false,
-            cover_ping_interval_ms: 0,
         }
     }
 
@@ -459,7 +383,6 @@ impl StealthConfig {
             wire_shape: WireShape::PersonaTrace,
             wire_cap_bytes_per_sec: 0,
             wire_cap_bytes_per_burst: 0,
-            max_padding_size: 0,
             fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             // DNS over HTTPS: ON in Performance per spec (Cloudflare)
@@ -473,8 +396,6 @@ impl StealthConfig {
             dynamic_wire_image: DynamicWireImage::Stealth,
             maybenot_machine: None,
             normalize_target_size: 0,
-            enable_cover_ping: false,
-            cover_ping_interval_ms: 0,
         }
     }
 

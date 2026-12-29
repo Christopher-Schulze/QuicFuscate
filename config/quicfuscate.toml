@@ -208,7 +208,7 @@ mode = "dynamic"
 #                 the same thing.
 # The individual shape keys below (enable_traffic_padding,
 # enable_timing_obfuscation, enable_protocol_mimicry, padding_strategy,
-# max_padding_size, normalize_target_size, enable_http3_masquerading,
+# normalize_target_size, enable_http3_masquerading,
 # use_qpack_headers) are inert under mode = "dynamic" - the image
 # preset owns the whole wire shape, and a warning names every ignored key. They
 # apply to all other modes.
@@ -266,8 +266,8 @@ mode = "dynamic"
 # doh_provider = "https://cloudflare-dns.com/dns-query"
 
 # Wire shape configuration (TODO-1052): one shared byte budget pays for
-# padding, cover PINGs, chaff, and FEC repairs. Shape options:
-# "persona-trace" (replay the captured browser length classes) or
+# padding, cover, and FEC repairs. Shape options:
+# "persona-trace" (pad to the packet sizes of the browser) or
 # "fixed-cell" (pad to normalize_target_size). Legacy spellings
 # ("random", "fixed", "adaptive", "browser_mimic", "normalize",
 # "packet_normalize") still parse and map onto these two shapes.
@@ -276,7 +276,6 @@ mode = "dynamic"
 # 0 means "not configured" and inherits the stealth default (65536/16384).
 # wire_cap_bytes_per_sec = 65536
 # wire_cap_bytes_per_burst = 16384
-# max_padding_size = 86  # must be above 0 with padding on; the wire budget sets the real limit
 
 # Maybenot wire defense (TODO-1061): an operator-pinned serialized
 # `maybenot` machine (base64 zlib string, e.g. produced by maybenot-gen).
@@ -286,7 +285,7 @@ mode = "dynamic"
 # holds pure ACK output. No machine loads by default, `off` and
 # `performance` ignore the key, and invalid strings disable the adapter
 # (fail closed, warning logged). `stealth` and `Stealth MAX` keep the
-# persona trace until a simulator run justifies a specific machine.
+# persona sizes until a simulator run justifies a specific machine.
 # maybenot_machine = "02eNpjYEAHjOgCAAA0AAI="
 
 # Custom cover targets are configured via reality_cover_targets above.

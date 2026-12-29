@@ -198,8 +198,6 @@ pub struct Connection {
     pub(super) admitted_batch_control_indices: Vec<usize>,
     /// Ledger bytes reserved by unsealed packets in the open batch.
     pub(super) admitted_batch_wire_reserved: u64,
-    /// When set, the next short-header packet is padded so its sealed length matches.
-    pub(super) pad_short_header_to: Option<usize>,
     /// Shared wire byte budget for repairs, padding, and cover traffic
     /// (TODO-1052). `None` on `off`/`performance` profiles - the connection
     /// adds zero stealth bytes. Installed by the owning runtime from
@@ -252,7 +250,6 @@ pub(crate) struct AdmittedShortHeader {
     pub(super) staged_terminal_close: bool,
     pub(super) staged_ack: Option<StagedApplicationAck>,
     pub(super) staged_probe_index: Option<usize>,
-    pub(super) staged_pad_target: bool,
     pub(super) staged_wire_spend: u64,
     pub(super) emitted_chaff: bool,
     pub(super) wrote_ack_eliciting: bool,

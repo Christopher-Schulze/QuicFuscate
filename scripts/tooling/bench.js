@@ -81,7 +81,7 @@ export const BENCHMARKS = {
   stealth: {
     summary: "Padding decision and Brain policy",
     target: REGRESSION,
-    cells: ["transport_stealth_padding_decision/", "brain_apply_policy/", "brain_packet_observer/"],
+    cells: ["stealth_padding_choice/", "brain_apply_policy/", "brain_packet_observer/"],
   },
   fingerprint: {
     summary: "Raw-IP fingerprint normalizer, fails on any allocation",

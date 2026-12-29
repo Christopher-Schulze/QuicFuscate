@@ -92,7 +92,6 @@ mod tests {
         config.stealth.mode = qf_engine_types::StealthMode::Manual;
         config.stealth.reality_cover_targets = Some(vec!["cover.example".to_string()]);
         config.stealth.enable_traffic_padding = Some(true);
-        config.stealth.max_padding_size = Some(512);
         let result = init_subsystems_with_runtime(&config, None);
         assert!(result.is_ok(), "init_subsystems with Manual mode must succeed");
     }

@@ -743,8 +743,6 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 
 | Variable | Default | Effect |
 |---|---|---|
-| `QUICFUSCATE_STEALTH_PADDING_MAX` | `max_padding_size` | Maximum padding of one packet in bytes |
-| `QUICFUSCATE_STEALTH_MAX_PADDING` | none | Old alias of the row above |
 | `QUICFUSCATE_STEALTH_JITTER_US` | mode value: 750, or 3000 with rotation | Maximum per-packet jitter in microseconds, 0 turns it off. Also delays cover records. |
 | `QUICFUSCATE_ACK_THRESHOLD` | transport value | Fixed ACK threshold. Locks the Brain out of ACK control. |
 | `QUICFUSCATE_ACK_MAX_DELAY_MS` | transport value | Fixed maximum ACK delay. Locks the Brain out of ACK control. |
@@ -940,8 +938,6 @@ These names are in the source, but setting them changes nothing in a product bui
 
 | Variable | State |
 |---|---|
-| `QUICFUSCATE_STEALTH_PADDING_STRATEGY`, `QUICFUSCATE_PADDING_STRATEGY` | Accepted, but the wire budget takes its shape from `stealth.padding_strategy` |
-| `QUICFUSCATE_STEALTH_ADAPTIVE_GRAN`, `QUICFUSCATE_STEALTH_MIMIC_BIAS` | Tune old padding strategies that no mode selects |
 | `QUICFUSCATE_TLS_CH_OVERRIDE_TEMPLATE` | No TLS provider supports the override |
 
 ## Telemetry
@@ -1474,7 +1470,6 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 | Wire shape | none | none | `persona-trace` | `persona-trace` | `persona-trace` | `persona-trace` when padding is on |
 | Wire cap per second / per burst (bytes) | 0 / 0 | 0 / 0 | 65536 / 16384 | 65536 / 16384 | 65536 / 16384 | 0 / 0 |
 | Timing obfuscation | off | off | on, up to 750 us | on, up to 3000 us | on, up to 750 us | off |
-| Cover PING | off | off | on | on | on | off |
 | Cover targets | none | none | none | built-in CDN list | none | none |
 | Persona rotation (next session) | off | off | off | all profiles, 120 s | off | off |
 | DoH | off | on | on | on | on | off |
@@ -1486,8 +1481,8 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 
 `StealthSection::to_runtime_config` is the only projection. It starts from the mode preset and replaces a value only if its key is written in `[stealth]` or `[fingerprint_rotation]`. CLI flags are written into these keys before the projection. CLI client and server, configuration reload, engine client and server, desktop app, circuit hops and a mode change at runtime all use it.
 
-- `mode = "off"` alone is valid, and `mode = "stealth"` or `"Stealth MAX"` alone has padding, timing and cover PING.
-- In `dynamic` the frozen image owns the packet shape. `enable_http3_masquerading`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `padding_strategy`, `max_padding_size` and `normalize_target_size` have no effect there. A warning names the written ones.
+- `mode = "off"` alone is valid, and `mode = "stealth"` or `"Stealth MAX"` alone has padding and timing.
+- In `dynamic` the frozen image owns the packet shape. `enable_http3_masquerading`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `padding_strategy` and `normalize_target_size` have no effect there. A warning names the written ones.
 - An empty list is a written value: `reality_cover_targets = []` turns the built-in targets of `Stealth MAX` off.
 - A key that contradicts the mode, such as `enable_traffic_padding = true` in `performance`, is an error.
 
@@ -1497,7 +1492,7 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 
 | File names only | New behavior |
 |---|---|
-| `mode = "stealth"` | Padding, timing and cover PING are now on |
+| `mode = "stealth"` | Padding and timing are now on |
 | `mode = "Stealth MAX"` | In addition the built-in cover targets and the rotation through all profiles every 120 s are on, and timing goes up to 3000 us |
 | `mode = "performance"` | Protocol mimicry is off. The wire image is unchanged |
 | `mode = "manual"` | Masquerading, QPACK, mimicry and DoH are now off. Write the ones you need |
@@ -1522,37 +1517,33 @@ To keep the old image, write the keys, for example `enable_traffic_padding = fal
 
 | `dynamic_wire_image` | Effect |
 |---|---|
-| `stealth` (default) | Persona-trace padding, timing, cover PING, cover requests and WebTransport cover from the first 1-RTT packet |
+| `stealth` (default) | Persona-trace padding, timing, cover requests and WebTransport cover from the first 1-RTT packet |
 | `performance` | No padding, timing or cover. FEC stays inside QUIC packets. Payload stays on standard AES-GCM. A wire ledger with the default cap is still installed, so FEC repairs are capped |
 
 The thin image is not `mode = "performance"`. Only that mode uses the AEGIS payload.
 
 ### Stealth Wire Budget and Padding
 
-One `BudgetLedger` per connection pays for FEC repairs, padding, cover PING and persona headers.
+One `BudgetLedger` per connection pays for FEC repairs, padding, keepalive PING and persona headers.
 
 - Windows: `wire_cap_bytes_per_sec` in one second, `wire_cap_bytes_per_burst` in 200 ms. Unused budget is not carried over.
+- Repairs may exceed both caps by what the protected traffic earned them, see "FEC Repairs and the Wire Budget".
 - A cap of `0` means "not configured" and inherits 65536 and 16384. It does not disable the ledger.
 - The ledger exists when padding is enabled, and always in `dynamic`. Without a ledger, spend requests are always granted.
 - While FEC is active, half of each window belongs to repairs, see "FEC Repairs and the Wire Budget".
-- A denied repair is not sent. A denied PING is skipped. A denied pad sends the packet at its natural length.
+- A denied repair is not sent. A denied keepalive is skipped. A denied pad sends the packet at its natural length.
 - The transport reserves padding for an unsealed batch and debits it only after a successful seal.
 
 | `padding_strategy` | Behavior |
 |---|---|
-| `persona-trace` | Pads to the next captured length class: 40, 525 or 1258 bytes (Firefox 1252). No random range |
-| `fixed-cell` | Pads each 1-RTT packet to `normalize_target_size`, which must be in `1200..=65527`. The key is rejected with any other shape |
+| `persona-trace` | Pads to the next size that the browser sends: 40, 525 or 1258 bytes of UDP payload (Firefox 1252) |
+| `fixed-cell` | Pads each 1-RTT packet, counted as UDP payload, to `normalize_target_size`, which must be in `1200..=65527`. The key is rejected with any other shape |
 
 Old names still parse: `random`, `adaptive` and `browser_mimic` map to `persona-trace`; `fixed`, `normalize` and `packet_normalize` map to `fixed-cell`.
 
-`max_padding_size` must be greater than zero when padding is on, but it no longer limits padding. The ledger and the free space in the datagram are the only limits.
+The ledger and the free space in the datagram are the only limits of padding.
 
-Trace sources: Chromium is a wire capture, Firefox uses documented source constants, Safari is an unverified catalog entry.
-
-Known limits:
-
-- Padding compares the plaintext length with classes that were measured as UDP payload. The emitted packet is larger than the class by header, packet number and tag.
-- A cover PING can be charged twice, and failed cover is not refunded (TODO-1104, TODO-1105).
+Size sources: Chromium is a wire capture, Firefox uses documented source constants, Safari is unverified. Cover of the HTTP/3 layer is charged by an estimate and not refunded when it fails (TODO-1105).
 
 Metrics: `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`.
 
@@ -1603,7 +1594,7 @@ This is a separate, stronger and costly defense in `[transport.traffic_analysis]
 - Real data, ACKs, control, recovery and MTU probes always go first and use up a due slot. Missed slots are not repeated in a burst.
 - Only STREAM and DATAGRAM traffic keeps the scheduler active. After `idle_timeout_ms` it ramps down. Real traffic starts it again.
 - At most one chaff packet waits. Congestion delays it.
-- Rate and size of the defense are its own budget. The wire ledger neither pays nor limits it, and the persona cover PING stays silent while a defense is active.
+- Rate and size of the defense are its own budget. The wire ledger neither pays nor limits it.
 - The estimated maximum rate is logged when a policy is enabled.
 
 `[transport.qkey_traffic_analysis_ceiling]` limits what a QKey may request. A request has no effect until the encrypted bearer authentication succeeds. `[transport.intelligent_traffic_analysis_ceiling]` is parsed and validated, but no production code raises the level during a connection.
@@ -1621,14 +1612,13 @@ This is a separate, stronger and costly defense in `[transport.traffic_analysis]
 
 | Layer | When | Details |
 |---|---|---|
-| Cover PING | `stealth`, `Stealth MAX`, `dynamic` stealth image, with a persona-trace ledger | Replays the client send schedule of the persona trace. A denied slot is lost. After the trace ends, PING stops |
 | Idle keepalive | All modes | One PING after half the idle timeout without peer activity. Counted in `quicfuscate_cover_ping_idle_keepalive_total`. It is not mimicry |
 | HTTP/3 cover request | Client, masquerade on, not in `off`, `performance` or the thin `dynamic` image | Every 5 s one weighted request such as `/`, `/favicon.ico` or `/css/main.css` with persona headers |
 | WebTransport cover | Client, `Stealth MAX` or `dynamic` stealth image | One session per connection. See [WebTransport Cover Session](#webtransport-cover-session) |
 
 The authority of a cover request is a cover target, or `cdn.cloudflare.com` when none is set. The request still goes to the connected peer. It never opens a connection to that host.
 
-`cover_ping_interval_ms` still parses in the standalone parser and is ignored. HTTP/3 Server Push cover is removed. `enable_server_push_cover = true` is an error in the standalone parser, and the engine schema has no such key.
+The capture of a real browser shows no packet of its own after the handshake: it sends requests, answers server data with ACKs and is silent while idle. So the client sends no cover PING. `circuit.hops.policy.enable_cover_ping` of older releases is ignored with a warning. HTTP/3 Server Push cover is removed. `enable_server_push_cover = true` is an error in the standalone parser, and the engine schema has no such key.
 
 ### StealthBrain Runtime Control
 
@@ -2027,7 +2017,7 @@ A circuit sends the tunnel through one or more relays to an exit. Every hop is a
 | `qkey_token_ref` | none | `env:NAME`, `file:PATH` or `keychain:service/account` (macOS) |
 | `role` | `exit` | `relay` for all hops except the last, which must be `exit` |
 | `connect_timeout_ms`, `idle_timeout_ms` | 10000, 30000 | Above 0 |
-| `policy.persona`, `policy.fec_mode`, `policy.enable_traffic_padding`, `policy.enable_timing_obfuscation`, `policy.enable_cover_ping` | inherit | Per-hop override. FEC is off on relay hops unless set |
+| `policy.persona`, `policy.fec_mode`, `policy.enable_traffic_padding`, `policy.enable_timing_obfuscation` | inherit | Per-hop override. FEC is off on relay hops unless set |
 
 - Endpoints, QKey IDs and token references must be unique inside a circuit.
 - Tokens are resolved at runtime. They are never written to diagnostics or exports.
@@ -2571,6 +2561,8 @@ A QUIC packet that carries only bulk data is sent without FEC. Large UDP packets
 Stealth modes with a shared wire budget ask it before a repair is computed. A repair that the budget cannot pay is not coded and counts in `quicfuscate_fec_repairs_budget_dropped_total`. `off` and `performance` have no such budget.
 
 While FEC is active, padding and cover leave half of each window to repairs. What repairs do not use returns to padding in the course of the same window.
+
+In addition every protected packet earns half of its size for repairs, at most one burst cap in advance. So the repair rate can follow the loss on a busy link, where the fixed caps alone would pay for too few. Earned bytes never pay for padding or cover.
 
 The charge covers the whole QUIC packet that carries an encrypted repair.
 

@@ -68,7 +68,6 @@ export interface CircuitHopPolicy {
   fecMode?: "off" | "auto";
   enableTrafficPadding?: boolean;
   enableTimingObfuscation?: boolean;
-  enableCoverPing?: boolean;
 }
 
 export interface CircuitDiversityPolicy {

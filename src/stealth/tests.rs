@@ -195,52 +195,6 @@ fn wire_shape_serde_roundtrip() {
 }
 
 #[test]
-fn legacy_padding_spellings_map_to_wire_shapes() {
-    // Legacy strategy names must keep parsing and collapse onto the two
-    // TODO-1052 shapes. The env override path exercises the same mapper.
-    use qf_common::env_utils::EnvSnapshot;
-    fn shape(env_value: &str) -> Option<super::WireShape> {
-        let env = EnvSnapshot::from_pairs([("QUICFUSCATE_STEALTH_PADDING_STRATEGY", env_value)]);
-        StealthConfig::off().transport_wire_shape_override(&env)
-    }
-    use super::WireShape;
-    assert_eq!(shape("random"), Some(WireShape::PersonaTrace));
-    assert_eq!(shape("adaptive"), Some(WireShape::PersonaTrace));
-    assert_eq!(shape("browser-mimic"), Some(WireShape::PersonaTrace));
-    assert_eq!(shape("persona-trace"), Some(WireShape::PersonaTrace));
-    assert_eq!(shape("fixed"), Some(WireShape::FixedCell));
-    assert_eq!(shape("packet-normalize"), Some(WireShape::FixedCell));
-    assert_eq!(shape("fixed-cell"), Some(WireShape::FixedCell));
-    assert_eq!(shape("unknown"), None);
-}
-
-#[test]
-fn cover_ping_policy_gate_has_no_interval_grid() {
-    let optimization = Arc::new(OptimizationManager::new());
-    let crypto = Arc::new(CryptoManager::new());
-    let mut cfg = StealthConfig::stealth();
-    // TODO-1054: the interval value is deprecated — only the enable flag
-    // matters. The persona trace inside the wire ledger owns the cadence.
-    cfg.cover_ping_interval_ms = 20;
-    let manager = StealthManager::new(cfg, optimization, crypto);
-
-    assert!(manager.cover_ping_enabled(), "stealth preset keeps the cover policy on");
-    // Repeated calls never toggle: there is no countdown left to consult.
-    assert!(manager.cover_ping_enabled());
-    std::thread::sleep(std::time::Duration::from_millis(25));
-    assert!(manager.cover_ping_enabled());
-}
-
-#[test]
-fn cover_ping_disabled_when_config_off() {
-    let optimization = Arc::new(OptimizationManager::new());
-    let crypto = Arc::new(CryptoManager::new());
-    let manager = StealthManager::new(StealthConfig::off(), optimization, crypto);
-    // off() preset has enable_cover_ping = false
-    assert!(!manager.cover_ping_enabled(), "off preset must never fire cover ping");
-}
-
-#[test]
 fn fixed_cell_is_distinct_wire_shape() {
     // FixedCell is a distinct WireShape variant and can be set and read back on
     // StealthConfig without aliasing PersonaTrace.

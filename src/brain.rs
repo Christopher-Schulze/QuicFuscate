@@ -688,7 +688,7 @@ mod time_source_tests {
         // connection froze. The Brain must leave every bit of it alone.
         let mut conn = test_connection_with(4460, 4461, |cfg| {
             cfg.set_stealth_timing(true, 750);
-            cfg.set_stealth_padding(true, 4, 86);
+            cfg.set_stealth_padding(true);
         });
 
         // Feed sensors so the policy has real input to steer on.
@@ -702,7 +702,6 @@ mod time_source_tests {
         assert!(conn.stealth_timing_enabled_for_test());
         assert_eq!(conn.stealth_timing_max_jitter_us_for_test(), 750);
         assert!(conn.stealth_padding_enabled_for_test());
-        assert_eq!(conn.stealth_padding_strategy_for_test(), 4);
 
         // A clean connection without shaping stays unshaped, too.
         let mut thin = test_connection(4462, 4463);
@@ -712,7 +711,7 @@ mod time_source_tests {
     }
 
     /// TODO-1060 acceptance: a thousand policy ticks under shifting loss,
-    /// ECN and reorder pressure must never move the frozen padding strategy
+    /// ECN and reorder pressure must never move the frozen padding
     /// or the framing.
     #[test]
     fn thousand_ticks_under_shifting_loss_never_change_shape() {
@@ -724,7 +723,7 @@ mod time_source_tests {
         let brain = StealthBrain::new(StealthBrainConfig::default());
         let mut conn = test_connection_with(4474, 4475, |cfg| {
             cfg.set_stealth_timing(true, 900);
-            cfg.set_stealth_padding(true, 3, 96);
+            cfg.set_stealth_padding(true);
         });
 
         let mut pn = 0u64;
@@ -746,7 +745,6 @@ mod time_source_tests {
         assert!(conn.stealth_timing_enabled_for_test());
         assert_eq!(conn.stealth_timing_max_jitter_us_for_test(), 900);
         assert!(conn.stealth_padding_enabled_for_test());
-        assert_eq!(conn.stealth_padding_strategy_for_test(), 3);
     }
 
     #[test]

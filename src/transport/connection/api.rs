@@ -413,11 +413,6 @@ impl Connection {
         self.dgram_send_parts(&[], buf)
     }
 
-    /// Pad the next short-header packet so its sealed length is `target` when it fits.
-    pub(crate) fn set_short_header_pad_target(&mut self, target: usize) {
-        self.pad_short_header_to = Some(target);
-    }
-
     /// Bound on queued FEC frames per direction. Repairs beyond it are dropped:
     /// they are expendable, application data is not.
     pub(crate) const MAX_QUEUED_FEC_FRAMES: usize = 256;
@@ -968,12 +963,6 @@ impl Connection {
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn stealth_padding_enabled_for_test(&self) -> bool {
         self.config.stealth_padding_enabled
-    }
-
-    /// Active stealth padding strategy ID (test accessor).
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn stealth_padding_strategy_for_test(&self) -> u8 {
-        self.config.stealth_padding_strategy
     }
 
     /// Current Brain runtime permission set (test accessor).

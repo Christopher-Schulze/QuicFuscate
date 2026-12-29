@@ -30,21 +30,9 @@ impl Config {
         self.initial_token = token;
     }
 
-    /// Configures stealth padding (strategy: 0=off, 1=random, 2=fixed, 3=adaptive, 4=browser-mimic, 5=packet-normalize).
-    pub fn set_stealth_padding(&mut self, enabled: bool, strategy: u8, max_size: usize) {
+    /// Pads 1-RTT packets to the sizes that the wire budget of the connection allows.
+    pub fn set_stealth_padding(&mut self, enabled: bool) {
         self.stealth_padding_enabled = enabled;
-        self.stealth_padding_strategy = strategy;
-        self.stealth_padding_max_size = max_size;
-    }
-
-    /// Sets the padding application rate (0-100%).
-    pub fn set_stealth_padding_rate(&mut self, rate: u8) {
-        self.stealth_padding_rate = rate.min(100);
-    }
-
-    /// Sets the PacketNormalize target size (strategy 5). 0 = disabled.
-    pub fn set_stealth_normalize_target(&mut self, target_size: usize) {
-        self.stealth_normalize_target_size = target_size;
     }
 
     /// Configures stealth timing jitter injection.
@@ -56,19 +44,6 @@ impl Config {
     /// Sets the timing obfuscation rate (0-100%).
     pub fn set_stealth_timing_rate(&mut self, rate: u8) {
         self.stealth_timing_rate = rate.min(100);
-    }
-
-    /// Sets the adaptive padding granularity in bytes (minimum 1).
-    pub fn set_stealth_adaptive_granularity(&mut self, gran: u16) {
-        self.stealth_adaptive_granularity = if gran == 0 { 1 } else { gran };
-    }
-
-    /// Sets the browser mimic bias code (1=Safari, 2=Firefox, 3=Chromium, 4=Android).
-    pub fn set_stealth_mimic_bias(&mut self, bias: u8) {
-        self.stealth_mimic_bias = match bias {
-            1..=4 => bias,
-            _ => 3,
-        };
     }
 
     /// Sets ACK-eliciting threshold (packets) before emitting ACK.

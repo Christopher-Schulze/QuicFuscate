@@ -285,41 +285,24 @@ fn bench_rng_fill(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------------------
-// Transport: QUIC stealth padding decision logic
+// Stealth: choice of the padding of one packet
 // ---------------------------------------------------------------------------
-fn bench_transport_stealth_padding_decision(c: &mut Criterion) {
-    use quicfuscate::transport::bench_paired_1rtt_connections;
-
-    let mut group = c.benchmark_group("transport_stealth_padding_decision");
+fn bench_stealth_padding_choice(c: &mut Criterion) {
+    let persona = qf_stealth::persona_packet_sizes(qf_stealth::EngineFamily::Chromium);
+    let mut group = c.benchmark_group("stealth_padding_choice");
     group.throughput(Throughput::Elements(1));
-
-    for (name, enabled, strategy, rate, granularity, mimic_bias) in [
-        ("disabled", false, 0u8, 100u8, 64u16, 3u8),
-        ("adaptive_0pct", true, 3u8, 0u8, 64u16, 3u8),
-        ("adaptive_100pct", true, 3u8, 100u8, 64u16, 3u8),
-        ("browser_mimic_100pct", true, 4u8, 100u8, 64u16, 3u8),
-        ("random_50pct", true, 1u8, 50u8, 64u16, 3u8),
-    ] {
+    for (name, sizes) in [("persona", &persona[..]), ("fixed", &[1200][..])] {
         group.bench_function(name, |bench| {
-            let mut pair = bench_paired_1rtt_connections();
-            pair.client.bench_set_stealth_padding(
-                enabled,
-                strategy,
-                256,
-                rate,
-                granularity,
-                mimic_bias,
-            );
-            let mut cur_pt_len = 64usize;
-
+            let budget = qf_stealth::WireBudget::stealth_default();
+            let now = std::time::Instant::now();
+            let mut ledger = qf_stealth::BudgetLedger::new(budget, sizes, now);
+            let mut length = 64usize;
             bench.iter(|| {
-                cur_pt_len = cur_pt_len.wrapping_add(37);
-                let current = 64 + (cur_pt_len & 1023);
-                black_box(pair.client.bench_compute_stealth_padding(black_box(current), 256));
+                length = 64 + (length + 37) % 1200;
+                black_box(ledger.padding(black_box(length), 1500, 0, now));
             });
         });
     }
-
     group.finish();
 }
 
@@ -789,7 +772,7 @@ criterion_group!(
     bench_varint,
     bench_rng_fill,
     bench_pkt_num_encode,
-    bench_transport_stealth_padding_decision,
+    bench_stealth_padding_choice,
     bench_transport_retry_receive,
     bench_transport_connection_id_set,
     bench_connection_1rtt_send_recv,

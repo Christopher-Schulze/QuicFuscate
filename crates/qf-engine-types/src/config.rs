@@ -23,13 +23,14 @@ use crate::{
     TransportConfig,
 };
 
-/// Keys of release 0.6.1 that never had an effect and are gone. A file that still
+/// Keys of release 0.6.1 that are gone because they had no use. A file that still
 /// contains them has to start.
 const REMOVED_KEYS: &[&str] = &[
     "nat_traversal",
     // Written by the admin panel up to 0.6.1.
     "adaptive_fec",
     "stealth.use_tls_cover",
+    "stealth.max_padding_size",
     "fec.initial_mode",
     "fec.window_excellent",
     "fec.window_good",
@@ -37,26 +38,34 @@ const REMOVED_KEYS: &[&str] = &[
     "fec.window_poor",
     "fec.enable_partial",
     "fec.enable_pid",
+    "circuit.hops.policy.enable_cover_ping",
 ];
 
+/// Remove the key at `path` from a table, or from every table of an array.
+fn remove_key(value: &mut toml::Value, path: &str) -> bool {
+    match value {
+        toml::Value::Array(entries) => {
+            entries.iter_mut().fold(false, |found, entry| remove_key(entry, path) | found)
+        }
+        toml::Value::Table(table) => match path.split_once('.') {
+            Some((name, rest)) => table.get_mut(name).is_some_and(|inner| remove_key(inner, rest)),
+            None => table.remove(path).is_some(),
+        },
+        _ => false,
+    }
+}
+
 /// The file without its removed keys, or `None` if it has none.
-fn without_removed_keys(source: &str) -> Option<toml::Table> {
-    let mut table: toml::Table = source.parse().ok()?;
+fn without_removed_keys(source: &str) -> Option<toml::Value> {
+    let mut file = toml::Value::Table(source.parse().ok()?);
     let mut found = false;
     for key in REMOVED_KEYS {
-        let (section, name) = key.split_once('.').map_or((None, *key), |(s, n)| (Some(s), n));
-        let owner = match section {
-            Some(section) => table.get_mut(section).and_then(toml::Value::as_table_mut),
-            None => Some(&mut table),
-        };
-        if owner.and_then(|owner| owner.remove(name)).is_some() {
-            log::warn!(
-                "configuration key '{key}' no longer exists and never had an effect; remove it"
-            );
+        if remove_key(&mut file, key) {
+            log::warn!("configuration key '{key}' no longer exists and is ignored; remove it");
             found = true;
         }
     }
-    found.then_some(table)
+    found.then_some(file)
 }
 
 /// Complete engine configuration aggregating all subsystems.
@@ -394,8 +403,6 @@ pub struct StealthSection {
     pub wire_cap_bytes_per_sec: Option<u64>,
     /// Shared wire byte budget: stealth bytes in one drain burst.
     pub wire_cap_bytes_per_burst: Option<u64>,
-    /// Maximum padding size
-    pub max_padding_size: Option<usize>,
     /// Deprecated alias for `reality_cover_targets` (TODO-1048): entries are
     /// treated as cover-target hostnames.
     pub fronting_domains: Option<Vec<String>>,
@@ -604,7 +611,6 @@ impl StealthSection {
             ("enable_timing_obfuscation", self.enable_timing_obfuscation.is_some()),
             ("enable_protocol_mimicry", self.enable_protocol_mimicry.is_some()),
             ("padding_strategy", self.padding_strategy.is_some()),
-            ("max_padding_size", self.max_padding_size.is_some()),
             ("normalize_target_size", self.normalize_target_size.is_some()),
         ]
         .into_iter()
@@ -620,7 +626,6 @@ impl StealthSection {
             enable_timing_obfuscation: None,
             enable_protocol_mimicry: None,
             padding_strategy: None,
-            max_padding_size: None,
             normalize_target_size: None,
             ..self.clone()
         }
@@ -688,7 +693,6 @@ impl StealthSection {
         set(&mut runtime.use_qpack_headers, written.use_qpack_headers);
         set(&mut runtime.enable_traffic_padding, written.enable_traffic_padding);
         set(&mut runtime.enable_timing_obfuscation, written.enable_timing_obfuscation);
-        set(&mut runtime.max_padding_size, written.max_padding_size);
         set(
             &mut runtime.enable_network_fingerprint_normalization,
             written.enable_network_fingerprint_normalization,
@@ -746,11 +750,6 @@ impl StealthSection {
                 "stealth.normalize_target_size is only valid with padding_strategy=fixed-cell, but the shape is '{}'",
                 written.padding_strategy.as_deref().unwrap_or("persona-trace")
             )));
-        }
-        if runtime.enable_traffic_padding && runtime.max_padding_size == 0 {
-            return Err(ConfigError::Validation(
-                "stealth.max_padding_size must be > 0 when traffic padding is enabled".into(),
-            ));
         }
 
         set(&mut runtime.enable_fingerprint_rotation, rotation.enabled);
@@ -951,7 +950,6 @@ mod tests {
                 c.enable_http3_masquerading = true;
                 c.use_qpack_headers = true;
             }),
-            ("stealth", "max_padding_size = 300", true, |c| c.max_padding_size = 300),
             ("stealth", "enable_doh = false", false, |c| c.enable_doh = false),
             ("stealth", "enable_doh = true", false, |c| c.enable_doh = true),
             ("stealth", "doh_provider = \"https://doh.example/q\"", false, |c| {
@@ -1204,7 +1202,6 @@ mod tests {
         for own_mode in MODES {
             let mut settings = StealthSettings::for_mode(own_mode);
             settings.stealth.enable_protocol_mimicry = Some(false);
-            settings.stealth.max_padding_size = Some(17);
             settings.stealth.suppress_icmp_unreachable = Some(true);
             settings.fingerprint_rotation.enabled = Some(false);
             for mode in MODES.into_iter().filter(|mode| *mode != own_mode) {
@@ -1830,10 +1827,26 @@ suppress_icmp_unreachable = true
         assert!(config.alternate_circuit.is_none());
     }
 
+    #[test]
+    fn a_circuit_with_a_removed_hop_key_still_starts() {
+        let hop = |name: &str| {
+            format!(
+                "[[circuit.hops]]\nlabel = \"{name}\"\n\n[circuit.hops.policy]\nenable_traffic_padding = false\nenable_cover_ping = true\n\n"
+            )
+        };
+        let config = EngineConfig::from_toml(&(hop("entry") + &hop("exit"))).expect("old circuit");
+        let hops = config.circuit.expect("circuit").hops;
+        assert_eq!(
+            hops.iter().map(|hop| hop.label.as_str()).collect::<Vec<_>>(),
+            ["entry", "exit"]
+        );
+        assert!(hops.iter().all(|hop| hop.policy.enable_traffic_padding == Some(false)));
+    }
+
     /// Keys without an effect must not keep a server from starting after an update.
     #[test]
     fn a_file_with_removed_keys_still_starts_and_keeps_its_other_values() {
-        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\n\n[fec]\nmode = \"off\"\ninitial_mode = \"auto\"\nwindow_excellent = 0\nwindow_good = 10\nwindow_fair = 30\nwindow_poor = 50\nenable_partial = true\nenable_pid = true\n\n[adaptive_fec]\ninitial_mode = \"off\"\nforce_on = false\n";
+        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\nmax_padding_size = 0\n\n[fec]\nmode = \"off\"\ninitial_mode = \"auto\"\nwindow_excellent = 0\nwindow_good = 10\nwindow_fair = 30\nwindow_poor = 50\nenable_partial = true\nenable_pid = true\n\n[adaptive_fec]\ninitial_mode = \"off\"\nforce_on = false\n";
         let config = EngineConfig::from_toml(source).expect("removed keys are ignored");
         assert_eq!(config.connection.remote, "127.0.0.1:4433");
         assert_eq!(config.stealth.mode, StealthMode::Performance);

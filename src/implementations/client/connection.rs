@@ -626,9 +626,6 @@ impl ClientConnection {
         if let Some(enabled) = policy.enable_timing_obfuscation {
             resolved.enable_timing_obfuscation = enabled;
         }
-        if let Some(enabled) = policy.enable_cover_ping {
-            resolved.enable_cover_ping = enabled;
-        }
         resolved.validate().map_err(|error| {
             EngineError::Config(format!("Invalid per-hop stealth policy: {error}"))
         })?;
@@ -932,7 +929,6 @@ mod tests {
         );
 
         let sc = ClientConnection::build_stealth_config(&config).unwrap();
-        assert!(sc.max_padding_size > 0);
         assert_eq!(sc.mode, crate::stealth::StealthMode::Dynamic);
         assert!(sc.reality_cover_targets.is_empty());
         assert!(config.stealth.uses_utls());
@@ -1110,9 +1106,12 @@ mod tests {
             let mut policy = qf_engine_types::HopPolicyOverrides::default();
             assert_eq!(ClientConnection::apply_hop_stealth_policy(&base, &policy).unwrap(), base);
 
-            policy.enable_cover_ping = Some(false);
+            policy.enable_timing_obfuscation = Some(false);
             let hop = ClientConnection::apply_hop_stealth_policy(&base, &policy).unwrap();
-            assert_eq!(hop, crate::stealth::StealthConfig { enable_cover_ping: false, ..base });
+            assert_eq!(
+                hop,
+                crate::stealth::StealthConfig { enable_timing_obfuscation: false, ..base }
+            );
         }
     }
 
@@ -1145,7 +1144,6 @@ mod tests {
             fec_mode: Some(qf_engine_types::FecMode::Off),
             enable_traffic_padding: Some(false),
             enable_timing_obfuscation: Some(true),
-            enable_cover_ping: Some(false),
         };
 
         let resolved = ClientConnection::apply_hop_stealth_policy(&base, &policy)
@@ -1156,7 +1154,6 @@ mod tests {
         assert!(resolved.fingerprint_rotation_profiles.is_empty());
         assert!(!resolved.enable_traffic_padding);
         assert!(resolved.enable_timing_obfuscation);
-        assert!(!resolved.enable_cover_ping);
 
         let fec = ClientConnection::build_hop_fec_config(&EngineConfig::default(), &policy, 0, 1)
             .expect("valid per-hop FEC policy");

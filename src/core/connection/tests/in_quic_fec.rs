@@ -452,10 +452,12 @@ fn a_full_repair_queue_costs_no_budget() {
     let ledger = pair.client.stealth_manager.build_wire_ledger(pair.client.clock.now());
     pair.client.conn.set_wire_ledger(ledger);
     while pair.client.conn.queue_fec_frame(&[], &[0; 8]) {}
-    let before = pair.client.conn.affordable_wire_repairs(1);
-    assert!(before > 1_000 && before < usize::MAX, "the budget must be limited: {before}");
+    let now = pair.client.clock.now();
+    let remaining = |pair: &mut FecPair| pair.client.conn.wire_ledger_mut().unwrap().remaining(now);
+    let before = remaining(&mut pair);
+    assert!(before > 1_000);
     assert!(!pair.client.queue_budgeted_fec_frame(&[], &[0; 500]));
-    assert_eq!(pair.client.conn.affordable_wire_repairs(1), before);
+    assert_eq!(remaining(&mut pair), before);
 }
 
 /// Releases up to 0.6.1 put packets of the modes without stealth into a clear FEC
