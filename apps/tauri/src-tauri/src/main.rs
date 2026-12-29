@@ -1385,22 +1385,6 @@ fn build_client_engine_config_with_circuit(
             "dynamic" => quicfuscate::engine::StealthMode::Dynamic,
             _ => quicfuscate::engine::StealthMode::Dynamic,
         };
-        if cfg.stealth.mode == quicfuscate::engine::StealthMode::Off {
-            cfg.stealth.use_utls = false;
-            cfg.stealth.enable_http3_masquerading = false;
-            cfg.stealth.use_tls_cover = false;
-            cfg.stealth.use_qpack_headers = false;
-            cfg.stealth.enable_traffic_padding = false;
-            cfg.stealth.enable_timing_obfuscation = false;
-            cfg.stealth.enable_protocol_mimicry = false;
-            cfg.stealth.enable_doh = false;
-            cfg.stealth.doh_provider.clear();
-            cfg.stealth.max_padding_size = 0;
-            cfg.stealth.reality_cover_targets.clear();
-            cfg.stealth.enable_network_fingerprint_normalization = false;
-            cfg.stealth.normalize_target_size = 0;
-            cfg.fingerprint_rotation.enabled = false;
-        }
     }
     if let Some(ref fec) = qk.fec {
         let mode = fec.trim().to_ascii_lowercase();
@@ -1417,10 +1401,10 @@ fn build_client_engine_config_with_circuit(
         cfg.connection.sni = endpoint_host;
         // TODO-1048: the cover-SNI pool maps onto reality_cover_targets; the
         // client rotates through names the hop legitimately serves or relays.
-        cfg.stealth.reality_cover_targets = match policy {
+        cfg.stealth.reality_cover_targets = Some(match policy {
             CoverSniPolicy::Fixed(domain) => vec![domain],
             CoverSniPolicy::AutoRotating(pool) => pool,
-        };
+        });
     }
 
     if let Some(raw_override) = sni_override {
@@ -1429,7 +1413,7 @@ fn build_client_engine_config_with_circuit(
             let normalized = normalize_sni_host(trimmed)
                 .ok_or_else(|| "Invalid debug SNI override".to_string())?;
             cfg.connection.sni = normalized;
-            cfg.stealth.reality_cover_targets.clear();
+            cfg.stealth.reality_cover_targets = Some(Vec::new());
         }
     }
 
@@ -2742,6 +2726,29 @@ mod tests {
         assert_eq!(cfg.stealth.mode, quicfuscate::engine::StealthMode::Off);
         assert_eq!(cfg.fec.mode, quicfuscate::engine::FecMode::Off);
         assert_eq!(cfg.logging.level, "debug");
+    }
+
+    /// A QKey names only a mode, so the desktop client must run its full preset.
+    #[test]
+    fn config_builder_projects_the_full_preset_of_every_qkey_mode() {
+        use quicfuscate::stealth::{StealthConfig, StealthMode};
+        for mode in [
+            StealthMode::Off,
+            StealthMode::Performance,
+            StealthMode::Stealth,
+            StealthMode::StealthMax,
+            StealthMode::Manual,
+            StealthMode::Dynamic,
+        ] {
+            let qk = quicfuscate::engine::qkey::generate(
+                &quicfuscate::engine::qkey::QKeyConfig::new("127.0.0.1:4433", "example.com")
+                    .with_token(&"a".repeat(64))
+                    .with_stealth(mode.as_str()),
+            );
+            let cfg = build_client_engine_config(&qk, None, None).expect("cfg");
+            let runtime = cfg.stealth.to_runtime_config(&cfg.fingerprint_rotation).expect("runtime");
+            assert_eq!(runtime, StealthConfig::from_mode(mode));
+        }
     }
 
     #[test]

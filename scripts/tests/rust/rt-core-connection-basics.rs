@@ -1,11 +1,11 @@
 #![cfg(feature = "rust-tests")]
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use quicfuscate::core::QuicFuscateConnection;
 use quicfuscate::fec::FecConfig;
-use quicfuscate::optimize::OptimizeConfig;
+use quicfuscate::optimize::{OptimizationManager, OptimizeConfig};
 use quicfuscate::stealth::{OsFingerprintProfile, OsProfile, StealthConfig, StealthMode};
 use quicfuscate::telemetry::PATH_MIGRATIONS;
 use quicfuscate::transport::{Config, ConnectionId, MAX_CONN_ID_LEN, PROTOCOL_VERSION};
@@ -58,7 +58,7 @@ fn new_client_sets_host_header_and_defaults() {
     let config = base_config();
     let stealth = StealthConfig::default();
     let fec = FecConfig::default();
-    let opt = OptimizeConfig::default();
+    let opt = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     let mut conn = QuicFuscateConnection::new_client(
         "example.com",
@@ -92,12 +92,20 @@ fn new_server_constructs_without_network() {
     let mut config = base_config();
     let stealth = StealthConfig::default();
     let fec = FecConfig::default();
-    let opt = OptimizeConfig::default();
+    let opt = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
     let scid = ConnectionId::from_ref(&[0; MAX_CONN_ID_LEN]);
 
-    let conn =
-        QuicFuscateConnection::new_server(&scid, None, local, peer, &mut config, stealth, fec, opt)
-            .expect("new_server");
+    let conn = QuicFuscateConnection::new_server(
+        &scid,
+        Some(&scid),
+        local,
+        peer,
+        &mut config,
+        stealth,
+        fec,
+        opt,
+    )
+    .expect("new_server");
     assert!(!conn.masque_flow_active());
     assert_eq!(conn.rtt_ms(), 0.0);
     assert_eq!(conn.loss_rate(), 0.0);
@@ -120,13 +128,13 @@ fn server_connection_freezes_network_profile_from_stealth_snapshot() {
         let scid = ConnectionId::from_ref(&scid_bytes);
         let conn = QuicFuscateConnection::new_server(
             &scid,
-            None,
+            Some(&scid),
             addr(4500 + index as u16 * 2),
             addr(4501 + index as u16 * 2),
             &mut config,
             stealth,
             FecConfig::default(),
-            OptimizeConfig::default(),
+            Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
         )
         .expect("server connection");
         assert_eq!(conn.tunnel_ingress_profile(), expected);
@@ -143,13 +151,13 @@ fn server_connection_honors_explicit_network_profile_disable() {
 
     let conn = QuicFuscateConnection::new_server(
         &scid,
-        None,
+        Some(&scid),
         addr(4520),
         addr(4521),
         &mut config,
         stealth,
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
     )
     .expect("server connection");
 
@@ -161,13 +169,13 @@ fn server_connection_honors_explicit_network_profile_disable() {
     let scid = ConnectionId::from_ref(&[10; MAX_CONN_ID_LEN]);
     let conn = QuicFuscateConnection::new_server(
         &scid,
-        None,
+        Some(&scid),
         addr(4522),
         addr(4523),
         &mut config,
         stealth,
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
     )
     .expect("off-mode server connection");
     assert_eq!(conn.tunnel_ingress_profile(), OsFingerprintProfile::Disabled);
@@ -180,7 +188,7 @@ fn update_state_applies_validated_path_migrations_and_updates_peer() {
     let config = base_config();
     let stealth = StealthConfig::default();
     let fec = FecConfig::default();
-    let opt = OptimizeConfig::default();
+    let opt = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     let mut conn = QuicFuscateConnection::new_client(
         "example.com",
@@ -220,7 +228,7 @@ fn update_state_keeps_ack_and_pacing_owned_outside_fec_when_brain_disabled() {
     let config = base_config();
     let stealth = StealthConfig::default();
     let fec = FecConfig::default();
-    let opt = OptimizeConfig::default();
+    let opt = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     let mut conn = QuicFuscateConnection::new_client(
         "example.com",

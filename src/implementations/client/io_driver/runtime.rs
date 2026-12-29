@@ -1583,7 +1583,9 @@ mod assignment_close_tests {
             transport_config,
             crate::stealth::StealthConfig::default(),
             crate::fec::FecConfig::default(),
-            crate::optimize::OptimizeConfig::default(),
+            Arc::new(crate::optimize::OptimizationManager::from_cfg(
+                crate::optimize::OptimizeConfig::default(),
+            )),
             None,
             None,
             false,
@@ -1686,7 +1688,9 @@ mod assignment_close_tests {
             config,
             crate::stealth::StealthConfig::default(),
             crate::fec::FecConfig::default(),
-            crate::optimize::OptimizeConfig::default(),
+            Arc::new(crate::optimize::OptimizationManager::from_cfg(
+                crate::optimize::OptimizeConfig::default(),
+            )),
             None,
             None,
             false,
@@ -1741,7 +1745,9 @@ mod assignment_close_tests {
             client_config,
             client_stealth,
             crate::fec::FecConfig::default(),
-            crate::optimize::OptimizeConfig::default(),
+            Arc::new(crate::optimize::OptimizationManager::from_cfg(
+                crate::optimize::OptimizeConfig::default(),
+            )),
             None,
             None,
             false,
@@ -1769,7 +1775,9 @@ mod assignment_close_tests {
             &mut server_config,
             crate::stealth::StealthConfig::default(),
             crate::fec::FecConfig::default(),
-            crate::optimize::OptimizeConfig::default(),
+            Arc::new(crate::optimize::OptimizationManager::from_cfg(
+                crate::optimize::OptimizeConfig::default(),
+            )),
         )
         .expect("Core server");
         server.conn.set_destination_cid(crate::transport::ConnectionId::from_ref(&initial.scid));

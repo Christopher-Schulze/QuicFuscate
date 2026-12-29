@@ -236,69 +236,66 @@ mode = "dynamic"
 #                 the same thing.
 # The individual shape keys below (enable_traffic_padding,
 # enable_timing_obfuscation, enable_protocol_mimicry, padding_strategy,
-# max_padding_size, enable_http3_masquerading, use_tls_cover,
-# use_qpack_headers) are inert under mode = "dynamic" - the image preset
-# owns the whole wire shape. They still apply to the explicit modes.
+# max_padding_size, normalize_target_size, enable_http3_masquerading,
+# use_tls_cover, use_qpack_headers) are inert under mode = "dynamic" - the image
+# preset owns the whole wire shape, and a warning names every ignored key. They
+# apply to all other modes.
 # dynamic_wire_image = "stealth"
 
 # Reality cover targets - hosts or host:port entries that receive probe traffic
 # without a valid tunnel secret. Not limited to manual mode: a non-empty list
 # enables the fallback, and "dynamic" enables it even with an empty list
-# (built-in targets). The quicfuscate CLI client and server do not use this file
-# value today: pass --cover-target instead. The engine and desktop use it.
+# (built-in targets). "Stealth MAX" brings a built-in list, and an empty list here
+# switches it off. --cover-target and --disable-cover override this key.
 # List only hosts whose certificate this hop legitimately presents or relays.
 # This is not checked, so a wrong entry gives an SNI/certificate mismatch.
 # The old enable_domain_fronting flag was removed in TODO-1048: setting it to
 # true is a configuration error because it produced such mismatches.
-reality_cover_targets = []
+# reality_cover_targets = ["cover.example.com:443"]
 
-# Per-feature settings. "dynamic" ignores the shape keys listed above. All other
-# modes use these values instead of their preset, also when a key is missing here:
-# - "stealth" and "Stealth MAX" need enable_traffic_padding = true and
-#   enable_timing_obfuscation = true for padding and timing.
-# - "off" is rejected unless enable_http3_masquerading, use_qpack_headers and
-#   enable_protocol_mimicry are false.
+# Per-feature settings. The mode name alone gives the full mode, so every key
+# below is commented out. A key you write overrides exactly this one value of the
+# mode preset, and a command-line flag overrides the key. The shown values are
+# those of mode = "stealth".
 # ------------------------------------------------------------------------------
 
 # uTLS persona spoofing - match ClientHello and QUIC transport parameters to the configured browser persona.
-use_utls = true
+# use_utls = true
 
 # HTTP/3 masquerading - Make QUIC traffic look like HTTP/3
-# Honored as written on non-dynamic modes; --disable-http3 force-disables it.
-# `dynamic` owns this knob through the frozen wire image. When
-# enable_protocol_mimicry (below) is true it expands onto this key plus
-# use_qpack_headers/use_tls_cover as one bundle.
-enable_http3_masquerading = true
+# false also switches the QPACK headers off, unless use_qpack_headers is written.
+# --disable-http3 overrides this key.
+# enable_http3_masquerading = true
 
 # TLS Cover - synthetic records before the handshake. No effect today: the records
 # do not reach the wire. The real handshake always comes from rustls.
-use_tls_cover = true
+# use_tls_cover = true
 
 # QPACK headers - Use QPACK compression for HTTP/3 headers
-use_qpack_headers = true
+# use_qpack_headers = true
 
 # Traffic padding - Add padding to obscure packet sizes
 # WARNING: May impact performance
-enable_traffic_padding = false
+# enable_traffic_padding = true
 
 # Timing obfuscation - Add random delays between packets
 # WARNING: Will impact latency
-enable_timing_obfuscation = false
+# enable_timing_obfuscation = true
 
 # Protocol mimicry - bundle switch: true turns on HTTP/3 masquerading, QPACK
-# headers and TLS Cover together.
-enable_protocol_mimicry = true
+# headers and TLS Cover together, except for those you write yourself.
+# enable_protocol_mimicry = true
 
-# DNS-over-HTTPS - Use encrypted DNS resolution. The quicfuscate CLI uses
-# --disable-doh and --doh-provider instead of these two values.
-enable_doh = true
+# DNS-over-HTTPS - Use encrypted DNS resolution. --disable-doh and --doh-provider
+# override these two keys.
+# enable_doh = true
 
 # DoH provider URL
 # Options: 
 # - "https://cloudflare-dns.com/dns-query" (fast)
 # - "https://dns.quad9.net/dns-query" (privacy-focused)
 # - "https://dns.google/dns-query"
-doh_provider = "https://cloudflare-dns.com/dns-query"
+# doh_provider = "https://cloudflare-dns.com/dns-query"
 
 # Wire shape configuration (TODO-1052): one shared byte budget pays for
 # padding, cover PINGs, chaff, and FEC repairs. Shape options:
@@ -306,12 +303,12 @@ doh_provider = "https://cloudflare-dns.com/dns-query"
 # "fixed-cell" (pad to normalize_target_size). Legacy spellings
 # ("random", "fixed", "adaptive", "browser_mimic", "normalize",
 # "packet_normalize") still parse and map onto these two shapes.
-padding_strategy = "persona-trace"
+# padding_strategy = "persona-trace"
 # Shared wire budget: per-second cap and per-burst cap in bytes.
 # 0 means "not configured" and inherits the stealth default (65536/16384).
 # wire_cap_bytes_per_sec = 65536
 # wire_cap_bytes_per_burst = 16384
-max_padding_size = 256  # must be above 0 with padding on; the wire budget sets the real limit
+# max_padding_size = 86  # must be above 0 with padding on; the wire budget sets the real limit
 
 # Maybenot wire defense (TODO-1061): an operator-pinned serialized
 # `maybenot` machine (base64 zlib string, e.g. produced by maybenot-gen).
@@ -327,32 +324,33 @@ max_padding_size = 256  # must be above 0 with padding on; the wire budget sets 
 # Custom cover targets are configured via reality_cover_targets above.
 # (The deprecated fronting_domains alias is still accepted and maps onto it.)
 
-# Browser and OS profiles for fingerprinting. The quicfuscate CLI uses --profile
-# and --os instead of these two values.
-initial_browser = "chrome"  # chrome, firefox, safari, edge
-initial_os = "windows"      # windows, macos, linux, android, ios
+# Browser and OS profiles for fingerprinting. --profile and --os override these
+# two keys.
+# initial_browser = "chrome"  # chrome, firefox, safari, edge
+# initial_os = "windows"      # windows, macos, linux, android, ios
 
 # Normalize decoded client tunnel ingress to the selected OS network-stack
 # signature before server TUN/fanout delivery. Existing sessions retain their
 # frozen profile; rotation affects the next accepted connection atomically.
-enable_network_fingerprint_normalization = true
+# enable_network_fingerprint_normalization = true
 
 # Optional policy to suppress ICMP destination-unreachable traffic while always
 # preserving IPv4 Fragmentation Needed and ICMPv6 Packet Too Big for PMTUD.
-suppress_icmp_unreachable = false
+# suppress_icmp_unreachable = false
 
 # ==============================================================================
 # FINGERPRINT ROTATION
 # ==============================================================================
 
+# The mode preset also owns these keys: "Stealth MAX" rotates through all profiles
+# every 120 seconds, all other modes do not rotate. A written key overrides it.
+# --profile-seq and --profile-interval override the keys.
 [fingerprint_rotation]
-# Enable fingerprint rotation (independent of stealth mode)
-enabled = false
+# Enable fingerprint rotation. Only the next connection uses another profile.
+# enabled = false
 
-# Rotation interval in seconds (0 = disabled)
-# Auto mode: 0 (disabled)
-# Max mode: 120 (2 minutes)
-interval_secs = 300  # 5 minutes
+# Rotation interval in seconds, must be above 0 while rotation is enabled
+# interval_secs = 300  # 5 minutes
 
 # Rotation mode
 # Options: "fixed", "slots", "all"
@@ -360,16 +358,12 @@ interval_secs = 300  # 5 minutes
 # - slots: Rotate through configured profile_slots
 # - all: Rotate through all available profiles
 # Wired: Fixed = no rotation, Slots = rotate through profile_slots, All = all browser/OS combos.
-mode = "fixed"
+# mode = "fixed"
 
 # Profile slots for rotation (up to 64)
 # Format: ["browser@os", "browser@os", "browser@os"]
-# Leave empty to use defaults based on mode
-profile_slots = [
-    "chrome@windows",
-    "firefox@windows",
-    "safari@macos"
-]
+# mode = "slots" uses this list when the key is missing
+# profile_slots = ["chrome@windows", "firefox@windows", "safari@macos"]
 
 # ==============================================================================
 # FEC (FORWARD ERROR CORRECTION)
@@ -509,9 +503,9 @@ ramp_down_ms = 5000
 # ==============================================================================
 
 [optimization]
-# Memory pool size in bytes. Pool is used for packet buffers and frame allocation.
-# Every connection allocates this pool in full, so use a small value on a server
-# with many clients. 0 = auto-detect based on available RAM (recommended).
+# Memory pool size in bytes for packet buffers. The process allocates it once at
+# start and all connections share it. A change needs a restart.
+# 0 = 5 percent of RAM, between 16 and 64 MiB (recommended).
 memory_pool_size = 67108864  # 64MB
 
 # Despite its name this value only influences the block size, which is at least
@@ -626,11 +620,12 @@ lock_blocks = true
 memory_lock_failure_policy = "best-effort"
 
 # Enable kill switch (blocks all non-VPN traffic when disconnected).
+# --kill-switch and --kill-switch=false override this key.
 kill_switch = false
 
 # Heartbeat timeout in milliseconds - if no data received from server for
 # this duration, trigger connection-loss detection and activate kill switch.
-# Set to 0 to disable heartbeat watchdog.
+# Set to 0 to disable heartbeat watchdog. --heartbeat-timeout-ms overrides it.
 heartbeat_timeout_ms = 30000
 
 # Legacy compatibility key. When kill_switch is enabled, owned stale firewall

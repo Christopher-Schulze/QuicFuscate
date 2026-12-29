@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::optimize::OptimizationManager;
 use crate::stealth::StealthRuntimeOwner;
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{EngineConfig, EngineError};
@@ -13,43 +14,47 @@ pub fn init_subsystems_with_runtime(
     config: &EngineConfig,
     runtime_owner: Option<Arc<StealthRuntimeOwner>>,
 ) -> Result<ClientSubsystems, EngineError> {
-    init_subsystems_with_runtime_and_clock(config, runtime_owner, &ProtocolClock::default())
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(
+        config.optimization.to_runtime_config().expect("test optimization config"),
+    ));
+    init_subsystems_with_runtime_and_clock(
+        config,
+        runtime_owner,
+        optimization_manager,
+        &ProtocolClock::default(),
+    )
 }
 
 pub fn init_subsystems_with_runtime_and_clock(
     config: &EngineConfig,
     runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+    optimization_manager: Arc<OptimizationManager>,
     clock: &ProtocolClock,
 ) -> Result<ClientSubsystems, EngineError> {
     config
         .validate()
         .map_err(|error| EngineError::Config(format!("Invalid engine configuration: {error}")))?;
-    let stealth = init_stealth(config, runtime_owner, clock)?;
+    let stealth = init_stealth(config, runtime_owner, optimization_manager, clock)?;
     Ok(ClientSubsystems { stealth })
 }
 
 fn init_stealth(
     config: &EngineConfig,
     runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+    optimization_manager: Arc<OptimizationManager>,
     clock: &ProtocolClock,
 ) -> Result<Arc<crate::stealth::StealthManager>, EngineError> {
     use crate::crypto::CryptoManager;
-    use crate::optimize::OptimizationManager;
     use crate::stealth::StealthManager;
 
     let stealth_config = config
         .stealth
         .to_runtime_config(&config.fingerprint_rotation)
         .map_err(|error| EngineError::Config(format!("Stealth config error: {error}")))?;
-    let optimize_config = config
-        .optimization
-        .to_runtime_config()
-        .map_err(|error| EngineError::Config(format!("Optimization config error: {error}")))?;
-    let opt_mgr = Arc::new(OptimizationManager::from_cfg(optimize_config));
     let crypto_mgr = Arc::new(CryptoManager::new());
     Ok(Arc::new(StealthManager::new_with_runtime_owner_and_clock(
         stealth_config,
-        opt_mgr,
+        optimization_manager,
         crypto_mgr,
         runtime_owner,
         clock.clone(),
@@ -85,9 +90,9 @@ mod tests {
     fn test_init_subsystems_manual_mode() {
         let mut config = EngineConfig::default();
         config.stealth.mode = qf_engine_types::StealthMode::Manual;
-        config.stealth.reality_cover_targets = vec!["cover.example".to_string()];
-        config.stealth.enable_traffic_padding = true;
-        config.stealth.max_padding_size = 512;
+        config.stealth.reality_cover_targets = Some(vec!["cover.example".to_string()]);
+        config.stealth.enable_traffic_padding = Some(true);
+        config.stealth.max_padding_size = Some(512);
         let result = init_subsystems_with_runtime(&config, None);
         assert!(result.is_ok(), "init_subsystems with Manual mode must succeed");
     }

@@ -104,6 +104,8 @@ impl QuicFuscateConnection {
                 private_packet_protection_cb: &self.private_packet_protection_cb,
                 memory_pool: self.optimization_manager.memory_pool_ref(),
             };
+            // Borrowed from the shared pool only while a body is being read.
+            let mut body_buffer: Option<PooledBlock> = None;
             loop {
                 self.prepare_http3_poll_iteration();
                 let Some(ref mut h3) = self.h3_conn else {
@@ -281,10 +283,10 @@ impl QuicFuscateConnection {
                         on_headers(sid, &list);
                     }
                     Ok(Some((sid, crate::transport::h3::Event::Data))) => {
+                        let buf = body_buffer.get_or_insert_with(|| {
+                            PooledBlock::new(Arc::clone(bindings.memory_pool))
+                        });
                         if self.rejected_early_h3_streams.contains(&sid) {
-                            let Some(buf) = self.h3_body_buffer.as_mut() else {
-                                return Err(crate::error::ConnectionError::InvalidState);
-                            };
                             while let Ok(read) = h3.recv_body(&mut self.conn, sid, buf) {
                                 if read == 0 {
                                     break;
@@ -292,9 +294,6 @@ impl QuicFuscateConnection {
                             }
                             continue;
                         }
-                        let Some(buf) = self.h3_body_buffer.as_mut() else {
-                            return Err(crate::error::ConnectionError::InvalidState);
-                        };
                         let body_result: Result<(), crate::error::ConnectionError> = loop {
                             let read = match h3.recv_body(&mut self.conn, sid, buf) {
                                 Ok(read) => read,

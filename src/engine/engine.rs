@@ -32,7 +32,7 @@ use transport_config::build_runtime_transport_config;
 mod config_projection;
 use config_projection::{
     build_server_optimize_config, build_server_runtime_profiles, configured_standby,
-    is_configured_single_hop_fallback, load_runtime_profile_values, outer_hop_fallback_config,
+    is_configured_single_hop_fallback, outer_hop_fallback_config,
     reject_started_client_config_changes, resolve_and_pin_client_entry, resolve_client_entry,
 };
 mod observability;
@@ -343,47 +343,22 @@ impl QuicFuscateEngine {
                             firewall_backend,
                         )
                         .map_err(EngineError::Config)?;
-                    let (fec_cfg, stealth_cfg) = build_server_runtime_profiles(&self.config)?;
+                    let runtime_profiles = build_server_runtime_profiles(&self.config)?;
                     let transport = build_runtime_transport_config(&self.config)?;
-                    let (profile, os, mut profiles) = load_runtime_profile_values(&self.config)?;
-                    if profiles.is_empty() {
-                        profiles = vec![qf_stealth::FingerprintProfile::try_new(profile, os)
-                            .map_err(EngineError::Config)?];
-                    }
                     let fec_mode_override = Some(self.config.fec.mode);
                     let opt_params = normalize_runtime_optimize_config(
                         build_server_optimize_config(&self.config)?,
                         "engine server runtime",
                     );
-                    let doh_provider = self.config.stealth.doh_provider.clone();
-                    let cover_targets = self.config.stealth.reality_cover_targets.clone();
                     let tun_enable =
                         self.config.interface.interface_type == super::config::InterfaceType::Tun;
-                    let profile_interval = self.config.fingerprint_rotation.interval_secs;
-                    let doh_disable = !self.config.stealth.enable_doh;
-                    let cover_disable = self.config.stealth.reality_cover_targets.is_empty()
-                        && !matches!(
-                            self.config.stealth.mode,
-                            super::config::StealthMode::StealthMax
-                        );
-                    let http3_disable = !self.config.stealth.enable_http3_masquerading;
                     let mut launch = PreparedStandaloneLaunch::new_headless_with_runtime_stealth(
                         transport,
-                        fec_cfg,
+                        runtime_profiles.fec,
                         opt_params,
-                        stealth_cfg,
+                        runtime_profiles.stealth,
+                        runtime_profiles.stealth_settings,
                         fec_mode_override,
-                        profiles,
-                        profile_interval,
-                        crate::implementations::server::RuntimeStealthPolicy {
-                            profile,
-                            os,
-                            disable_doh: doh_disable,
-                            doh_provider: doh_provider.as_str(),
-                            disable_cover: cover_disable,
-                            cover_targets: &cover_targets,
-                            disable_http3: http3_disable,
-                        },
                         tun_enable,
                     );
                     launch.set_anti_replay_section(self.config.anti_replay.clone());
@@ -648,11 +623,9 @@ impl QuicFuscateEngine {
         )
         .map_err(|error| EngineError::Config(error.to_string()))?;
 
-        let prepared_dns = if self.config.stealth.enable_doh {
-            Some(ClientDnsRuntime::prepare(&self.config)?)
-        } else {
-            None
-        };
+        let stealth = self.config.stealth.to_runtime_config(&self.config.fingerprint_rotation)?;
+        let prepared_dns =
+            if stealth.enable_doh { Some(ClientDnsRuntime::prepare(&stealth)?) } else { None };
 
         if let Some(ref kill_switch) = self.kill_switch {
             kill_switch
@@ -1408,7 +1381,7 @@ impl QuicFuscateEngine {
     /// snapshot. Returns an error for a running generic server.
     pub fn set_traffic_padding(&mut self, enable: bool) -> Result<(), EngineError> {
         let mut candidate = self.config.clone();
-        candidate.stealth.enable_traffic_padding = enable;
+        candidate.stealth.enable_traffic_padding = Some(enable);
         self.apply_config_candidate(candidate)
     }
 
@@ -1417,7 +1390,7 @@ impl QuicFuscateEngine {
     /// snapshot. Returns an error for a running generic server.
     pub fn set_timing_obfuscation(&mut self, enable: bool) -> Result<(), EngineError> {
         let mut candidate = self.config.clone();
-        candidate.stealth.enable_timing_obfuscation = enable;
+        candidate.stealth.enable_timing_obfuscation = Some(enable);
         self.apply_config_candidate(candidate)
     }
 

@@ -845,6 +845,13 @@ impl MemoryPool {
         self.update_metrics();
     }
 
+    /// Process-wide sequence number of this pool, so a test can count created pools.
+    #[cfg(any(test, feature = "rust-tests"))]
+    #[doc(hidden)]
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
     /// Snapshot of `(capacity, in_use, available)` for pool-accounting assertions.
     ///
     /// Gated to `cfg(test)` rather than `rust-tests`: every consumer is an in-crate `#[cfg(test)]`
@@ -1030,6 +1037,13 @@ impl MemoryPool {
             return;
         };
 
+        // A temporary block is erased by its release.
+        if origin == PoolBlockOrigin::Ephemeral {
+            self.ownership.release_block(block, &self.lock_ledger);
+            self.update_metrics();
+            return;
+        }
+
         // Zeroize efficiently; allows vectorized memset. Policy-driven since
         // TODO-900: QUICFUSCATE_POOL_ZEROIZE_ON_FREE=0 skips the erase so
         // benchmarks can measure its cost. Default stays ON - the pool is
@@ -1037,12 +1051,6 @@ impl MemoryPool {
         // memset is the barrier against cross-connection stale-data leaks.
         if self.runtime.zeroize_on_free {
             block.as_mut().fill(0);
-        }
-
-        if origin == PoolBlockOrigin::Ephemeral {
-            self.ownership.release_block(block, &self.lock_ledger);
-            self.update_metrics();
-            return;
         }
 
         if want_tls {

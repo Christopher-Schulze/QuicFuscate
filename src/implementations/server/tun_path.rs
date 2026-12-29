@@ -78,12 +78,12 @@ pub(super) struct ServerLiveRuntime {
 #[derive(Clone)]
 pub(super) struct StandaloneReloadPolicy {
     pub(super) fec_mode_override: Option<qf_engine_types::FecMode>,
-    pub(super) stealth_policy: OwnedRuntimeStealthPolicy,
+    pub(super) stealth_flags: qf_engine_types::StealthFlags,
 }
 
 #[derive(Clone)]
 pub(super) struct StandaloneRuntimeMetadata {
-    pub(super) cover_targets: Vec<String>,
+    pub(super) stealth_settings: Arc<std::sync::Mutex<qf_engine_types::StealthSettings>>,
     pub(super) config_path: Option<std::path::PathBuf>,
     pub(super) reload_policy: StandaloneReloadPolicy,
 }

@@ -11,6 +11,28 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+type RuntimeProfiles = (
+    FecConfig,
+    StealthConfig,
+    StealthSettings,
+    OptimizeConfig,
+    quicfuscate::engine::AntiReplaySection,
+);
+
+/// Load the profiles of a start without any flag.
+fn load_profiles(
+    config_path: Option<&PathBuf>,
+    fec_config: &Option<PathBuf>,
+) -> std::io::Result<RuntimeProfiles> {
+    load_runtime_profiles(
+        config_path,
+        fec_config,
+        None,
+        &StealthFlags::default(),
+        StealthMode::Stealth,
+    )
+}
+
 fn ipv4_packet(len: usize) -> Vec<u8> {
     let mut packet = vec![0u8; len];
     packet[0] = 0x45;
@@ -351,8 +373,8 @@ fn runtime_transport_defaults_prefer_v2_with_v1_fallback() {
 
 #[test]
 fn load_runtime_profiles_bootstraps_auto_fec_in_zero_without_config_file() {
-    let (fec, stealth, optimize, _) =
-        load_runtime_profiles(None, &None, None).expect("default runtime profiles");
+    let (fec, stealth, _, optimize, _) =
+        load_profiles(None, &None).expect("default runtime profiles");
     let default_stealth = StealthConfig::default();
     let default_optimize = OptimizeConfig::default();
     assert_eq!(fec.initial_mode, quicfuscate::fec::FecMode::Zero);
@@ -401,9 +423,8 @@ fn load_runtime_profiles_rejects_missing_explicit_fec_file() {
             .as_nanos()
     ));
     let fec_config = Some(path.clone());
-    let error = load_runtime_profiles(None, &fec_config, None)
-        .err()
-        .expect("missing explicit FEC file must fail closed");
+    let error =
+        load_profiles(None, &fec_config).expect_err("missing explicit FEC file must fail closed");
     assert!(error.to_string().contains("explicit FEC configuration"));
     assert!(error.to_string().contains(path.to_string_lossy().as_ref()));
 }
@@ -411,9 +432,8 @@ fn load_runtime_profiles_rejects_missing_explicit_fec_file() {
 #[test]
 fn load_runtime_profiles_rejects_malformed_and_invalid_explicit_fec_files() {
     let malformed = write_temp_config("[adaptive_fec\ninitial_mode = \"auto\"");
-    let malformed_error = load_runtime_profiles(None, &Some(malformed.clone()), None)
-        .err()
-        .expect("malformed explicit FEC file must fail closed");
+    let malformed_error = load_profiles(None, &Some(malformed.clone()))
+        .expect_err("malformed explicit FEC file must fail closed");
     assert!(malformed_error.to_string().contains("explicit FEC configuration"));
     assert!(malformed_error.to_string().contains("server.toml"));
 
@@ -427,9 +447,8 @@ name = "normal"
 w0 = 0
 "#,
     );
-    let invalid_error = load_runtime_profiles(None, &Some(invalid), None)
-        .err()
-        .expect("invalid explicit FEC file must fail closed");
+    let invalid_error = load_profiles(None, &Some(invalid))
+        .expect_err("invalid explicit FEC file must fail closed");
     assert!(invalid_error.to_string().contains("window_sizes.Normal"));
 }
 
@@ -451,8 +470,7 @@ w0 = 80
 "#,
     );
     let fec_config = Some(path);
-    let (fec, _, _, _) =
-        load_runtime_profiles(None, &fec_config, None).expect("valid explicit FEC file");
+    let (fec, _, _, _, _) = load_profiles(None, &fec_config).expect("valid explicit FEC file");
     assert_eq!(fec.initial_mode, quicfuscate::fec::FecMode::Strong);
     assert_eq!(fec.window_sizes.get(&quicfuscate::fec::FecMode::Normal), Some(&80));
     assert_eq!(fec.configured_stream_every, Some(3));
@@ -462,9 +480,8 @@ w0 = 80
 fn load_runtime_profiles_rejects_ambiguous_unified_and_standalone_fec_sources() {
     let unified = write_temp_config("");
     let standalone = Some(unified.clone());
-    let error = load_runtime_profiles(Some(&unified), &standalone, None)
-        .err()
-        .expect("two FEC sources must not silently discard one");
+    let error = load_profiles(Some(&unified), &standalone)
+        .expect_err("two FEC sources must not silently discard one");
     assert!(error.to_string().contains("mutually exclusive"));
 }
 
@@ -641,7 +658,6 @@ enable_pacing = false
     );
 
     let fec_shared = Arc::new(Mutex::new(FecConfig::default()));
-    let opt_shared = Arc::new(Mutex::new(OptimizeConfig::default()));
     let stealth_shared = Arc::new(Mutex::new(StealthConfig::default()));
     let mut transport =
         quicfuscate::transport::Config::new_with_version(quicfuscate::transport::PROTOCOL_VERSION)
@@ -654,26 +670,24 @@ enable_pacing = false
         Some(quicfuscate::engine::FecMode::Auto), // CLI override should win over config's initial mode
         &mut transport,
         &fec_shared,
-        &opt_shared,
+        OptimizeConfig { pool_capacity: 111, block_size: 65_536 },
         &stealth_shared,
-        quicfuscate::implementations::server::RuntimeStealthPolicy {
-            profile: BrowserProfile::Chrome,
-            os: OsProfile::MacOS,
-            disable_doh: true, // disable DoH
-            doh_provider: "runtime-doh",
-            disable_cover: true, // disable cover targets
-            cover_targets: &cover_targets,
-            disable_http3: true, // disable http3 masquerade
+        &Arc::default(),
+        &StealthFlags {
+            browser: Some(BrowserProfile::Chrome),
+            os: Some(OsProfile::MacOS),
+            disable_doh: true,
+            doh_provider: Some("runtime-doh".to_string()),
+            disable_cover: true,
+            cover_targets,
+            disable_http3: true,
+            ..Default::default()
         },
     )
     .expect("reload ok");
 
     let fec = fec_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(fec.initial_mode, quicfuscate::fec::FecMode::Zero);
-
-    let opt = *opt_shared.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(opt.pool_capacity, 111);
-    assert_eq!(opt.block_size, 65_536);
 
     let sc = stealth_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(sc.initial_browser, BrowserProfile::Chrome);
@@ -709,7 +723,6 @@ mtu = 100
     );
 
     let fec_shared = Arc::new(Mutex::new(FecConfig::default()));
-    let opt_shared = Arc::new(Mutex::new(OptimizeConfig::default()));
     let stealth_shared = Arc::new(Mutex::new(StealthConfig::default()));
     let mut transport =
         quicfuscate::transport::Config::new_with_version(quicfuscate::transport::PROTOCOL_VERSION)
@@ -721,17 +734,10 @@ mtu = 100
         Some(quicfuscate::engine::FecMode::Off),
         &mut transport,
         &fec_shared,
-        &opt_shared,
+        OptimizeConfig { pool_capacity: 10, block_size: 65_536 },
         &stealth_shared,
-        quicfuscate::implementations::server::RuntimeStealthPolicy {
-            profile: BrowserProfile::Chrome,
-            os: OsProfile::MacOS,
-            disable_doh: false,
-            doh_provider: "runtime-doh",
-            disable_cover: false,
-            cover_targets: &[],
-            disable_http3: false,
-        },
+        &Arc::default(),
+        &StealthFlags::default(),
     )
     .unwrap_err();
     assert!(err.to_ascii_lowercase().contains("transport.mtu must be at least 1200"));
@@ -763,10 +769,8 @@ mtu = 100
     );
 
     let fec_shared = Arc::new(Mutex::new(FecConfig::default()));
-    let opt_shared = Arc::new(Mutex::new(OptimizeConfig::default()));
     let stealth_shared = Arc::new(Mutex::new(StealthConfig::default()));
     let fec_before = fec_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let opt_before = *opt_shared.lock().unwrap_or_else(|e| e.into_inner());
     let stealth_before = stealth_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut transport =
         quicfuscate::transport::Config::new_with_version(quicfuscate::transport::PROTOCOL_VERSION)
@@ -777,17 +781,10 @@ mtu = 100
         None,
         &mut transport,
         &fec_shared,
-        &opt_shared,
+        OptimizeConfig { pool_capacity: 10, block_size: 65_536 },
         &stealth_shared,
-        quicfuscate::implementations::server::RuntimeStealthPolicy {
-            profile: BrowserProfile::Chrome,
-            os: OsProfile::MacOS,
-            disable_doh: false,
-            doh_provider: "runtime-doh",
-            disable_cover: false,
-            cover_targets: &[],
-            disable_http3: false,
-        },
+        &Arc::default(),
+        &StealthFlags::default(),
     )
     .expect_err("a rejected reload must not publish anything");
 
@@ -796,17 +793,78 @@ mtu = 100
         fec_before.initial_mode,
         "FEC must stay on the prior generation"
     );
-    let opt_after = *opt_shared.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(
-        (opt_after.pool_capacity, opt_after.block_size),
-        (opt_before.pool_capacity, opt_before.block_size),
-        "optimization must stay on the prior generation"
-    );
     assert_eq!(
         stealth_shared.lock().unwrap_or_else(|e| e.into_inner()).initial_browser,
         stealth_before.initial_browser,
         "stealth must stay on the prior generation"
     );
+}
+
+#[test]
+fn a_reload_with_another_pool_size_requires_a_restart_and_publishes_nothing() {
+    let cfg_path = write_temp_config(
+        r#"
+[fec]
+mode = "auto"
+initial_mode = "auto"
+
+[stealth]
+mode = "dynamic"
+initial_browser = "firefox"
+
+[optimization]
+memory_pool_size = 655360
+
+[transport]
+mtu = 1400
+"#,
+    );
+    let reload = |active: OptimizeConfig| {
+        let fec_shared = Arc::new(Mutex::new(FecConfig::default()));
+        let stealth_shared = Arc::new(Mutex::new(StealthConfig::default()));
+        let mut transport = quicfuscate::transport::Config::new_with_version(
+            quicfuscate::transport::PROTOCOL_VERSION,
+        )
+        .expect("transport config");
+        let result = quicfuscate::implementations::server::apply_runtime_config_reload(
+            &cfg_path,
+            None,
+            &mut transport,
+            &fec_shared,
+            active,
+            &stealth_shared,
+            &Arc::new(Mutex::new(StealthSettings::for_mode(StealthMode::Dynamic))),
+            &StealthFlags {
+                browser: Some(BrowserProfile::Safari),
+                os: Some(OsProfile::MacOS),
+                ..StealthFlags::default()
+            },
+        );
+        let browser =
+            stealth_shared.lock().unwrap_or_else(|error| error.into_inner()).initial_browser;
+        (result, browser, transport.max_udp_payload_size())
+    };
+    let default_browser = StealthConfig::default().initial_browser;
+    let default_mtu =
+        quicfuscate::transport::Config::new_with_version(quicfuscate::transport::PROTOCOL_VERSION)
+            .expect("transport config")
+            .max_udp_payload_size();
+    assert_ne!(default_browser, BrowserProfile::Safari);
+    assert_ne!(default_mtu, 1400);
+
+    let same = OptimizeConfig { pool_capacity: 10, block_size: 65_536 };
+    assert_eq!(reload(same), (Ok(()), BrowserProfile::Safari, 1400));
+
+    for active in [
+        OptimizeConfig { pool_capacity: 11, ..same },
+        OptimizeConfig { block_size: 131_072, ..same },
+    ] {
+        let (result, browser, mtu) = reload(active);
+        let error = result.expect_err("another pool size must be refused");
+        assert!(error.contains("optimization.memory_pool_size"), "{error}");
+        assert!(error.ends_with("restart required"), "{error}");
+        assert_eq!((browser, mtu), (default_browser, default_mtu));
+    }
 }
 
 #[test]
@@ -840,4 +898,176 @@ quic_versions = ["not-a-quic-version"]
         &mut transport,
     )
     .expect("a missing override file keeps the configured defaults");
+}
+
+const STEALTH_MODES: [quicfuscate::stealth::StealthMode; 6] = [
+    quicfuscate::stealth::StealthMode::Off,
+    quicfuscate::stealth::StealthMode::Performance,
+    quicfuscate::stealth::StealthMode::Stealth,
+    quicfuscate::stealth::StealthMode::StealthMax,
+    quicfuscate::stealth::StealthMode::Manual,
+    quicfuscate::stealth::StealthMode::Dynamic,
+];
+
+fn shared_args(arguments: &[&str]) -> SharedArgs {
+    let base = ["quicfuscate", "client", "--remote", "192.0.2.1:4433"];
+    let cli = Cli::try_parse_from(base.iter().chain(arguments)).expect("parse arguments");
+    match cli.command {
+        Commands::Client { shared, .. } => shared,
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+/// Reload `path` over a server that started with other settings.
+fn reload_stealth(path: &Path, flags: &StealthFlags) -> (StealthConfig, StealthSettings) {
+    let stealth = Arc::new(Mutex::new(StealthConfig::manual()));
+    let settings = Arc::new(Mutex::new(StealthSettings::for_mode(StealthMode::Manual)));
+    let mut transport =
+        quicfuscate::transport::Config::new_with_version(quicfuscate::transport::PROTOCOL_VERSION)
+            .expect("transport config");
+    // The pool of a running server has the size that its file asks for.
+    let contents = std::fs::read_to_string(path).expect("read config");
+    let active = quicfuscate::app_config::AppConfig::from_toml(&contents).expect("config").optimize;
+    quicfuscate::implementations::server::apply_runtime_config_reload(
+        path,
+        None,
+        &mut transport,
+        &Arc::new(Mutex::new(FecConfig::default())),
+        OptimizeConfig { pool_capacity: active.pool_capacity, block_size: active.block_size },
+        &stealth,
+        &settings,
+        flags,
+    )
+    .expect("reload");
+    let stealth = stealth.lock().expect("stealth lock").clone();
+    let settings = settings.lock().expect("settings lock").clone();
+    (stealth, settings)
+}
+
+/// CLI client, CLI server and both reload triggers share these two functions.
+#[test]
+fn a_mode_name_alone_is_the_full_preset_at_start_and_after_reload() {
+    let flags = shared_args(&[]).stealth_flags(false);
+    for mode in STEALTH_MODES {
+        let path = write_temp_config(&format!("[stealth]\nmode = \"{}\"\n", mode.as_str()));
+        let (_, stealth, _, _, _) =
+            load_runtime_profiles(Some(&path), &None, None, &flags, StealthMode::Stealth)
+                .unwrap_or_else(|error| panic!("{mode:?} must start: {error}"));
+        assert_eq!(stealth, StealthConfig::from_mode(mode), "start");
+        assert_eq!(reload_stealth(&path, &flags).0, StealthConfig::from_mode(mode), "reload");
+    }
+}
+
+/// Without a file the QKey names the mode, so both ends run the same image.
+#[test]
+fn a_start_without_a_file_runs_the_given_mode() {
+    for mode in [StealthMode::Stealth, StealthMode::StealthMax, StealthMode::Off] {
+        let (_, stealth, _, _, _) =
+            load_runtime_profiles(None, &None, None, &StealthFlags::default(), mode)
+                .expect("profiles");
+        assert_eq!(stealth, StealthSettings::for_mode(mode).stealth.preset());
+    }
+}
+
+#[test]
+fn flags_win_over_the_file_and_the_file_over_the_preset_at_start_and_after_reload() {
+    let path = write_temp_config(
+        r#"
+[stealth]
+mode = "stealth"
+initial_browser = "firefox"
+initial_os = "linux"
+enable_doh = false
+doh_provider = "https://file.example/dns-query"
+reality_cover_targets = ["file.example"]
+"#,
+    );
+    let from_file = StealthConfig {
+        initial_browser: BrowserProfile::Firefox,
+        initial_os: OsProfile::Linux,
+        enable_doh: false,
+        doh_provider: "https://file.example/dns-query".to_string(),
+        reality_cover_targets: vec!["file.example".to_string()],
+        ..StealthConfig::stealth()
+    };
+    let from_flags = StealthConfig {
+        initial_browser: BrowserProfile::Safari,
+        initial_os: OsProfile::MacOS,
+        doh_provider: "https://flag.example/dns-query".to_string(),
+        reality_cover_targets: vec!["flag.example".to_string()],
+        ..from_file.clone()
+    };
+    let given = [
+        "--profile",
+        "safari",
+        "--os",
+        "mac-os",
+        "--doh-provider",
+        "https://flag.example/dns-query",
+        "--cover-target",
+        "flag.example",
+    ];
+    for (arguments, expected) in [(&[][..], from_file), (&given[..], from_flags)] {
+        let flags = shared_args(arguments).stealth_flags(false);
+        let (_, stealth, _, _, _) =
+            load_runtime_profiles(Some(&path), &None, None, &flags, StealthMode::Stealth)
+                .expect("start");
+        assert_eq!(stealth, expected, "start with {arguments:?}");
+
+        let (reloaded, settings) = reload_stealth(&path, &flags);
+        assert_eq!(reloaded, expected, "reload with {arguments:?}");
+        assert_eq!(settings.to_runtime_config().expect("settings"), expected);
+        assert_eq!(settings.stealth.written_cover_targets(), Some(expected.reality_cover_targets));
+    }
+}
+
+#[test]
+fn disable_flags_win_over_enabled_keys_and_no_utls_over_the_file() {
+    let path = write_temp_config(
+        "[stealth]\nmode = \"Stealth MAX\"\nenable_doh = true\nuse_utls = true\n",
+    );
+    let flags =
+        shared_args(&["--disable-doh", "--disable-cover", "--disable-http3"]).stealth_flags(true);
+    let (_, stealth, settings, _, _) =
+        load_runtime_profiles(Some(&path), &None, None, &flags, StealthMode::Stealth)
+            .expect("start");
+    assert_eq!(
+        stealth,
+        StealthConfig {
+            enable_doh: false,
+            reality_cover_targets: Vec::new(),
+            enable_http3_masquerading: false,
+            use_qpack_headers: false,
+            enable_protocol_mimicry: false,
+            ..StealthConfig::stealth_max()
+        }
+    );
+    assert!(!settings.stealth.uses_utls());
+}
+
+/// A kill switch enabled in the file protects the CLI client, and nothing but an
+/// explicit flag changes it.
+#[test]
+fn kill_switch_and_heartbeat_follow_flag_file_default() {
+    let file = |source: &str| EngineConfig::from_toml(source).expect("parse");
+    let enabled = file("[security]\nkill_switch = true\nheartbeat_timeout_ms = 12000\n");
+    let disabled = file("[security]\nkill_switch = false\nheartbeat_timeout_ms = 0\n");
+    let silent = file("");
+    let cases: [(&[&str], Option<&EngineConfig>, bool, u64); 10] = [
+        (&[], None, false, 30_000),
+        (&[], Some(&silent), false, 30_000),
+        (&[], Some(&enabled), true, 12_000),
+        (&[], Some(&disabled), false, 0),
+        (&["--kill-switch"], None, true, 30_000),
+        (&["--kill-switch"], Some(&disabled), true, 0),
+        (&["--kill-switch=true"], Some(&disabled), true, 0),
+        (&["--kill-switch=false"], Some(&enabled), false, 12_000),
+        (&["--heartbeat-timeout-ms", "500"], Some(&enabled), true, 500),
+        (&["--kill-switch", "--heartbeat-timeout-ms", "0"], Some(&enabled), true, 0),
+    ];
+    for (arguments, config, kill_switch, heartbeat) in cases {
+        let security = shared_args(arguments).effective_security(config);
+        assert_eq!(security.kill_switch, kill_switch, "{arguments:?}");
+        assert_eq!(security.heartbeat_timeout_ms, heartbeat, "{arguments:?}");
+    }
 }

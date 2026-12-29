@@ -8,7 +8,7 @@
 use qf_telemetry as telemetry;
 
 /// Configuration for optimization parameters passed from the CLI.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OptimizeConfig {
     /// Maximum number of pooled memory blocks.
     pub pool_capacity: usize,

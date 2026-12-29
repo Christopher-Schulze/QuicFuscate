@@ -19,6 +19,7 @@ use crate::dns::{
 };
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{EngineConfig, EngineError};
+use qf_stealth::{StealthConfig, StealthMode};
 
 const DNS_LISTEN_PORT: u16 = 53;
 const LOCAL_DNS_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -37,15 +38,15 @@ pub struct ClientDnsRuntime {
 impl ClientDnsRuntime {
     /// Resolve and pin the configured DoH endpoint before firewall or resolver changes.
     ///
-    /// Derives the cleartext policy and DoH TLS persona from the validated
+    /// Derives the cleartext policy and DoH TLS persona from the projected
     /// stealth configuration (TODO-1058): stealth modes forbid UDP/53
     /// fallback entirely and carry the tunnel persona's cipher list into the
     /// DoH ClientHello; `off`/`performance` keep plain rustls DoH and may
     /// fall back to cleartext DNS.
-    pub fn prepare(config: &EngineConfig) -> Result<DnsProxyConfig, EngineError> {
-        let (allow_udp_fallback, persona_ciphers) = stealth_dns_policy(&config.stealth)?;
+    pub fn prepare(stealth: &StealthConfig) -> Result<DnsProxyConfig, EngineError> {
+        let (allow_udp_fallback, persona_ciphers) = stealth_dns_policy(stealth)?;
         Self::prepare_endpoint_with_policy(
-            &config.stealth.doh_provider,
+            &stealth.doh_provider,
             allow_udp_fallback,
             persona_ciphers,
         )
@@ -91,7 +92,8 @@ impl ClientDnsRuntime {
         config: &EngineConfig,
         tun_name: &str,
     ) -> Result<Self, EngineError> {
-        let proxy_config = Self::prepare(config)?;
+        let stealth = config.stealth.to_runtime_config(&config.fingerprint_rotation)?;
+        let proxy_config = Self::prepare(&stealth)?;
         Self::start_with_config_and_clock(
             runtime.handle(),
             proxy_config,
@@ -316,30 +318,15 @@ fn redirect_system_resolver(
 /// - all stealth modes: UDP/53 is forbidden outright, and the DoH ClientHello
 ///   carries the same cipher list the frozen tunnel persona fixture emits
 ///   (`profile_from_fingerprint(..).cipher_suites`).
-fn stealth_dns_policy(
-    stealth: &qf_engine_types::StealthSection,
-) -> Result<(bool, Option<Vec<u16>>), EngineError> {
-    use qf_engine_types::StealthMode;
+fn stealth_dns_policy(stealth: &StealthConfig) -> Result<(bool, Option<Vec<u16>>), EngineError> {
     if matches!(stealth.mode, StealthMode::Off | StealthMode::Performance) {
         return Ok((true, None));
     }
-    let fingerprint = crate::stealth::FingerprintProfile::try_new(
-        stealth.initial_browser.parse().map_err(|_| {
-            EngineError::Config(format!(
-                "stealth.initial_browser unsupported for DoH persona: {}",
-                stealth.initial_browser
-            ))
-        })?,
-        stealth.initial_os.parse().map_err(|_| {
-            EngineError::Config(format!(
-                "stealth.initial_os unsupported for DoH persona: {}",
-                stealth.initial_os
-            ))
-        })?,
-    )
-    .map_err(|error| {
-        EngineError::Config(format!("stealth persona unsupported for DoH: {error}"))
-    })?;
+    let fingerprint =
+        crate::stealth::FingerprintProfile::try_new(stealth.initial_browser, stealth.initial_os)
+            .map_err(|error| {
+                EngineError::Config(format!("stealth persona unsupported for DoH: {error}"))
+            })?;
     let profile = qf_stealth::profile_from_fingerprint(&fingerprint);
     Ok((false, Some(profile.cipher_suites)))
 }

@@ -90,7 +90,6 @@ pub use fingerprint::{
 // Legacy external TLS FFI removed: rustls owns the real handshake and the
 // deterministic profile catalog is retained only for compatibility/audit work.
 
-pub(crate) use qf_stealth::parse_fingerprint_profile_slot;
 #[cfg(test)]
 pub(crate) use qf_stealth::CdnProvider;
 pub use qf_stealth::WireShape;

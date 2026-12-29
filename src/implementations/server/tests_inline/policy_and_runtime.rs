@@ -214,8 +214,7 @@ fn auth_policy_rejects_before_qkey_registry_lookup() {
     let metrics = Metrics::new();
     let stealth_config = Arc::new(std::sync::Mutex::new(StealthConfig::default()));
     let fec_config = Arc::new(std::sync::Mutex::new(FecConfig::default()));
-    let optimize_config =
-        Arc::new(std::sync::Mutex::new(crate::optimize::OptimizeConfig::default()));
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
     let transport =
         crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
     let runtime_policy_generation = RuntimePolicyGeneration::new();
@@ -228,8 +227,9 @@ fn auth_policy_rejects_before_qkey_registry_lookup() {
         revocation_manager: &revocation_manager,
         metrics: &metrics,
         stealth_config: &stealth_config,
+        stealth_settings: &Arc::default(),
         fec_cfg_shared: &fec_config,
-        opt_params_shared: &optimize_config,
+        optimization_manager: &optimization_manager,
         transport_config: &transport,
         runtime_policy_generation: &runtime_policy_generation,
         stealth_runtime: None,
@@ -284,7 +284,7 @@ fn tls_construction_failure_abandons_server_auth_attempt_once() {
     let metrics = Metrics::new();
     let stealth_config = Arc::new(std::sync::Mutex::new(StealthConfig::default()));
     let fec_config = Arc::new(std::sync::Mutex::new(FecConfig::default()));
-    let optimize_config = Arc::new(std::sync::Mutex::new(OptimizeConfig::default()));
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
     let mut transport =
         crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
     transport.set_max_send_udp_payload_size(1199);
@@ -301,8 +301,9 @@ fn tls_construction_failure_abandons_server_auth_attempt_once() {
         revocation_manager: &crate::implementations::server::revocation::RevocationManager::new(),
         metrics: &metrics,
         stealth_config: &stealth_config,
+        stealth_settings: &Arc::default(),
         fec_cfg_shared: &fec_config,
-        opt_params_shared: &optimize_config,
+        optimization_manager: &optimization_manager,
         transport_config: &transport,
         runtime_policy_generation: &runtime_policy_generation,
         stealth_runtime: None,
@@ -316,6 +317,103 @@ fn tls_construction_failure_abandons_server_auth_attempt_once() {
     assert_eq!(metrics.auth_abandoned.load(Ordering::Relaxed), 1);
     let mut limiter = auth_rate_limiter.lock().unwrap_or_else(|error| error.into_inner());
     assert!(matches!(limiter.begin(remote_addr.ip()), AuthAdmission::Allowed(_)));
+}
+
+/// Logins with a valid QKey ID but no valid token. The ID is visible on the wire, so
+/// anyone can repeat it; the server must not reserve pool memory for these attempts.
+#[test]
+fn a_thousand_failed_logins_hold_no_pool_memory() {
+    const ATTEMPTS: usize = 1_000;
+    const PENDING: usize = 100;
+    let local_addr: SocketAddr = "127.0.0.1:4433".parse().unwrap();
+    let token_hex = "a".repeat(64);
+    let qkey = qf_engine_types::generate(
+        &qf_engine_types::QKeyConfig::new("127.0.0.1:4433", "localhost")
+            .with_stealth("dynamic")
+            .with_fec("auto")
+            .with_token(&token_hex),
+    );
+    let qkey_id = qkey_registry::qkey_id(&qkey);
+    let mut registry = QKeyRegistry::new_in_memory(4, None);
+    registry.insert(qkey, token_hex.into(), None).expect("QKey insert");
+    let registry = std::sync::Mutex::new(registry);
+
+    let mut client_transport =
+        crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
+    client_transport.verify_peer(false);
+    let mut client = QuicFuscateConnection::new_client(
+        "localhost",
+        "192.0.2.1:50000".parse().unwrap(),
+        local_addr,
+        client_transport,
+        StealthConfig::default(),
+        FecConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
+        None,
+        Some(qkey_id.into_bytes()),
+        false,
+    )
+    .expect("client connection");
+    let mut initial = [0u8; 2048];
+    let initial_len = client.send(&mut initial).expect("client Initial");
+
+    let mut live_state = LiveServerState::try_new(ServerConfig::default())
+        .unwrap_or_else(|error| panic!("live server state construction failed: {error}"));
+    let accept_loop = AcceptLoop::new(AcceptConfig::default());
+    let metrics = Metrics::new();
+    let stealth_config = Arc::new(std::sync::Mutex::new(StealthConfig::default()));
+    let fec_config = Arc::new(std::sync::Mutex::new(FecConfig::default()));
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
+    let pool = optimization_manager.memory_pool();
+    let unused = pool.accounting_snapshot();
+    let transport =
+        crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
+    let runtime_policy_generation = RuntimePolicyGeneration::new();
+
+    for attempt in 0..ATTEMPTS {
+        let remote_addr = SocketAddr::from(([10, 1, (attempt >> 8) as u8, attempt as u8], 40_000));
+        let mut init = build_live_server_client_init(LiveClientBuildRequest {
+            packet: &initial[..initial_len],
+            local_addr,
+            remote_addr,
+            qkey_registry: &registry,
+            revocation_manager: &live_state.revocation_manager,
+            metrics: &metrics,
+            stealth_config: &stealth_config,
+            stealth_settings: &Arc::default(),
+            fec_cfg_shared: &fec_config,
+            optimization_manager: &optimization_manager,
+            transport_config: &transport,
+            runtime_policy_generation: &runtime_policy_generation,
+            stealth_runtime: None,
+            auth_rate_limiter: Arc::clone(&live_state.auth_rate_limiter),
+            retry_token_manager: None,
+            clock: crate::time_source::ProtocolClock::default(),
+            crypto_config: &qf_crypto::CryptoConfig::default(),
+        })
+        .expect("a valid QKey ID is admitted");
+        init.connection
+            .recv_on_path(&initial[..initial_len], remote_addr, local_addr)
+            .expect("server handles the client Initial");
+        assert!(
+            init.connection.send(&mut [0u8; 2048]).expect("server handshake flight") > 0,
+            "the server must have answered the login attempt"
+        );
+        let mut auth = init.pending_qkey_auth.expect("the token is still missing");
+        auth.post_handshake_started_at =
+            Some(Instant::now() - (QKEY_AUTH_TIMEOUT + Duration::from_secs(1)));
+        live_state.qkey_auth.insert(*init.connection.conn.source_id(), auth);
+        live_state.clients.insert(remote_addr, init.connection);
+
+        assert_eq!(pool.accounting_snapshot(), unused, "a pending login must hold no block");
+        if live_state.clients.len() == PENDING {
+            live_state.enforce_qkey_auth_timeouts(&metrics);
+            live_state.clients.clear();
+        }
+    }
+    live_state.reconcile(&accept_loop, &metrics);
+    assert_eq!(metrics.auth_failed.load(Ordering::Relaxed), ATTEMPTS as u64);
+    assert_eq!(pool.accounting_snapshot(), unused);
 }
 
 #[test]
@@ -333,7 +431,7 @@ fn test_enforce_qkey_auth_timeouts_updates_exported_auth_failed_metrics() {
         &mut transport,
         StealthConfig::default(),
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
         &crate::transport::ConnectionId::from_ref(b"auth-metric-timeout"),
     )
     .expect("live server connection must be creatable");
@@ -383,7 +481,7 @@ fn test_qkey_auth_success_associates_session_and_revocation_closes_client() {
         &mut transport,
         StealthConfig::default(),
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
         &crate::transport::ConnectionId::from_ref(b"auth-revoke-close"),
     )
     .expect("live server connection must be creatable");
@@ -484,7 +582,7 @@ fn failed_qkey_auth_never_activates_pending_traffic_analysis_policy() {
         &mut transport,
         StealthConfig::default(),
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
         &crate::transport::ConnectionId::from_ref(b"failed-policy-auth"),
     )
     .expect("live server connection");
@@ -546,7 +644,7 @@ fn test_pending_qkey_auth_cannot_complete_after_revocation() {
         &mut transport,
         StealthConfig::default(),
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
         &crate::transport::ConnectionId::from_ref(b"pending-revoked"),
     )
     .expect("live server connection must be creatable");
@@ -617,18 +715,9 @@ async fn test_run_loop_stops_from_admin_shutdown_without_start() {
         FecConfig::default(),
         OptimizeConfig::default(),
         StealthConfig::default(),
+        qf_engine_types::StealthSettings::for_mode(qf_engine_types::StealthMode::Stealth),
+        qf_engine_types::StealthFlags::default(),
         None,
-        vec![FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Linux)],
-        0,
-        OwnedRuntimeStealthPolicy::from_runtime_policy(RuntimeStealthPolicy {
-            profile: BrowserProfile::Chrome,
-            os: OsProfile::Linux,
-            disable_doh: true,
-            doh_provider: "",
-            disable_cover: true,
-            cover_targets: &[],
-            disable_http3: true,
-        }),
         false,
     );
     let shutdown_sender = runtime.admin_actions_sender();
@@ -898,7 +987,7 @@ fn blocked_ip_handler(
             actions: tx,
             listen_addr: "127.0.0.1:4433".to_string(),
             public_address: Arc::default(),
-            cover_targets: vec![],
+            stealth_settings: Arc::default(),
             qkeys: Arc::new(std::sync::Mutex::new(QKeyRegistry::new_in_memory(16, None))),
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
         },
@@ -999,7 +1088,7 @@ fn test_server_admin_core_block_unblock_ip() {
             actions: tx,
             listen_addr: "127.0.0.1:4433".to_string(),
             public_address: Arc::default(),
-            cover_targets: vec![],
+            stealth_settings: Arc::default(),
             qkeys,
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
         },
@@ -1054,7 +1143,7 @@ fn test_server_admin_core_list_blocked_ips() {
             actions: tx,
             listen_addr: "127.0.0.1:4433".to_string(),
             public_address: Arc::default(),
-            cover_targets: vec![],
+            stealth_settings: Arc::default(),
             qkeys,
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
         },
@@ -1177,7 +1266,7 @@ fn qkey_admin_core(listen: &str) -> (ServerAdminCore, Arc<parking_lot::RwLock<St
             actions: tx,
             listen_addr: listen.to_string(),
             public_address: Arc::clone(&public_address),
-            cover_targets: vec![],
+            stealth_settings: Arc::default(),
             qkeys: Arc::new(std::sync::Mutex::new(QKeyRegistry::new_in_memory(16, None))),
             graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
         },

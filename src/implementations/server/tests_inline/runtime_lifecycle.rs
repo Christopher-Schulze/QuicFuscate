@@ -174,7 +174,7 @@ fn test_server_runtime_rejects_invalid_engine_projection() {
     let mut engine_config = EngineConfig::default();
     // Shape keys are inert under `dynamic`; use an explicit mode to reach validation.
     engine_config.stealth.mode = qf_engine_types::StealthMode::Stealth;
-    engine_config.stealth.padding_strategy = "invalid".to_string();
+    engine_config.stealth.padding_strategy = Some("invalid".to_string());
     let error = match ServerRuntime::new(engine_config, ServerConfig::default()) {
         Ok(_) => panic!("invalid stealth must fail closed"),
         Err(error) => error,
@@ -235,7 +235,7 @@ fn test_live_state_kick_client_accepts_canonical_session_identity() {
         &mut transport,
         StealthConfig::default(),
         FecConfig::default(),
-        OptimizeConfig::default(),
+        Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
         &crate::transport::ConnectionId::from_ref(b"admin-kick-sess-id"),
     )
     .expect("live server connection must be creatable");
@@ -269,7 +269,7 @@ async fn live_state_with_one_failing_client() -> (LiveServerState, UdpSocket, So
             &mut transport,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
             &crate::transport::ConnectionId::from_ref(id),
         )
         .expect("live server connection must be creatable");
@@ -412,7 +412,7 @@ impl TimedSession {
             &mut transport,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
             &crate::transport::ConnectionId::from_ref(b"timed-session"),
             None,
             clock,
@@ -665,6 +665,12 @@ async fn test_standalone_runtime_drain_rejects_new_clients_and_reports_lifecycle
     assert_eq!(runtime.graceful_shutdown.lifecycle(), ShutdownLifecycle::Stopped);
 }
 
+/// Pool size of a configuration file without `[optimization]`. The pool is fixed at
+/// start, so a reload test must begin with the size its file selects.
+fn automatic_pool_size() -> OptimizeConfig {
+    EngineConfig::default().optimization.to_runtime_config().expect("automatic pool size")
+}
+
 #[tokio::test]
 async fn test_runtime_reload_updates_shutdown_grace_without_stopping_server() {
     static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -690,7 +696,7 @@ async fn test_runtime_reload_updates_shutdown_grace_without_stopping_server() {
         EngineConfig::default(),
         server_config,
         None,
-        crate::optimize::OptimizeConfig::default(),
+        automatic_pool_size(),
         blocked_ips,
         qkey_registry,
         StandaloneAdminWebBootstrap::default(),
@@ -702,20 +708,11 @@ async fn test_runtime_reload_updates_shutdown_grace_without_stopping_server() {
         Some(config_path.clone()),
         transport,
         FecConfig::default(),
-        OptimizeConfig::default(),
+        automatic_pool_size(),
         StealthConfig::default(),
+        qf_engine_types::StealthSettings::for_mode(qf_engine_types::StealthMode::Stealth),
+        qf_engine_types::StealthFlags::default(),
         None,
-        vec![FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Linux)],
-        0,
-        OwnedRuntimeStealthPolicy::from_runtime_policy(RuntimeStealthPolicy {
-            profile: BrowserProfile::Chrome,
-            os: OsProfile::Linux,
-            disable_doh: true,
-            doh_provider: "",
-            disable_cover: true,
-            cover_targets: &[],
-            disable_http3: true,
-        }),
         false,
     );
     runtime.sync_standalone_runtime_metadata(&runtime_config.standalone_runtime_metadata);
@@ -752,7 +749,7 @@ async fn test_runtime_reload_rejects_startup_owned_memory_settings() {
         EngineConfig::default(),
         server_config,
         None,
-        crate::optimize::OptimizeConfig::default(),
+        automatic_pool_size(),
         blocked_ips,
         qkey_registry,
         StandaloneAdminWebBootstrap::default(),
@@ -764,20 +761,11 @@ async fn test_runtime_reload_rejects_startup_owned_memory_settings() {
         Some(config_path.clone()),
         transport,
         FecConfig::default(),
-        OptimizeConfig::default(),
+        automatic_pool_size(),
         StealthConfig::default(),
+        qf_engine_types::StealthSettings::for_mode(qf_engine_types::StealthMode::Stealth),
+        qf_engine_types::StealthFlags::default(),
         None,
-        vec![FingerprintProfile::new(BrowserProfile::Chrome, OsProfile::Linux)],
-        0,
-        OwnedRuntimeStealthPolicy::from_runtime_policy(RuntimeStealthPolicy {
-            profile: BrowserProfile::Chrome,
-            os: OsProfile::Linux,
-            disable_doh: true,
-            doh_provider: "",
-            disable_cover: true,
-            cover_targets: &[],
-            disable_http3: true,
-        }),
         false,
     );
     runtime.sync_standalone_runtime_metadata(&runtime_config.standalone_runtime_metadata);

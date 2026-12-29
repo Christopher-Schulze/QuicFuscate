@@ -17,6 +17,7 @@ use quicfuscate::implementations::client::ClientConnection;
 use quicfuscate::implementations::server::masque_relay::{
     MasqueRelayOwner, MasqueRelayPolicy, RelayCidr, RelayResponseSink,
 };
+use quicfuscate::optimize::{OptimizationManager, OptimizeConfig};
 use quicfuscate::transport::packet::parse_header;
 use quicfuscate::transport::{Config, ConnectionId, PROTOCOL_VERSION};
 
@@ -116,7 +117,7 @@ async fn raw_quic_handshake_completes() -> Result<(), String> {
     server_transport.set_initial_congestion_window_packets(10_000);
     let stealth = quicfuscate::stealth::StealthConfig::default();
     let fec = quicfuscate::fec::FecConfig::product_default();
-    let opt = quicfuscate::optimize::OptimizeConfig::default();
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
     let mut client = QuicFuscateConnection::new_client(
         "example.com",
         client_addr,
@@ -124,7 +125,7 @@ async fn raw_quic_handshake_completes() -> Result<(), String> {
         client_transport,
         stealth.clone(),
         fec.clone(),
-        opt,
+        Arc::clone(&optimization_manager),
         None,
         None,
         false,
@@ -156,7 +157,7 @@ async fn raw_quic_handshake_completes() -> Result<(), String> {
                         &mut server_transport,
                         stealth.clone(),
                         fec.clone(),
-                        opt,
+                        Arc::clone(&optimization_manager),
                     )
                     .map_err(|e| format!("{e}"))?,
                 );
@@ -259,7 +260,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
     // H3 layer rejects as StreamCreationError.
     let stealth_config = quicfuscate::stealth::StealthConfig::off();
     let fec_config = quicfuscate::fec::FecConfig::product_default();
-    let opt_config = quicfuscate::optimize::OptimizeConfig::default();
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     // The circuit hop dials with the configured version preference list
     // (default [v2, v1]); the servers must accept the same set or the v2
@@ -336,7 +337,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
                     &mut relay_transport,
                     stealth_config.clone(),
                     fec_config.clone(),
-                    opt_config,
+                    Arc::clone(&optimization_manager),
                 )
                 .map_err(|e| format!("relay server connect failed: {e}"))?;
                 srv.set_masque_relay_cb(relay_owner.handler(relay_session));
@@ -439,7 +440,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
                                 &mut exit_transport,
                                 stealth_config.clone(),
                                 fec_config.clone(),
-                                opt_config,
+                                Arc::clone(&optimization_manager),
                             )
                             .map_err(|e| format!("exit server connect failed: {e}"))?,
                         );

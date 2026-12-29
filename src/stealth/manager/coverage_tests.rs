@@ -254,7 +254,7 @@ mod stealth_coverage_tests {
     #[test]
     fn config_toml_rejects_enable_server_push_cover() {
         let toml = "[stealth]\nenable_server_push_cover = true\n";
-        let err = StealthConfig::from_toml(toml).err().expect("server push cover must be rejected");
+        let err = StealthConfig::from_toml(toml).expect_err("server push cover must be rejected");
         assert!(err.to_string().contains("removed in TODO-1055"));
     }
 

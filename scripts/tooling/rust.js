@@ -7,7 +7,8 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 const PRODUCT = "quicfuscate";
 const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
 
-const WORKSPACE_TESTS = ["cargo", "test", "--locked", "--workspace", "--features", "rust-tests"];
+/** All failures of a long run at once, instead of one per run. */
+const WORKSPACE_TESTS = ["cargo", "test", "--locked", "--workspace", "--features", "rust-tests", "--no-fail-fast"];
 const DESKTOP_TESTS = ["cargo", "test", "--locked", "--manifest-path", DESKTOP_MANIFEST];
 /** @type {Record<string, string[][] | undefined>} */
 const WHOLE_GROUPS = {

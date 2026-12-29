@@ -136,6 +136,19 @@ impl ServerRuntime {
         server_config: ServerConfig,
         clock: ProtocolClock,
     ) -> Result<Self, EngineError> {
+        let optimize_config = engine_config
+            .optimization
+            .to_runtime_config()
+            .map_err(|error| EngineError::Config(error.to_string()))?;
+        Self::new_with_optimize_config(engine_config, server_config, optimize_config, clock)
+    }
+
+    fn new_with_optimize_config(
+        engine_config: EngineConfig,
+        server_config: ServerConfig,
+        optimize_config: crate::optimize::OptimizeConfig,
+        clock: ProtocolClock,
+    ) -> Result<Self, EngineError> {
         engine_config.validate().map_err(EngineError::from)?;
         server_config
             .validate_engine_interface_alignment(&engine_config.interface)
@@ -159,13 +172,13 @@ impl ServerRuntime {
             server_config.ddos_policy.validate().map_err(EngineError::Config)?;
             server_config.blacklist.validate().map_err(EngineError::Config)?;
         }
-        // Create memory pool
-        let optimize_config = engine_config
-            .optimization
-            .to_runtime_config()
-            .map_err(|error| EngineError::Config(error.to_string()))?;
-        let pool =
-            Arc::new(MemoryPool::new(optimize_config.pool_capacity, optimize_config.block_size));
+        let optimization_manager = Arc::new(
+            OptimizationManager::try_new_with_config(
+                optimize_config.pool_capacity,
+                optimize_config.block_size,
+            )
+            .map_err(|error| EngineError::Config(format!("memory pool: {error}")))?,
+        );
 
         let domain = SharedServerDomain::try_new_with_clock(&server_config, &clock)
             .map_err(EngineError::Config)?;
@@ -186,7 +199,7 @@ impl ServerRuntime {
             engine_config,
             server_config,
             assignment_settings,
-            pool,
+            optimization_manager,
             host_resources: None,
             domain,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -234,8 +247,13 @@ impl ServerRuntime {
         admin_web_bootstrap: StandaloneAdminWebBootstrap,
         clock: ProtocolClock,
     ) -> std::io::Result<Self> {
-        let mut runtime = Self::new_with_clock(engine_config, server_config.clone(), clock.clone())
-            .map_err(std::io::Error::other)?;
+        let mut runtime = Self::new_with_optimize_config(
+            engine_config,
+            server_config.clone(),
+            opt_params,
+            clock.clone(),
+        )
+        .map_err(std::io::Error::other)?;
         let tun_config = tun_config
             .map(|config| server_config.reconcile_standalone_tun_config(config))
             .transpose()
@@ -279,7 +297,6 @@ impl ServerRuntime {
         let (server_tun, tun_ingress, routing, tun_reader_shutdown, tun_reader_handle) =
             match tun_config {
                 Some(tun_config) => {
-                    let optm = crate::optimize::OptimizationManager::from_cfg(opt_params);
                     #[cfg(target_os = "linux")]
                     {
                         crate::interface::validate_tun_config(&tun_config)
@@ -288,7 +305,7 @@ impl ServerRuntime {
                             .map_err(std::io::Error::other)?;
                     }
 
-                    match open_server_tun(tun_config, optm.memory_pool()) {
+                    match open_server_tun(tun_config, runtime.optimization_manager.memory_pool()) {
                         Ok(tun) => {
                             #[cfg(target_os = "linux")]
                             let routing = {
@@ -631,7 +648,7 @@ impl ServerRuntime {
             match ServerHostResources::start(
                 &self.engine_config,
                 &self.server_config,
-                self.pool.clone(),
+                self.optimization_manager.memory_pool(),
             ) {
                 Ok(resources) => {
                     self.host_resources = Some(resources);
@@ -1001,11 +1018,11 @@ impl ServerRuntime {
                 actions: self.admin_actions_sender(),
                 listen_addr: self.local_addr().to_string(),
                 public_address: Arc::clone(&self.public_address),
-                cover_targets: self
+                stealth_settings: self
                     .live()
                     .standalone_runtime_metadata
                     .as_ref()
-                    .map(|metadata| metadata.cover_targets.clone())
+                    .map(|metadata| Arc::clone(&metadata.stealth_settings))
                     .unwrap_or_default(),
                 qkeys: self.qkey_registry().clone(),
                 graceful_shutdown: self.graceful_shutdown.clone(),
@@ -1118,6 +1135,7 @@ impl ServerRuntime {
         let stealth_runtime = self.stealth_runtime.clone();
         let crypto_config = self.engine_config.crypto.clone();
         let clock = self.clock.clone();
+        let optimization_manager = Arc::clone(&self.optimization_manager);
         let live = self.live_mut();
         let mut handles = Vec::with_capacity(shard_count);
         for (shard_id, shard_rx) in receivers.into_iter().enumerate() {
@@ -1142,8 +1160,9 @@ impl ServerRuntime {
                 shutdown: Arc::clone(&shutdown),
                 stealth_runtime: Some(stealth_runtime.clone()),
                 stealth_config: runtime_config.stealth_config.clone(),
+                stealth_settings: runtime_config.stealth_settings.clone(),
                 fec_cfg_shared: runtime_config.fec_cfg_shared.clone(),
-                opt_params_shared: runtime_config.opt_params_shared.clone(),
+                optimization_manager: Arc::clone(&optimization_manager),
                 transport: runtime_config.transport.clone(),
                 runtime_policy_generation: runtime_config.runtime_policy_generation.clone(),
                 crypto_config: crypto_config.clone(),
@@ -1470,9 +1489,10 @@ impl ServerRuntime {
                 &runtime_config.runtime_policy_generation,
                 &mut runtime_config.transport,
                 &runtime_config.fec_cfg_shared,
-                &runtime_config.opt_params_shared,
+                runtime_config.opt_params,
                 &runtime_config.stealth_config,
-                runtime_metadata.reload_policy.stealth_policy.as_runtime_policy(),
+                &runtime_config.stealth_settings,
+                &runtime_metadata.reload_policy.stealth_flags,
             )?;
             self.engine_config.engine.shutdown_timeout_ms =
                 engine_config.engine.shutdown_timeout_ms;

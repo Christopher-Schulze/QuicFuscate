@@ -170,8 +170,8 @@ fn started_client_setters_update_the_next_connection_projection() {
     let next = engine.client_runtime.as_ref().expect("client runtime").next_config();
     assert_eq!(next.stealth.mode, crate::engine::StealthMode::StealthMax);
     assert_eq!(next.transport.cc_algorithm, crate::engine::CcAlgorithm::Cubic);
-    assert!(next.stealth.enable_traffic_padding);
-    assert!(next.stealth.enable_timing_obfuscation);
+    assert_eq!(next.stealth.enable_traffic_padding, Some(true));
+    assert_eq!(next.stealth.enable_timing_obfuscation, Some(true));
     assert!(!next.connection.enable_0rtt);
 }
 
@@ -208,11 +208,11 @@ fn started_client_rejects_fingerprint_rotation_policy_changes() {
 
     let error = engine
         .update_config(|candidate| {
-            candidate.fingerprint_rotation.enabled = true;
-            candidate.fingerprint_rotation.interval_secs = 60;
-            candidate.fingerprint_rotation.mode = crate::engine::RotationMode::Slots;
+            candidate.fingerprint_rotation.enabled = Some(true);
+            candidate.fingerprint_rotation.interval_secs = Some(60);
+            candidate.fingerprint_rotation.mode = Some(crate::engine::RotationMode::Slots);
             candidate.fingerprint_rotation.profile_slots =
-                vec!["chrome@windows".to_string(), "firefox@windows".to_string()];
+                Some(vec!["chrome@windows".to_string(), "firefox@windows".to_string()]);
         })
         .expect_err("started client must reject rotation policy replacement");
 
@@ -242,7 +242,7 @@ fn running_generic_server_rejects_control_plane_config_mutation() {
         .expect_err("running generic server must reject client-style mutation");
 
     assert!(matches!(error, EngineError::InvalidState(EngineState::Running, _)));
-    assert!(!engine.config().stealth.enable_traffic_padding);
+    assert_eq!(engine.config().stealth.enable_traffic_padding, None);
 }
 
 #[test]
@@ -340,14 +340,14 @@ fn file_reload_replaces_created_config_and_rejects_invalid_candidate() {
 
     let mut replacement = EngineConfig::default();
     replacement.connection.remote = "127.0.0.1:9443".to_string();
-    replacement.stealth.enable_traffic_padding = true;
+    replacement.stealth.enable_traffic_padding = Some(true);
     std::fs::write(&valid_path, toml::to_string(&replacement).expect("serialize valid config"))
         .expect("write valid config");
 
     let mut engine = QuicFuscateEngine::new(EngineConfig::default()).expect("engine");
     engine.reload_config_from_file(&valid_path).expect("valid reload");
     assert_eq!(engine.config().connection.remote, "127.0.0.1:9443");
-    assert!(engine.config().stealth.enable_traffic_padding);
+    assert_eq!(engine.config().stealth.enable_traffic_padding, Some(true));
 
     let before_invalid = toml::to_string(engine.config()).expect("serialize current config");
     std::fs::write(&invalid_path, "[transport]\nmtu = 100\n").expect("write invalid config");
@@ -865,4 +865,48 @@ fn outer_hop_fallback_carries_ech_config_list_to_entry_hop() {
     assert!(circuit.hops[1].ech_config_list.is_none());
     // Runtime-injected: the field must never reach the serialized config.
     assert!(!toml::to_string(&fallback).expect("serialize").contains("ech_config_list"));
+}
+
+/// The engine client, the engine server and a mode change at runtime all project
+/// the same section, so a mode name alone gives each of them the full preset.
+#[test]
+fn every_engine_path_runs_the_full_preset_of_the_mode() {
+    let modes = [
+        qf_engine_types::StealthMode::Off,
+        qf_engine_types::StealthMode::Performance,
+        qf_engine_types::StealthMode::Stealth,
+        qf_engine_types::StealthMode::StealthMax,
+        qf_engine_types::StealthMode::Manual,
+        qf_engine_types::StealthMode::Dynamic,
+    ];
+    let config = EngineConfig::default();
+    let mut engine = QuicFuscateEngine::new(config.clone()).expect("engine");
+    engine.client_runtime = Some(ClientRuntime::new(config).expect("client runtime"));
+    engine.state = EngineState::Running;
+
+    for mode in modes {
+        engine.set_stealth_mode(mode).unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+        let next = engine.client_runtime.as_ref().expect("client runtime").next_config();
+        let preset = next.stealth.preset();
+        assert_eq!(preset.mode.as_str(), mode.as_str());
+        let client = next.stealth.to_runtime_config(&next.fingerprint_rotation);
+        assert_eq!(client.expect("client projection"), preset);
+        let server = build_server_runtime_profiles(next).expect("server projection");
+        assert_eq!(server.stealth, preset);
+        assert_eq!(server.stealth_settings.stealth.written_cover_targets(), None);
+    }
+}
+
+/// A key written before a mode change stays written, a preset value does not.
+#[test]
+fn a_mode_change_keeps_written_keys_and_replaces_preset_values() {
+    let mut engine = QuicFuscateEngine::new(EngineConfig::default()).expect("engine");
+    engine.update_config(|config| config.stealth.enable_doh = Some(false)).expect("written key");
+    engine.set_stealth_mode(qf_engine_types::StealthMode::StealthMax).expect("mode change");
+    let config = engine.config();
+    let runtime = config.stealth.to_runtime_config(&config.fingerprint_rotation).expect("runtime");
+    assert_eq!(
+        runtime,
+        qf_stealth::StealthConfig { enable_doh: false, ..qf_stealth::StealthConfig::stealth_max() }
+    );
 }

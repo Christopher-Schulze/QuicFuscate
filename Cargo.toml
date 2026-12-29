@@ -492,6 +492,11 @@ path = "scripts/tests/rust/integration/outer_hop_fallback.rs"
 required-features = ["rust-tests"]
 
 [[test]]
+name = "it-shared-memory-pool"
+path = "scripts/tests/rust/integration/shared_memory_pool.rs"
+required-features = ["rust-tests"]
+
+[[test]]
 name = "rt-transport-uring"
 path = "scripts/tests/rust/rt-transport-uring.rs"
 required-features = ["rust-tests", "io_uring"]

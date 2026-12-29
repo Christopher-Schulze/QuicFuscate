@@ -70,8 +70,9 @@ pub(crate) struct LiveClientBuildRequest<'a> {
     pub revocation_manager: &'a crate::implementations::server::revocation::RevocationManager,
     pub metrics: &'a Metrics,
     pub stealth_config: &'a Arc<std::sync::Mutex<StealthConfig>>,
+    pub stealth_settings: &'a Arc<std::sync::Mutex<qf_engine_types::StealthSettings>>,
     pub fec_cfg_shared: &'a Arc<std::sync::Mutex<FecConfig>>,
-    pub opt_params_shared: &'a Arc<std::sync::Mutex<OptimizeConfig>>,
+    pub optimization_manager: &'a Arc<OptimizationManager>,
     pub transport_config: &'a crate::transport::Config,
     pub runtime_policy_generation: &'a RuntimePolicyGeneration,
     pub stealth_runtime: Option<Arc<StealthRuntimeOwner>>,
@@ -229,8 +230,8 @@ pub(crate) fn build_live_server_client_init(
         request.runtime_policy_generation,
         request.transport_config,
         request.fec_cfg_shared,
-        request.opt_params_shared,
         request.stealth_config,
+        request.stealth_settings,
         request.crypto_config,
     );
     let runtime_generation = runtime_policy.generation;
@@ -245,13 +246,17 @@ pub(crate) fn build_live_server_client_init(
     let mut conn_stealth_cfg = runtime_policy.stealth;
     let mut conn_fec_cfg = runtime_policy.fec;
     if let Some(ref record) = initial_ctx.qkey_record {
-        apply_qkey_policy_overrides(record, &mut conn_stealth_cfg, &mut conn_fec_cfg);
+        apply_qkey_policy_overrides(
+            record,
+            &runtime_policy.stealth_settings,
+            &mut conn_stealth_cfg,
+            &mut conn_fec_cfg,
+        );
     }
     let use_aegis = crate::engine::runtime_mode_uses_libaegis(
         conn_stealth_cfg.mode,
         runtime_policy.crypto.private_family().is_some(),
     );
-    let opt_params = runtime_policy.optimize;
     let mut selected_transport = runtime_policy.transport;
     if let Err(error) = selected_transport.select_version(initial_ctx.version) {
         log::warn!("refusing unsupported QUIC version {:#010x}: {}", initial_ctx.version, error);
@@ -270,7 +275,7 @@ pub(crate) fn build_live_server_client_init(
         &mut selected_transport,
         conn_stealth_cfg,
         conn_fec_cfg,
-        opt_params,
+        Arc::clone(request.optimization_manager),
         &initial_ctx.initial_key_dcid,
         Some(&initial_ctx.original_dcid),
         initial_ctx.retry_source_cid.as_ref(),
@@ -1519,7 +1524,7 @@ mod migration_commit_tests {
             &mut transport,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default())),
             &crate::transport::ConnectionId::from_ref(b"migration-commit"),
         )
         .expect("server connection");

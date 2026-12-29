@@ -41,8 +41,16 @@ pub enum DynamicWireImage {
     Performance,
 }
 
+/// DoH endpoint of every preset. Inert while a preset keeps DoH off, so that
+/// switching DoH on needs no second key.
+const DEFAULT_DOH_PROVIDER: &str = "https://cloudflare-dns.com/dns-query";
+
+/// Next-session rotation interval of every preset without rotation. Inert until
+/// rotation is switched on.
+const DEFAULT_ROTATION_INTERVAL_SECS: u64 = 300;
+
 /// Ultra-sophisticated configuration for the main StealthManager.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StealthConfig {
     /// Selected high-level mode for behavior decisions.
     pub mode: StealthMode,
@@ -286,10 +294,10 @@ impl StealthConfig {
             wire_cap_bytes_per_sec: 65536,
             wire_cap_bytes_per_burst: 16384,
             max_padding_size: 86, // Slightly higher for better smoothing
-            fingerprint_rotation_interval: 0,
+            fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: true,
-            doh_provider: "https://cloudflare-dns.com/dns-query".to_string(),
+            doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
             // Real-time choke: light smoothing in Stealth (disabled by default to avoid perf hits)
             enable_realtime_choke: false,
             choke_target_mbps: 0,
@@ -346,7 +354,7 @@ impl StealthConfig {
             fingerprint_rotation_interval: 120, // next-session cursor cadence (never mid-connection)
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: true,
-            doh_provider: "https://cloudflare-dns.com/dns-query".to_string(),
+            doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
             enable_realtime_choke: false,
             choke_target_mbps: 0,
             choke_burst_ms: 0,
@@ -409,6 +417,17 @@ impl StealthConfig {
             .collect()
     }
 
+    /// Personas a runtime works with: the rotation pool, or the initial persona
+    /// alone when nothing rotates.
+    pub fn runtime_profiles(&self) -> Vec<FingerprintProfile> {
+        let pool = self.rotation_profiles();
+        if pool.is_empty() {
+            vec![FingerprintProfile::new(self.initial_browser, self.initial_os)]
+        } else {
+            pool
+        }
+    }
+
     /// Creates Off mode - no stealth features.
     pub fn off() -> Self {
         Self {
@@ -427,10 +446,10 @@ impl StealthConfig {
             wire_cap_bytes_per_sec: 0,
             wire_cap_bytes_per_burst: 0,
             max_padding_size: 0,
-            fingerprint_rotation_interval: 0,
+            fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: false,
-            doh_provider: String::new(),
+            doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
             enable_realtime_choke: false,
             choke_target_mbps: 0,
             choke_burst_ms: 0,
@@ -468,11 +487,12 @@ impl StealthConfig {
             wire_shape: WireShape::PersonaTrace,
             wire_cap_bytes_per_sec: 0,
             wire_cap_bytes_per_burst: 0,
-            max_padding_size: 0,
-            fingerprint_rotation_interval: 0,
+            // Inert until padding is switched on.
+            max_padding_size: 256,
+            fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: false,
-            doh_provider: String::new(),
+            doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
             enable_realtime_choke: false,
             choke_target_mbps: 0,
             choke_burst_ms: 0,
@@ -523,11 +543,11 @@ impl StealthConfig {
             wire_cap_bytes_per_sec: 0,
             wire_cap_bytes_per_burst: 0,
             max_padding_size: 0,
-            fingerprint_rotation_interval: 0,
+            fingerprint_rotation_interval: DEFAULT_ROTATION_INTERVAL_SECS,
             fingerprint_rotation_profiles: Vec::new(),
             // DNS over HTTPS: ON in Performance per spec (Cloudflare)
             enable_doh: true,
-            doh_provider: "https://cloudflare-dns.com/dns-query".to_string(),
+            doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
             // Real-time choke disabled for Performance
             enable_realtime_choke: false,
             choke_target_mbps: 0,

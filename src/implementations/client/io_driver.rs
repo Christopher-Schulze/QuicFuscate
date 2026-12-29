@@ -553,7 +553,9 @@ mod tests {
             transport,
             crate::stealth::StealthConfig::default(),
             crate::fec::FecConfig::default(),
-            crate::optimize::OptimizeConfig::default(),
+            Arc::new(crate::optimize::OptimizationManager::from_cfg(
+                crate::optimize::OptimizeConfig::default(),
+            )),
             None,
             None,
             false,

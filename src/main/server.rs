@@ -10,20 +10,12 @@ pub(super) async fn run_server(
     public_address: Option<String>,
     cert_path: &Path,
     key_path: &Path,
-    profile: BrowserProfile,
-    os: OsProfile,
-    profile_seq: &Option<Vec<String>>,
-    profile_interval: u64,
+    stealth_flags: StealthFlags,
     fec_mode: Option<quicfuscate::engine::FecMode>,
     pool_capacity: usize,
     pool_block: usize,
     config: &Option<PathBuf>,
     fec_config: &Option<PathBuf>,
-    doh_provider: &str,
-    cover_targets: &[String],
-    disable_doh: bool,
-    disable_cover: bool,
-    disable_http3: bool,
     cc_algorithm: CcAlgorithm,
     tun_enable: bool,
     tun_name: Option<String>,
@@ -60,12 +52,6 @@ pub(super) async fn run_server(
     quicfuscate::implementations::server::validate_admin_web_operation_timeout_ms(
         admin_web_operation_timeout_ms,
     )?;
-    let cli_profile = FingerprintProfile::try_new(profile, os).map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("invalid profile/OS selection: {error}"),
-        )
-    })?;
     #[cfg(not(target_os = "linux"))]
     let _ = (no_drop_privileges, drop_user, drop_group);
 
@@ -221,8 +207,14 @@ pub(super) async fn run_server(
         &format!("Server starting on {listen_addr}"),
     );
 
-    let (fec_cfg, mut stealth_cfg, opt_cfg, anti_replay_section) =
-        load_runtime_profiles(config_path, fec_config, fec_mode)?;
+    let (fec_cfg, stealth_cfg, stealth_settings, opt_cfg, anti_replay_section) =
+        load_runtime_profiles(
+            config_path,
+            fec_config,
+            fec_mode,
+            &stealth_flags,
+            StealthMode::Stealth,
+        )?;
 
     // Reuse the configuration validated before global logger and runtime setup.
     let engine_cfg_opt = startup_engine_config;
@@ -296,56 +288,6 @@ pub(super) async fn run_server(
         pool_block,
         "server runtime config",
     );
-    let profiles: Vec<FingerprintProfile> = match profile_seq {
-        Some(seq) => {
-            quicfuscate::implementations::server::resolve_runtime_profiles(profile, os, seq, false)
-                .map_err(|error| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("invalid profile sequence: {error}"),
-                    )
-                })?
-        }
-        None => {
-            let configured = stealth_cfg.rotation_profiles();
-            if configured.is_empty() {
-                vec![cli_profile.clone()]
-            } else {
-                configured
-            }
-        }
-    };
-    if profile_seq.is_some() && profiles.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "--profile-seq must contain at least one profile",
-        ));
-    }
-
-    let (effective_profile, effective_os) = if profile_seq.is_some() {
-        let first = profiles.first().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "--profile-seq must contain at least one profile",
-            )
-        })?;
-        (first.browser, first.os)
-    } else {
-        (profile, os)
-    };
-    let rotation_interval = if profile_seq.is_some() {
-        profile_interval
-    } else {
-        stealth_cfg.fingerprint_rotation_interval
-    };
-    if profile_seq.is_some() {
-        stealth_cfg.fingerprint_rotation_profiles =
-            profiles.iter().map(|profile| (profile.browser, profile.os)).collect();
-        stealth_cfg.fingerprint_rotation_mode = quicfuscate::stealth::RotationMode::Slots;
-        stealth_cfg.enable_fingerprint_rotation = profiles.len() > 1 && rotation_interval > 0;
-        stealth_cfg.fingerprint_rotation_interval = rotation_interval;
-    }
-
     let standalone_tun_config = if tun_enable {
         Some(quicfuscate::interface::TunConfig {
             name: tun_name,
@@ -392,18 +334,9 @@ pub(super) async fn run_server(
             fec_cfg,
             opt_params,
             stealth_cfg,
+            stealth_settings,
+            stealth_flags,
             fec_mode_override,
-            profiles,
-            rotation_interval,
-            quicfuscate::implementations::server::RuntimeStealthPolicy {
-                profile: effective_profile,
-                os: effective_os,
-                disable_doh,
-                doh_provider,
-                disable_cover,
-                cover_targets,
-                disable_http3,
-            },
             tun_enable,
         );
     launch.set_anti_replay_section(anti_replay_section);

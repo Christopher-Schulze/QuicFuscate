@@ -66,13 +66,13 @@ fn test_control_plane_getters_and_runtime_setters() {
         EngineCommandResult::Ack => {}
         other => panic!("unexpected result for SetTrafficPadding: {:?}", other),
     }
-    assert!(engine.config().stealth.enable_traffic_padding);
+    assert_eq!(engine.config().stealth.enable_traffic_padding, Some(true));
 
     match engine.apply_command(EngineCommand::SetTimingObfuscation(true)).unwrap() {
         EngineCommandResult::Ack => {}
         other => panic!("unexpected result for SetTimingObfuscation: {:?}", other),
     }
-    assert!(engine.config().stealth.enable_timing_obfuscation);
+    assert_eq!(engine.config().stealth.enable_timing_obfuscation, Some(true));
 
     match engine.apply_command(EngineCommand::SetZeroRtt(false)).unwrap() {
         EngineCommandResult::Ack => {}

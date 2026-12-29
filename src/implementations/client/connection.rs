@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::core::QuicFuscateConnection;
 use crate::implementations::client::circuit_runtime::{ClientDataPlane, HopFactory};
+use crate::optimize::OptimizationManager;
 use crate::stealth::StealthRuntimeOwner;
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{EngineConfig, EngineError};
@@ -37,33 +38,49 @@ impl ClientConnection {
         config: &EngineConfig,
         clock: &ProtocolClock,
     ) -> Result<Self, EngineError> {
-        Self::connect_with_runtime_and_clock(config, None, clock)
+        let optimization_manager =
+            Arc::new(OptimizationManager::from_cfg(Self::build_optimize_config(config)?));
+        Self::connect_with_runtime_and_clock(config, None, optimization_manager, clock)
     }
 
     /// Create a new client connection attached to a runtime-owned stealth service.
     pub fn connect_with_runtime(
         config: &EngineConfig,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+        optimization_manager: Arc<OptimizationManager>,
     ) -> Result<Self, EngineError> {
-        Self::connect_with_runtime_and_clock(config, runtime_owner, &ProtocolClock::default())
+        Self::connect_with_runtime_and_clock(
+            config,
+            runtime_owner,
+            optimization_manager,
+            &ProtocolClock::default(),
+        )
     }
 
     /// Create a client connection attached to a runtime owner and explicit clock.
     pub fn connect_with_runtime_and_clock(
         config: &EngineConfig,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+        optimization_manager: Arc<OptimizationManager>,
         clock: &ProtocolClock,
     ) -> Result<Self, EngineError> {
         config.validate().map_err(|error| {
             EngineError::Config(format!("Invalid engine configuration: {error}"))
         })?;
         let stealth_config = Self::resolve_stealth_config(config, runtime_owner.as_ref())?;
-        Self::connect_with_stealth_config(config, runtime_owner, stealth_config, clock)
+        Self::connect_with_stealth_config(
+            config,
+            runtime_owner,
+            optimization_manager,
+            stealth_config,
+            clock,
+        )
     }
 
     fn connect_with_stealth_config(
         config: &EngineConfig,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+        optimization_manager: Arc<OptimizationManager>,
         stealth_config: crate::stealth::StealthConfig,
         clock: &ProtocolClock,
     ) -> Result<Self, EngineError> {
@@ -94,6 +111,7 @@ impl ClientConnection {
                 config,
                 &stealth_config,
                 runtime_owner.clone(),
+                Arc::clone(&optimization_manager),
                 clock,
                 local_addr,
                 entry_hop,
@@ -110,12 +128,14 @@ impl ClientConnection {
                     let config = config.clone();
                     let stealth_config = stealth_config.clone();
                     let runtime_owner = runtime_owner.clone();
+                    let optimization_manager = Arc::clone(&optimization_manager);
                     let clock = clock.clone();
                     Box::new(move || {
                         Self::build_configured_circuit_hop(
                             &config,
                             &stealth_config,
                             runtime_owner,
+                            optimization_manager,
                             &clock,
                             local_addr,
                             &hop,
@@ -140,6 +160,7 @@ impl ClientConnection {
                 stealth_config,
                 Self::build_fec_config(config)?,
                 runtime_owner,
+                optimization_manager,
                 clock,
                 local_addr,
                 remote_addr,
@@ -172,6 +193,7 @@ impl ClientConnection {
         stealth_config: crate::stealth::StealthConfig,
         fec_config: crate::fec::FecConfig,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+        optimization_manager: Arc<OptimizationManager>,
         clock: &ProtocolClock,
         local_addr: SocketAddr,
         remote_addr: SocketAddr,
@@ -205,10 +227,10 @@ impl ClientConnection {
             transport_config,
             stealth_config,
             fec_config,
-            Self::build_optimize_config(config)?,
+            optimization_manager,
             qkey_token,
             qkey_initial_token,
-            Self::should_use_utls(config),
+            config.stealth.uses_utls(),
             runtime_owner,
             None,
             clock.clone(),
@@ -234,6 +256,7 @@ impl ClientConnection {
         config: &EngineConfig,
         base_stealth_config: &crate::stealth::StealthConfig,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
+        optimization_manager: Arc<OptimizationManager>,
         clock: &ProtocolClock,
         physical_local_addr: SocketAddr,
         hop: &qf_engine_types::HopConfig,
@@ -267,6 +290,7 @@ impl ClientConnection {
             stealth_config,
             fec_config,
             runtime_owner,
+            optimization_manager,
             clock,
             local_addr,
             remote_addr,
@@ -615,15 +639,10 @@ impl ClientConnection {
         if let Some(enabled) = policy.enable_cover_ping {
             resolved.enable_cover_ping = enabled;
         }
-        resolved.normalize_protocol_mimicry_bundle();
         resolved.validate().map_err(|error| {
             EngineError::Config(format!("Invalid per-hop stealth policy: {error}"))
         })?;
         Ok(resolved)
-    }
-
-    fn should_use_utls(config: &EngineConfig) -> bool {
-        config.stealth.use_utls && !matches!(config.stealth.mode, qf_engine_types::StealthMode::Off)
     }
 
     fn build_fec_config(config: &EngineConfig) -> Result<crate::fec::FecConfig, EngineError> {
@@ -900,7 +919,9 @@ mod tests {
             .unwrap(),
             ClientConnection::build_stealth_config(&config).unwrap(),
             ClientConnection::build_fec_config(&config).unwrap(),
-            ClientConnection::build_optimize_config(&config).unwrap(),
+            Arc::new(OptimizationManager::from_cfg(
+                ClientConnection::build_optimize_config(&config).unwrap(),
+            )),
             None,
             None,
             false,
@@ -934,7 +955,7 @@ mod tests {
         assert!(sc.max_padding_size > 0);
         assert_eq!(sc.mode, crate::stealth::StealthMode::Dynamic);
         assert!(sc.reality_cover_targets.is_empty());
-        assert!(ClientConnection::should_use_utls(&config));
+        assert!(config.stealth.uses_utls());
 
         let fc = ClientConnection::build_fec_config(&config).unwrap();
         assert!(fc.burst_window > 0);
@@ -946,11 +967,11 @@ mod tests {
     #[test]
     fn client_stealth_projection_carries_validated_rotation_slots() {
         let mut config = EngineConfig::default();
-        config.fingerprint_rotation.enabled = true;
-        config.fingerprint_rotation.interval_secs = 21;
-        config.fingerprint_rotation.mode = qf_stealth::RotationMode::Slots;
+        config.fingerprint_rotation.enabled = Some(true);
+        config.fingerprint_rotation.interval_secs = Some(21);
+        config.fingerprint_rotation.mode = Some(qf_stealth::RotationMode::Slots);
         config.fingerprint_rotation.profile_slots =
-            vec!["firefox@linux".to_string(), "safari@macos".to_string()];
+            Some(vec!["firefox@linux".to_string(), "safari@macos".to_string()]);
         config.validate().expect("rotation config validates");
 
         let runtime = ClientConnection::build_stealth_config(&config).expect("runtime config");
@@ -1074,26 +1095,23 @@ mod tests {
     fn test_utls_disabled_for_off_mode_and_explicit_opt_out() {
         let mut config = EngineConfig::default();
         config.stealth.mode = qf_engine_types::StealthMode::Off;
-        assert!(!ClientConnection::should_use_utls(&config));
+        assert!(!config.stealth.uses_utls());
 
         config.stealth.mode = qf_engine_types::StealthMode::Stealth;
-        config.stealth.use_utls = false;
-        assert!(!ClientConnection::should_use_utls(&config));
+        config.stealth.use_utls = Some(false);
+        assert!(!config.stealth.uses_utls());
     }
 
     #[test]
     fn test_stealth_builder_applies_persona_and_protocol_bundle() {
         let mut config = EngineConfig::default();
         config.stealth.mode = qf_engine_types::StealthMode::Manual;
-        config.stealth.enable_protocol_mimicry = true;
-        config.stealth.enable_http3_masquerading = false;
-        config.stealth.use_qpack_headers = false;
-        config.stealth.use_tls_cover = false;
-        config.stealth.initial_browser = "firefox".to_string();
-        config.stealth.initial_os = "linux".to_string();
-        config.stealth.enable_network_fingerprint_normalization = false;
-        config.stealth.suppress_icmp_unreachable = true;
-        config.stealth.padding_strategy = "browser-mimic".to_string();
+        config.stealth.enable_protocol_mimicry = Some(true);
+        config.stealth.initial_browser = Some("firefox".to_string());
+        config.stealth.initial_os = Some("linux".to_string());
+        config.stealth.enable_network_fingerprint_normalization = Some(false);
+        config.stealth.suppress_icmp_unreachable = Some(true);
+        config.stealth.padding_strategy = Some("browser-mimic".to_string());
 
         let sc = ClientConnection::build_stealth_config(&config).unwrap();
         assert_eq!(sc.mode, crate::stealth::StealthMode::Manual);
@@ -1105,6 +1123,54 @@ mod tests {
         assert!(sc.enable_http3_masquerading);
         assert!(sc.use_qpack_headers);
         assert!(sc.use_tls_cover);
+
+        // A key written next to the bundle keeps its own value.
+        config.stealth.use_tls_cover = Some(false);
+        let sc = ClientConnection::build_stealth_config(&config).unwrap();
+        assert!(sc.enable_http3_masquerading);
+        assert!(sc.use_qpack_headers);
+        assert!(!sc.use_tls_cover);
+    }
+
+    /// Every hop builds on the projected configuration, so a mode name alone
+    /// gives each hop the full preset, and a hop override changes only itself.
+    #[test]
+    fn circuit_hops_run_the_full_preset_of_the_mode() {
+        use qf_engine_types::StealthMode;
+        for mode in [
+            StealthMode::Off,
+            StealthMode::Performance,
+            StealthMode::Stealth,
+            StealthMode::StealthMax,
+            StealthMode::Manual,
+            StealthMode::Dynamic,
+        ] {
+            let mut config = EngineConfig::default();
+            config.stealth.mode = mode;
+            let base = ClientConnection::build_stealth_config(&config).expect("client projection");
+            assert_eq!(base, config.stealth.preset());
+            let mut policy = qf_engine_types::HopPolicyOverrides::default();
+            assert_eq!(ClientConnection::apply_hop_stealth_policy(&base, &policy).unwrap(), base);
+
+            policy.enable_cover_ping = Some(false);
+            let hop = ClientConnection::apply_hop_stealth_policy(&base, &policy).unwrap();
+            assert_eq!(hop, crate::stealth::StealthConfig { enable_cover_ping: false, ..base });
+        }
+    }
+
+    /// A key that switches masquerading off must survive the hop projection.
+    #[test]
+    fn hop_projection_keeps_a_written_masquerading_key() {
+        let mut config = EngineConfig::default();
+        config.stealth.mode = qf_engine_types::StealthMode::Stealth;
+        config.stealth.enable_http3_masquerading = Some(false);
+        let base = ClientConnection::build_stealth_config(&config).expect("client projection");
+        let hop = ClientConnection::apply_hop_stealth_policy(
+            &base,
+            &qf_engine_types::HopPolicyOverrides::default(),
+        )
+        .expect("hop projection");
+        assert!(!hop.enable_http3_masquerading);
     }
 
     #[test]

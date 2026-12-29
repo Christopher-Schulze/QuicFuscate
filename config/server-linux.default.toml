@@ -103,29 +103,29 @@ mode = "performance"
 
 # Hosts that receive probe traffic without a valid tunnel secret. Not limited to
 # manual mode: a non-empty list enables the fallback, "dynamic" enables it even
-# with an empty list. The quicfuscate server binary does not use this file value
-# today: pass --cover-target instead. The certificate relation is not checked.
+# with an empty list. "Stealth MAX" brings a built-in list. --cover-target and
+# --disable-cover override this key. The certificate relation is not checked.
 # reality_cover_targets = []      # cover hosts whose certificate this hop presents/relays
 
-# Per-feature settings. "dynamic" ignores the packet-shape keys, all other modes
-# use these values instead of their preset, also when a key is missing here.
-# "off" is rejected unless enable_http3_masquerading, use_qpack_headers and
-# enable_protocol_mimicry are false.
+# Per-feature settings. The mode name alone gives the full mode. A key you write
+# overrides exactly this one value of the mode preset, and a command-line flag
+# overrides the key. "dynamic" ignores the packet-shape keys and logs a warning.
+# The shown values are those of mode = "performance".
 # enable_http3_masquerading = true
 # use_tls_cover = true
 # use_qpack_headers = true
 # enable_traffic_padding = false
 # enable_timing_obfuscation = false
-# enable_protocol_mimicry = true
+# enable_protocol_mimicry = false
 # enable_doh = true
 # doh_provider = "https://cloudflare-dns.com/dns-query"
 # padding_strategy = "persona-trace" # "persona-trace" or "fixed-cell" (legacy strategy names still parse)
 # wire_cap_bytes_per_sec = 65536   # shared budget for padding+cover+repairs; 0 inherits the stealth default
 # wire_cap_bytes_per_burst = 16384
-# max_padding_size = 256           # bytes
+# max_padding_size = 256           # bytes, must be above 0 with padding on
 # fronting_domains = []           # deprecated alias for reality_cover_targets
 # initial_browser = "chrome"       # chrome, firefox, safari, edge
-# initial_os = "linux"             # windows, macos, linux, android, ios
+# initial_os = "windows"           # windows, macos, linux, android, ios
 # enable_network_fingerprint_normalization = true
 # suppress_icmp_unreachable = false # preserves PMTUD signals even when true
 
@@ -133,9 +133,10 @@ mode = "performance"
 # FINGERPRINT ROTATION
 # ==============================================================================
 
+# The mode preset also owns these keys: only "Stealth MAX" rotates by itself.
 # [fingerprint_rotation]
 # enabled = false
-# interval_secs = 300          # Rotation interval (0 = disabled)
+# interval_secs = 300          # Must be above 0 while rotation is enabled
 # mode = "fixed"               # Options: "fixed", "slots", "all"
 # profile_slots = ["chrome@linux", "firefox@linux"]
 
@@ -182,7 +183,7 @@ mode = "performance"
 # ==============================================================================
 
 # [optimization]
-# memory_pool_size = 67108864  # 64MB, allocated per connection
+# memory_pool_size = 67108864  # 64MB, allocated once and shared by all clients
 # memory_pool_alignment = 64   # Influences the block size only (at least 64 KiB)
 # num_worker_threads = 0       # 0 = auto-detect
 

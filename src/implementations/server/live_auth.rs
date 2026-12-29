@@ -329,25 +329,33 @@ pub(crate) fn parse_live_server_initial_auth(
     })
 }
 
+/// Apply the modes stored with a QKey to the policy of one new connection.
+///
+/// A QKey that names another stealth mode than the server gets the full image of
+/// that mode, the same one its client uses. The persona stays the server's
+/// current one.
 pub fn apply_qkey_policy_overrides(
     record: &QKeyRecord,
+    settings: &qf_engine_types::StealthSettings,
     stealth_config: &mut crate::stealth::StealthConfig,
     fec_config: &mut crate::fec::FecConfig,
 ) {
-    if let Some(mode_raw) = record.stealth.as_deref() {
-        let mode = mode_raw.trim();
-        let mapped = match mode {
-            "off" => Some(crate::stealth::StealthMode::Off),
-            "performance" => Some(crate::stealth::StealthMode::Performance),
-            "stealth" => Some(crate::stealth::StealthMode::Stealth),
-            "Stealth MAX" => Some(crate::stealth::StealthMode::StealthMax),
-            "manual" => Some(crate::stealth::StealthMode::Manual),
-            "dynamic" => Some(crate::stealth::StealthMode::Dynamic),
-            _ => None,
-        };
-        if let Some(mapped) = mapped {
-            stealth_config.mode = mapped;
-        }
+    let qkey_mode = record
+        .stealth
+        .as_deref()
+        .and_then(|name| qf_engine_types::StealthMode::from_name(name.trim()))
+        .filter(|mode| *mode != settings.stealth.mode);
+    if let Some(mode) = qkey_mode {
+        let mut projected = settings.to_runtime_config_for_mode(mode).unwrap_or_else(|error| {
+            log::warn!(
+                "a written stealth key conflicts with QKey mode '{}', using the plain preset: {error}",
+                mode.as_str()
+            );
+            qf_engine_types::StealthSettings::for_mode(mode).stealth.preset()
+        });
+        projected.initial_browser = stealth_config.initial_browser;
+        projected.initial_os = stealth_config.initial_os;
+        *stealth_config = projected;
     }
     if let Some(fec_raw) = record.fec.as_deref() {
         match normalize_qkey_fec(Some(fec_raw)) {
@@ -369,7 +377,7 @@ pub fn create_live_server_connection(
     transport_config: &mut crate::transport::Config,
     stealth_config: crate::stealth::StealthConfig,
     fec_config: crate::fec::FecConfig,
-    opt_params: crate::optimize::OptimizeConfig,
+    optimization_manager: Arc<crate::optimize::OptimizationManager>,
     initial_key_dcid: &crate::transport::ConnectionId,
 ) -> Result<QuicFuscateConnection, crate::error::ConnectionError> {
     create_live_server_connection_with_runtime(
@@ -378,7 +386,7 @@ pub fn create_live_server_connection(
         transport_config,
         stealth_config,
         fec_config,
-        opt_params,
+        optimization_manager,
         initial_key_dcid,
         None,
     )
@@ -391,7 +399,7 @@ pub fn create_live_server_connection_with_runtime(
     transport_config: &mut crate::transport::Config,
     stealth_config: crate::stealth::StealthConfig,
     fec_config: crate::fec::FecConfig,
-    opt_params: crate::optimize::OptimizeConfig,
+    optimization_manager: Arc<crate::optimize::OptimizationManager>,
     initial_key_dcid: &crate::transport::ConnectionId,
     runtime_owner: Option<Arc<StealthRuntimeOwner>>,
 ) -> Result<QuicFuscateConnection, crate::error::ConnectionError> {
@@ -401,7 +409,7 @@ pub fn create_live_server_connection_with_runtime(
         transport_config,
         stealth_config,
         fec_config,
-        opt_params,
+        optimization_manager,
         initial_key_dcid,
         runtime_owner,
         crate::time_source::ProtocolClock::default(),
@@ -415,7 +423,7 @@ pub fn create_live_server_connection_with_runtime_and_clock(
     transport_config: &mut crate::transport::Config,
     stealth_config: crate::stealth::StealthConfig,
     fec_config: crate::fec::FecConfig,
-    opt_params: crate::optimize::OptimizeConfig,
+    optimization_manager: Arc<crate::optimize::OptimizationManager>,
     initial_key_dcid: &crate::transport::ConnectionId,
     runtime_owner: Option<Arc<StealthRuntimeOwner>>,
     clock: crate::time_source::ProtocolClock,
@@ -426,7 +434,7 @@ pub fn create_live_server_connection_with_runtime_and_clock(
         transport_config,
         stealth_config,
         fec_config,
-        opt_params,
+        optimization_manager,
         initial_key_dcid,
         None,
         None,
@@ -442,7 +450,7 @@ pub fn create_live_server_connection_with_runtime_and_clock_and_original(
     transport_config: &mut crate::transport::Config,
     stealth_config: crate::stealth::StealthConfig,
     fec_config: crate::fec::FecConfig,
-    opt_params: crate::optimize::OptimizeConfig,
+    optimization_manager: Arc<crate::optimize::OptimizationManager>,
     initial_key_dcid: &crate::transport::ConnectionId,
     original_dcid: Option<&crate::transport::ConnectionId>,
     retry_source_cid: Option<&crate::transport::ConnectionId>,
@@ -462,7 +470,7 @@ pub fn create_live_server_connection_with_runtime_and_clock_and_original(
         transport_config,
         stealth_config,
         fec_config,
-        opt_params,
+        optimization_manager,
         runtime_owner,
         clock,
     )

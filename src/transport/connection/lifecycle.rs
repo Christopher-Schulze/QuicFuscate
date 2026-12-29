@@ -323,7 +323,6 @@ impl Connection {
             zero_rtt_sent_pns: HashSet::new(),
             zero_rtt_received_bytes: 0,
             stream_transmissions: HashMap::new(),
-            sent_controls: HashMap::new(),
             stream_retransmit_queue: VecDeque::new(),
             stream_transmission_by_pn: BTreeMap::new(),
             lost_stream_transmission_by_pn: BTreeMap::new(),
@@ -873,7 +872,13 @@ impl Connection {
             self.stats.lost = self.stats.lost.saturating_add(1);
             self.stats.lost_bytes = self.stats.lost_bytes.saturating_add(*sz as u64);
             if *space == recovery::PacketSpace::Application {
-                self.on_application_packet_lost(*pn);
+                self.zero_rtt_sent_pns.remove(pn);
+                self.lose_stream_transmission_packet(*pn);
+                self.pmtu_above_floor_pns.remove(pn);
+                if self.pmtu_probe_pn == Some(*pn) {
+                    self.pmtu.on_probe_lost();
+                    self.pmtu_probe_pn = None;
+                }
             }
         }
         if !outcome.crypto_lost.is_empty() {
@@ -904,51 +909,6 @@ impl Connection {
             }
             self.pending_probe_spaces.push_back(space);
         }
-    }
-
-    fn on_application_packet_lost(&mut self, packet_number: u64) {
-        self.zero_rtt_sent_pns.remove(&packet_number);
-        self.lose_stream_transmission_packet(packet_number);
-        for frame in self.sent_controls.remove(&packet_number).into_iter().flatten() {
-            self.resend_control_frame(frame);
-        }
-        self.pmtu_above_floor_pns.remove(&packet_number);
-        if self.pmtu_probe_pn == Some(packet_number) {
-            self.pmtu.on_probe_lost();
-            self.pmtu_probe_pn = None;
-        }
-    }
-
-    /// Queue a lost control frame again. A window may have grown since, so its
-    /// frame carries the current value (RFC 9000 section 13.3).
-    fn resend_control_frame(&mut self, frame: Frame<'static>) {
-        let frame = match frame {
-            Frame::MaxData { .. } => Frame::MaxData { max: self.conn_max_data },
-            Frame::MaxStreamData { stream_id, .. } => {
-                let Some(stream) = self.streams.get(&stream_id) else { return };
-                Frame::MaxStreamData { stream_id, max: stream.max_stream_data_rx }
-            }
-            frame => frame,
-        };
-        Self::queue_control_frame(&mut self.pending_control, frame);
-    }
-
-    /// Whether the peer stays stuck or wrong when it never receives this frame.
-    /// The sender of the remaining control frames repeats them on its own.
-    pub(super) fn control_frame_survives_loss(frame: &Frame<'_>) -> bool {
-        matches!(
-            frame,
-            Frame::MaxData { .. }
-                | Frame::MaxStreamData { .. }
-                | Frame::MaxStreamsBidi { .. }
-                | Frame::MaxStreamsUni { .. }
-                | Frame::ResetStream { .. }
-                | Frame::StopSending { .. }
-                | Frame::HandshakeDone
-                | Frame::NewToken { .. }
-                | Frame::NewConnectionId { .. }
-                | Frame::RetireConnectionId { .. }
-        )
     }
 
     /// Applies the connection-level reactions of an ACK processed by the
@@ -989,7 +949,6 @@ impl Connection {
             if space == recovery::PacketSpace::Application {
                 self.zero_rtt_sent_pns.remove(&pn);
                 self.acknowledge_stream_transmission_packet(pn);
-                self.sent_controls.remove(&pn);
                 above_floor_acked |= self.pmtu_above_floor_pns.remove(&pn);
                 if self.pmtu_probe_pn == Some(pn) {
                     let previous_mtu = self.pmtu.effective_mtu();
@@ -1009,7 +968,12 @@ impl Connection {
             self.stats.lost = self.stats.lost.saturating_add(1);
             self.stats.lost_bytes = self.stats.lost_bytes.saturating_add(sz as u64);
             if space == recovery::PacketSpace::Application {
-                self.on_application_packet_lost(pn);
+                self.lose_stream_transmission_packet(pn);
+                self.pmtu_above_floor_pns.remove(&pn);
+                if self.pmtu_probe_pn == Some(pn) {
+                    self.pmtu.on_probe_lost();
+                    self.pmtu_probe_pn = None;
+                }
             }
         }
         if let Some(sample) = outcome.rtt_sample {

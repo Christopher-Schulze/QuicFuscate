@@ -174,51 +174,6 @@ fn lost_stream_range_is_retransmitted_with_identical_payload_and_offset() {
 }
 
 #[test]
-fn a_lost_window_update_or_reset_is_sent_again_with_its_current_value() {
-    let mut pair = bench_paired_1rtt_connections();
-    pair.client.pmtu = pmtu_state(false, PmtuPolicy::default());
-    let client = &mut pair.client;
-    let mut packet = [0u8; 1500];
-    let mut send = |client: &mut Connection, frames: &[Frame<'static>]| {
-        client.pending_control.extend(frames.iter().cloned());
-        let packet_number = client.next_send_pn_by_space[2];
-        client.send(&mut packet).expect("control packet");
-        assert!(client.pending_control.is_empty());
-        packet_number
-    };
-    let acknowledge = |client: &mut Connection, first: u64, last: u64| {
-        let now = Instant::now();
-        let outcome = client.recovery.on_ack_received(
-            recovery::PacketSpace::Application,
-            &[(first, last + 1)],
-            Duration::ZERO,
-            true,
-            false,
-            now,
-        );
-        client.apply_ack_outcome(recovery::PacketSpace::Application, outcome, now);
-    };
-    let reset = Frame::ResetStream { stream_id: 4, error_code: 7, final_size: 0 };
-    let ping = Frame::Ping { mtu_probe: None };
-
-    client.conn_max_data = 5_000;
-    send(client, &[Frame::MaxData { max: 5_000 }, reset.clone(), ping.clone()]);
-    client.conn_max_data = 9_000;
-    let first = send(client, std::slice::from_ref(&ping));
-    send(client, std::slice::from_ref(&ping));
-    let last = send(client, &[ping]);
-    acknowledge(client, first, last);
-    let again = vec![Frame::MaxData { max: 9_000 }, reset];
-    assert_eq!(client.pending_control, again, "a lost PING is not repeated");
-
-    client.pending_control.clear();
-    let repeated = send(client, &again);
-    acknowledge(client, repeated, repeated);
-    assert!(client.sent_controls.is_empty());
-    assert!(client.pending_control.is_empty());
-}
-
-#[test]
 fn confirmed_pmtu_packets_split_exactly_on_floor_retransmission() {
     let mut pair = bench_paired_1rtt_connections();
     pair.client.dgram_send_max_size = 1500;

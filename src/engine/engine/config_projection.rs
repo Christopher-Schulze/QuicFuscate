@@ -9,33 +9,6 @@ pub(super) fn build_server_optimize_config(
     config.optimization.to_runtime_config().map_err(|error| EngineError::Config(error.to_string()))
 }
 
-pub(super) fn load_runtime_profile_values(
-    config: &EngineConfig,
-) -> Result<
-    (qf_stealth::BrowserProfile, qf_stealth::OsProfile, Vec<qf_stealth::FingerprintProfile>),
-    EngineError,
-> {
-    let browser =
-        config.stealth.initial_browser.parse::<qf_stealth::BrowserProfile>().map_err(|_| {
-            EngineError::Config(format!(
-                "invalid initial_browser profile: {}",
-                config.stealth.initial_browser
-            ))
-        })?;
-    let os = config.stealth.initial_os.parse::<qf_stealth::OsProfile>().map_err(|_| {
-        EngineError::Config(format!("invalid initial_os profile: {}", config.stealth.initial_os))
-    })?;
-    qf_stealth::FingerprintProfile::try_new(browser, os)
-        .map_err(|error| EngineError::Config(format!("invalid initial profile: {error}")))?;
-    let runtime =
-        config.stealth.to_runtime_config(&config.fingerprint_rotation).map_err(|error| {
-            EngineError::Config(format!("invalid stealth rotation projection: {error}"))
-        })?;
-    let profiles = runtime.rotation_profiles();
-
-    Ok((browser, os, profiles))
-}
-
 pub(super) fn resolve_client_entry(config: &EngineConfig) -> Result<SocketAddr, EngineError> {
     if let Some(pinned) = config
         .circuit
@@ -176,25 +149,13 @@ pub(super) fn outer_hop_fallback_config(
 
 pub(super) fn build_server_runtime_profiles(
     config: &EngineConfig,
-) -> Result<(qf_fec::FecConfig, qf_stealth::StealthConfig), EngineError> {
-    let config_text = toml::to_string(config).map_err(|error| {
-        EngineError::Config(format!("failed to serialize server config: {error}"))
-    })?;
-
-    let runtime_cfg = AppConfig::from_toml(&config_text)
-        .map_err(|error| EngineError::Config(format!("failed to build runtime config: {error}")))?;
-
+) -> Result<AppConfig, EngineError> {
+    let mut runtime_cfg = AppConfig::from_engine_config(config)?;
     runtime_cfg.validate().map_err(|error| {
         EngineError::Config(format!("runtime config validation failed: {error}"))
     })?;
-
-    let (fec_cfg, stealth_cfg, _, _) =
-        crate::implementations::server::runtime_components_from_app_config(
-            runtime_cfg,
-            Some(config.fec.mode),
-        );
-
-    Ok((fec_cfg, stealth_cfg))
+    runtime_cfg.fec.apply_engine_mode(config.fec.mode);
+    Ok(runtime_cfg)
 }
 
 pub(super) fn reject_started_client_config_changes(

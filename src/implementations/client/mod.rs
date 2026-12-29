@@ -49,7 +49,7 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 
 use crate::interface::{TunConfig, TunInterface};
-use crate::optimize::MemoryPool;
+use crate::optimize::{MemoryPool, OptimizationManager};
 use crate::stealth::StealthRuntimeOwner;
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{DataPlaneFault, DisconnectReason, EngineConfig, EngineError, EngineState};
@@ -66,7 +66,7 @@ pub struct ClientRuntime {
     /// Clock shared by client policy and connection state.
     clock: ProtocolClock,
     /// Memory pool for zero-copy I/O
-    pool: Arc<MemoryPool>,
+    optimization_manager: Arc<OptimizationManager>,
     /// TUN interface handle
     tun: Option<Arc<parking_lot::Mutex<TunInterface>>>,
     /// Assignment accepted for the active authenticated connection.
@@ -225,9 +225,13 @@ impl ClientRuntime {
             .optimization
             .to_runtime_config()
             .map_err(|error| EngineError::Config(format!("Optimization config error: {error}")))?;
-        // Create memory pool
-        let pool =
-            Arc::new(MemoryPool::new(optimize_config.pool_capacity, optimize_config.block_size));
+        let optimization_manager = Arc::new(
+            OptimizationManager::try_new_with_config(
+                optimize_config.pool_capacity,
+                optimize_config.block_size,
+            )
+            .map_err(|error| EngineError::Config(format!("memory pool: {error}")))?,
+        );
         let stealth_runtime =
             Arc::new(StealthRuntimeOwner::from_env().map_err(|error| {
                 EngineError::Config(format!("Invalid Reality config: {error}"))
@@ -236,7 +240,7 @@ impl ClientRuntime {
         Ok(Self {
             config,
             clock,
-            pool,
+            optimization_manager,
             tun: None,
             assignment: None,
             connection_generation: 0,
@@ -330,6 +334,7 @@ impl ClientRuntime {
         self.subsystems = match subsystems::init_subsystems_with_runtime_and_clock(
             &self.config,
             Some(runtime_owner.clone()),
+            Arc::clone(&self.optimization_manager),
             &self.clock,
         ) {
             Ok(subsystems) => Some(subsystems),
@@ -371,11 +376,16 @@ impl ClientRuntime {
 
     /// Activate the client-owned DoH proxy after the VPN connection is ready.
     pub fn activate_dns(&mut self) -> Result<(), EngineError> {
-        if !self.config.stealth.enable_doh || self.dns_runtime.is_some() {
+        let stealth = self.stealth_config()?;
+        if !stealth.enable_doh || self.dns_runtime.is_some() {
             return Ok(());
         }
-        let proxy_config = dns_runtime::ClientDnsRuntime::prepare(&self.config)?;
+        let proxy_config = dns_runtime::ClientDnsRuntime::prepare(&stealth)?;
         self.activate_dns_with_config(proxy_config)
+    }
+
+    fn stealth_config(&self) -> Result<crate::stealth::StealthConfig, EngineError> {
+        Ok(self.config.stealth.to_runtime_config(&self.config.fingerprint_rotation)?)
     }
 
     /// Activate the client-owned DoH proxy from a pre-resolved configuration.
@@ -383,7 +393,7 @@ impl ClientRuntime {
         &mut self,
         proxy_config: crate::dns::DnsProxyConfig,
     ) -> Result<(), EngineError> {
-        if !self.config.stealth.enable_doh || self.dns_runtime.is_some() {
+        if !self.stealth_config()?.enable_doh || self.dns_runtime.is_some() {
             return Ok(());
         }
         if self.state != ClientState::Connected {
@@ -604,6 +614,7 @@ impl ClientRuntime {
         let connection = ClientConnection::connect_with_runtime_and_clock(
             config,
             self.stealth_runtime.clone(),
+            Arc::clone(&self.optimization_manager),
             &self.clock,
         )?;
         let local_addr = connection.local_addr();
@@ -776,7 +787,7 @@ impl ClientRuntime {
             u16::try_from(prepared.connection.shared().lock().effective_tunnel_mtu())
                 .unwrap_or(u16::MAX);
         tun_config.mtu = tun_config.mtu.min(effective_transport_mtu);
-        let tun = match TunInterface::open(tun_config, self.pool.clone()) {
+        let tun = match TunInterface::open(tun_config, self.optimization_manager.memory_pool()) {
             Ok(tun) => Arc::new(parking_lot::Mutex::new(tun)),
             Err(error) => {
                 prepared.connection.close(0, b"TUN open failed");
@@ -1434,7 +1445,7 @@ impl ClientRuntime {
 
     /// Get memory pool reference.
     pub fn pool(&self) -> &Arc<MemoryPool> {
-        &self.pool
+        self.optimization_manager.memory_pool_ref()
     }
 
     /// Get shutdown signal.

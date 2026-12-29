@@ -264,8 +264,9 @@ impl ServerRuntime {
                             let crypto_config = self.engine_config.crypto.clone();
                             let stealth_runtime = runtime_owner.clone();
                             let stealth_config = runtime_config.stealth_config.clone();
+                            let stealth_settings = runtime_config.stealth_settings.clone();
                             let fec_cfg_shared = runtime_config.fec_cfg_shared.clone();
-                            let opt_params_shared = runtime_config.opt_params_shared.clone();
+                            let optimization_manager = Arc::clone(&self.optimization_manager);
                             let transport = &runtime_config.transport;
                             let runtime_policy_generation =
                                 runtime_config.runtime_policy_generation.clone();
@@ -364,8 +365,9 @@ impl ServerRuntime {
                                             revocation_manager: revocation_manager.as_ref(),
                                             metrics: &metrics,
                                             stealth_config: &stealth_config,
+                                            stealth_settings: &stealth_settings,
                                             fec_cfg_shared: &fec_cfg_shared,
-                                            opt_params_shared: &opt_params_shared,
+                                            optimization_manager: &optimization_manager,
                                             transport_config: transport,
                                             runtime_policy_generation: &runtime_policy_generation,
                                             stealth_runtime: Some(stealth_runtime.clone()),

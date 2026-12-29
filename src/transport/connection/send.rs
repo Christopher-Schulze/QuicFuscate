@@ -1185,18 +1185,6 @@ impl Connection {
             self.commit_staged_datagram_frame()?;
         }
 
-        for frame in frames {
-            let controls: Vec<Frame<'static>> = frame
-                .staged_controls
-                .iter()
-                .filter_map(|index| self.pending_control.get(*index))
-                .filter(|control| Self::control_frame_survives_loss(control))
-                .cloned()
-                .collect();
-            if !controls.is_empty() {
-                self.sent_controls.insert(frame.pn, controls);
-            }
-        }
         for index in control_indices.into_iter().rev() {
             self.pending_control.remove(index);
         }

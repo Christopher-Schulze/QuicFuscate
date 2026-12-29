@@ -11,7 +11,7 @@ use quicfuscate::core::QuicFuscateConnection;
 use quicfuscate::engine::qkey;
 use quicfuscate::error::ConnectionError;
 use quicfuscate::fec::FecConfig;
-use quicfuscate::optimize::OptimizeConfig;
+use quicfuscate::optimize::{OptimizationManager, OptimizeConfig};
 use quicfuscate::stealth::StealthConfig;
 use quicfuscate::transport::{Config, PROTOCOL_VERSION};
 
@@ -458,7 +458,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let stealth_config = StealthConfig::performance();
     let fec_config = FecConfig::default();
-    let opt_config = OptimizeConfig::default();
+    let optimization_manager =
+        std::sync::Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     let sni = if qkey_cfg.sni.trim().is_empty() {
         remote_addr.ip().to_string()
@@ -478,7 +479,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         transport,
         stealth_config,
         fec_config,
-        opt_config,
+        optimization_manager,
         Some(token_hex),
         None, // qkey_initial_token
         false,

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use quicfuscate::core::QuicFuscateConnection;
@@ -10,7 +11,7 @@ use quicfuscate::implementations::server::qkey_registry::{
     qkey_id as registry_qkey_id, token_sha256_hex_from_token_hex, QKeyRegistry,
 };
 use quicfuscate::implementations::server::{evaluate_qkey_http3_headers, QKeyHeaderAuthOutcome};
-use quicfuscate::optimize::OptimizeConfig;
+use quicfuscate::optimize::{OptimizationManager, OptimizeConfig};
 use quicfuscate::stealth::StealthConfig;
 use quicfuscate::transport::packet::PacketType;
 use quicfuscate::transport::{Config, ConnectionId, PROTOCOL_VERSION};
@@ -173,7 +174,7 @@ fn simulate_qkey_http3_auth(
     // repair block alongside the authenticated H3 source packets.
     fec_config.initial_mode = FecMode::Normal;
     fec_config.force_on = true;
-    let opt_config = OptimizeConfig::default();
+    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     let sni = if qkey_cfg.sni.trim().is_empty() {
         server_addr.ip().to_string()
@@ -188,7 +189,7 @@ fn simulate_qkey_http3_auth(
         client_transport,
         stealth_config.clone(),
         fec_config.clone(),
-        opt_config,
+        Arc::clone(&optimization_manager),
         Some(qkey::QKeyToken::new(client_token_hex.trim().to_lowercase())),
         None,
         false,
@@ -290,7 +291,7 @@ fn simulate_qkey_http3_auth(
                         &mut server_transport,
                         stealth_config.clone(),
                         fec_config.clone(),
-                        opt_config,
+                        Arc::clone(&optimization_manager),
                     )
                     .map_err(|error| error.to_string())?;
 
@@ -510,6 +511,10 @@ fn simulate_qkey_http3_auth(
         let srv_closed = server.as_ref().map(|s| s.conn.is_closed()).unwrap_or(false);
         let cli_closed = client.conn.is_closed();
         if srv_closed || cli_closed {
+            // A rejected certificate closes the connection with a TLS alert.
+            if let Some(error @ ConnectionError::TlsError(_)) = client.conn.local_error() {
+                return Err(error.to_string());
+            }
             return Ok(SimResult {
                 authed: false,
                 server_closed: srv_closed,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::optimize::OptimizeConfig;
 
 fn test_connection() -> QuicFuscateConnection {
     test_connection_with(StealthConfig::default())
@@ -20,7 +21,20 @@ fn wrap_test_connection(
     peer_addr: std::net::SocketAddr,
     stealth: StealthConfig,
 ) -> QuicFuscateConnection {
-    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
+    wrap_test_connection_in_pool(conn, local_addr, peer_addr, stealth, test_packet_pool())
+}
+
+fn test_packet_pool() -> Arc<OptimizationManager> {
+    Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()))
+}
+
+fn wrap_test_connection_in_pool(
+    conn: crate::transport::connection::Connection,
+    local_addr: std::net::SocketAddr,
+    peer_addr: std::net::SocketAddr,
+    stealth: StealthConfig,
+    optimization_manager: Arc<OptimizationManager>,
+) -> QuicFuscateConnection {
     let stealth_manager = Arc::new(StealthManager::new(
         stealth,
         Arc::clone(&optimization_manager),
@@ -73,7 +87,7 @@ fn server_constructor_rejects_missing_or_inconsistent_handshake_cids() {
             &mut config,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            test_packet_pool(),
             None,
             crate::time_source::ProtocolClock::default(),
         )
@@ -100,7 +114,7 @@ fn invalid_tls_provider_budget_rejects_client_and_server_construction() {
             client_config,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            test_packet_pool(),
             None,
             None,
             false,
@@ -127,7 +141,7 @@ fn invalid_tls_provider_budget_rejects_client_and_server_construction() {
             &mut server_config,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            test_packet_pool(),
             Some(Arc::clone(&runtime_owner)),
             crate::time_source::ProtocolClock::default(),
         ),
@@ -151,7 +165,7 @@ fn invalid_ech_configuration_rejects_client_after_provider_creation() {
             config,
             StealthConfig::default(),
             FecConfig::default(),
-            OptimizeConfig::default(),
+            test_packet_pool(),
             None,
             None,
             false,
@@ -164,6 +178,14 @@ fn invalid_ech_configuration_rejects_client_after_provider_creation() {
 fn test_tls_connection_pair(
     client_stealth: StealthConfig,
     server_stealth: StealthConfig,
+) -> (QuicFuscateConnection, QuicFuscateConnection) {
+    test_tls_connection_pair_in_pool(client_stealth, server_stealth, test_packet_pool())
+}
+
+fn test_tls_connection_pair_in_pool(
+    client_stealth: StealthConfig,
+    server_stealth: StealthConfig,
+    optimization_manager: Arc<OptimizationManager>,
 ) -> (QuicFuscateConnection, QuicFuscateConnection) {
     let client_addr = "127.0.0.1:29101".parse().unwrap();
     let server_addr = "127.0.0.1:29102".parse().unwrap();
@@ -196,10 +218,20 @@ fn test_tls_connection_pair(
     .expect("accept server transport");
     server_transport.set_destination_cid(crate::transport::ConnectionId::from_ref(client_scid));
 
-    let mut client =
-        wrap_test_connection(client_transport, client_addr, server_addr, client_stealth);
-    let mut server =
-        wrap_test_connection(server_transport, server_addr, client_addr, server_stealth);
+    let mut client = wrap_test_connection_in_pool(
+        client_transport,
+        client_addr,
+        server_addr,
+        client_stealth,
+        Arc::clone(&optimization_manager),
+    );
+    let mut server = wrap_test_connection_in_pool(
+        server_transport,
+        server_addr,
+        client_addr,
+        server_stealth,
+        optimization_manager,
+    );
     let client_to_server =
         crate::transport::RecvInfo { from: client_addr, to: server_addr, ecn: None };
     let server_to_client =
@@ -507,8 +539,7 @@ fn asymmetric_stealth_server_emits_no_raw_h3_cover_stream() {
 
     let BenchConnectionPair { client, server, recv_info } = bench_paired_1rtt_connections();
     let wrap = |conn, local_addr, peer_addr, stealth_config| {
-        let optimization_manager =
-            Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
+        let optimization_manager = test_packet_pool();
         let stealth_manager = Arc::new(StealthManager::new(
             stealth_config,
             Arc::clone(&optimization_manager),
@@ -2288,7 +2319,7 @@ fn test_connection_pair_with(
 ) -> (QuicFuscateConnection, crate::transport::Connection) {
     use crate::transport::connection::{bench_paired_1rtt_connections, BenchConnectionPair};
     let BenchConnectionPair { client, server, .. } = bench_paired_1rtt_connections();
-    let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
+    let optimization_manager = test_packet_pool();
     let stealth_manager = Arc::new(StealthManager::new(
         stealth,
         Arc::clone(&optimization_manager),
@@ -2749,7 +2780,12 @@ impl FecPair {
     const FILLER_LEN: usize = 40;
 
     fn new(stealth: StealthConfig) -> Self {
-        let (mut client, mut server) = test_tls_connection_pair(stealth.clone(), stealth);
+        Self::new_in_pool(stealth, test_packet_pool())
+    }
+
+    fn new_in_pool(stealth: StealthConfig, optimization_manager: Arc<OptimizationManager>) -> Self {
+        let (mut client, mut server) =
+            test_tls_connection_pair_in_pool(stealth.clone(), stealth, optimization_manager);
         for endpoint in [&mut client, &mut server] {
             endpoint.conn.enable_datagrams(256, 256);
             endpoint.conn.set_stealth_timing_for_test(false, 0);
@@ -2878,3 +2914,4 @@ fn assert_same_payloads(mut received: Vec<Vec<u8>>, expected: &[Vec<u8>]) {
 }
 
 mod in_quic_fec;
+mod shared_pool;

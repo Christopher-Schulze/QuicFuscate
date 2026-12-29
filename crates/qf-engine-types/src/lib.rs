@@ -22,8 +22,8 @@ pub use circuit::{
     NESTED_QUIC_OVERHEAD,
 };
 pub use config::{
-    EngineConfig, EngineConfigBuilder, StealthSection, MAX_NORMALIZE_TARGET_SIZE,
-    MIN_NORMALIZE_TARGET_SIZE,
+    EngineConfig, EngineConfigBuilder, StealthFlags, StealthSection, StealthSettings,
+    MAX_NORMALIZE_TARGET_SIZE, MIN_NORMALIZE_TARGET_SIZE,
 };
 pub use qf_audit::AuditConfig;
 pub use qf_crypto::{
@@ -158,6 +158,17 @@ impl StealthMode {
             Self::Manual => "manual",
             Self::Dynamic => "dynamic",
         }
+    }
+
+    /// The mode with this config name, or `None` for any other text.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Off, Self::Performance, Self::Stealth, Self::StealthMax, Self::Manual, Self::Dynamic]
+            .into_iter()
+            .find(|mode| mode.as_str() == name)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

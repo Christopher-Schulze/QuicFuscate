@@ -121,25 +121,17 @@ pub(super) async fn run_client(
     remote_addr_str: &str,
     local_addr_str: &str,
     url: Option<&str>,
-    profile: BrowserProfile,
-    os: OsProfile,
-    profile_seq: &Option<Vec<String>>,
-    profile_interval: u64,
+    stealth_flags: &StealthFlags,
     fec_mode: Option<quicfuscate::engine::FecMode>,
     pool_capacity: usize,
     pool_block: usize,
     config: &Option<PathBuf>,
     fec_config: &Option<PathBuf>,
-    doh_provider: &str,
-    cover_targets: &[String],
+    engine_config: Option<EngineConfig>,
     ca_file: &Option<PathBuf>,
-    no_utls: bool,
     debug_tls: bool,
     list_fingerprints: bool,
     verify_peer: bool,
-    disable_doh: bool,
-    disable_cover: bool,
-    disable_http3: bool,
     cc_algorithm: CcAlgorithm,
     tun_enable: bool,
     tun_name: Option<String>,
@@ -150,11 +142,10 @@ pub(super) async fn run_client(
     tun_prefix6: Option<u8>,
     mut split_tunnel: bool,
     qkey: Option<&str>,
-    kill_switch_enabled: bool,
+    security: SecurityConfig,
     cleanup_firewall: bool,
     firewall_backend: quicfuscate::firewall::FirewallBackend,
     vpn_dns: &[IpAddr],
-    heartbeat_timeout_ms: u64,
 ) -> std::io::Result<()> {
     enum ExitReason {
         CleanShutdown,
@@ -166,6 +157,7 @@ pub(super) async fn run_client(
     }
 
     let config_path = config.as_ref();
+    let heartbeat_timeout_ms = security.heartbeat_timeout_ms;
 
     // Handle --cleanup-firewall: undo everything a crashed session left, then exit.
     // Both cleanups run, so one failure does not hide or block the other.
@@ -193,14 +185,7 @@ pub(super) async fn run_client(
     }
 
     let mut private_protection_policy = None;
-    if let Some(config_path) = config_path {
-        let mut engine_config =
-            quicfuscate::engine::EngineConfig::from_file(config_path).map_err(|error| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("invalid configuration {}: {error}", config_path.display()),
-                )
-            })?;
+    if let (Some(config_path), Some(mut engine_config)) = (config_path, engine_config) {
         split_tunnel |= engine_config.interface.split_tunnel;
         engine_config.interface.split_tunnel = split_tunnel;
         // A configured circuit or an armed outer-hop fallback both require the
@@ -209,6 +194,12 @@ pub(super) async fn run_client(
         if engine_config.circuit.is_some()
             || engine_config.connection.outer_hop != qf_engine_types::OuterHop::None
         {
+            stealth_flags
+                .apply(&mut engine_config.stealth, &mut engine_config.fingerprint_rotation)
+                .map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+                })?;
+            engine_config.security = security;
             return run_circuit_client(config_path, engine_config).await;
         }
         let (mode, family) = quicfuscate::engine::effective_packet_protection_policy(
@@ -240,13 +231,6 @@ pub(super) async fn run_client(
             "standalone client TUN address and MTU flags are server-assigned; remove --tun-mtu/--tun-ip/--tun-netmask/--tun-ip6/--tun-prefix6",
         ));
     }
-
-    let cli_profile = FingerprintProfile::try_new(profile, os).map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("invalid profile/OS selection: {error}"),
-        )
-    })?;
 
     // Leftovers of a crashed session could already break the resolution and the
     // dial below. The route owner repeats a failed recovery and then refuses.
@@ -282,8 +266,18 @@ pub(super) async fn run_client(
             .map_err(|error| std::io::Error::other(format!("invalid Reality config: {error}")))?,
     );
 
-    let (fec_cfg, mut stealth_config, opt_cfg, _) =
-        load_runtime_profiles(config_path, fec_config, fec_mode)?;
+    // Without a configuration file the QKey names the mode, as in the desktop app.
+    let qkey_mode = qkey
+        .and_then(|raw| quicfuscate::engine::qkey::parse(raw.trim()).ok())
+        .and_then(|parsed| StealthMode::from_name(parsed.stealth?.trim()));
+    let (fec_cfg, stealth_config, stealth_settings, opt_cfg, _) = load_runtime_profiles(
+        config_path,
+        fec_config,
+        fec_mode,
+        stealth_flags,
+        qkey_mode.unwrap_or(StealthMode::Stealth),
+    )?;
+    quicfuscate::implementations::server::publish_runtime_persona(&stealth_config);
 
     let mut config = match new_runtime_transport_config() {
         Ok(c) => c,
@@ -316,7 +310,7 @@ pub(super) async fn run_client(
     // Do not publish firewall state until all explicit client configuration, including
     // the CA trust root, has been accepted. Configuration failures must not strand a
     // connecting kill switch without entering the normal cleanup path.
-    let kill_switch = if kill_switch_enabled {
+    let kill_switch = if security.kill_switch {
         quicfuscate::implementations::client::KillSwitch::cleanup_stale_rules().map_err(
             |error| std::io::Error::other(format!("stale firewall cleanup failed: {error}")),
         )?;
@@ -335,60 +329,9 @@ pub(super) async fn run_client(
         None
     };
 
-    quicfuscate::implementations::server::apply_runtime_stealth_overrides(
-        &mut stealth_config,
-        profile,
-        os,
-        disable_doh,
-        doh_provider,
-        disable_cover,
-        cover_targets,
-        disable_http3,
-    );
-
-    let profiles: Vec<FingerprintProfile> = match profile_seq {
-        Some(seq) => {
-            quicfuscate::implementations::server::resolve_runtime_profiles(profile, os, seq, false)
-                .map_err(|error| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("invalid profile sequence: {error}"),
-                    )
-                })?
-        }
-        None => {
-            let configured = stealth_config.rotation_profiles();
-            if configured.is_empty() {
-                vec![cli_profile.clone()]
-            } else {
-                configured
-            }
-        }
-    };
-    if profile_seq.is_some() && profiles.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "--profile-seq must contain at least one profile",
-        ));
-    }
-
-    if let Some(first) = profiles.first() {
-        stealth_config.initial_browser = first.browser;
-        stealth_config.initial_os = first.os;
-    }
-    let rotation_interval = if profile_seq.is_some() {
-        profile_interval
-    } else {
-        stealth_config.fingerprint_rotation_interval
-    };
-    let should_rotate = profiles.len() > 1 && rotation_interval > 0;
-    if profile_seq.is_some() {
-        stealth_config.fingerprint_rotation_profiles =
-            profiles.iter().map(|profile| (profile.browser, profile.os)).collect();
-        stealth_config.fingerprint_rotation_mode = quicfuscate::stealth::RotationMode::Slots;
-        stealth_config.enable_fingerprint_rotation = should_rotate;
-        stealth_config.fingerprint_rotation_interval = rotation_interval;
-    }
+    let profiles = stealth_config.runtime_profiles();
+    let rotation_interval = stealth_config.fingerprint_rotation_interval;
+    let should_rotate = profiles.len() > 1;
 
     // TODO-1057: shape the outer IP/UDP header to the claimed-OS persona
     // (TTL/DF via sockopts). Fail-soft by contract — an unsupported platform
@@ -402,28 +345,10 @@ pub(super) async fn run_client(
     // TODO-1058: stealth modes forbid cleartext UDP/53 entirely and carry
     // the frozen persona's cipher list into the DoH ClientHello. Speed modes
     // keep plain rustls DoH and may fall back to cleartext DNS.
-    if tun_enable && !disable_doh {
-        let dns_allow_udp_fallback = matches!(
-            stealth_config.mode,
-            quicfuscate::stealth::StealthMode::Off | quicfuscate::stealth::StealthMode::Performance
-        );
-        let doh_persona_ciphers = if dns_allow_udp_fallback {
-            None
-        } else {
-            quicfuscate::stealth::FingerprintProfile::try_new(
-                stealth_config.initial_browser,
-                stealth_config.initial_os,
-            )
-            .ok()
-            .map(|fingerprint| qf_stealth::profile_from_fingerprint(&fingerprint).cipher_suites)
-        };
+    if tun_enable && stealth_config.enable_doh {
         prepared_dns = Some(
             tokio::task::block_in_place(|| {
-                quicfuscate::implementations::client::ClientDnsRuntime::prepare_endpoint_with_policy(
-                    doh_provider,
-                    dns_allow_udp_fallback,
-                    doh_persona_ciphers.clone(),
-                )
+                quicfuscate::implementations::client::ClientDnsRuntime::prepare(&stealth_config)
             })
             .map_err(|error| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
@@ -440,6 +365,10 @@ pub(super) async fn run_client(
         pool_capacity,
         pool_block,
         "client runtime config",
+    );
+    let optimization_manager = Arc::new(
+        OptimizationManager::try_new_with_config(opt_params.pool_capacity, opt_params.block_size)
+            .map_err(std::io::Error::other)?,
     );
     // Derive the QKey bearer token (x-qf-auth) from a supplied QKey string.
     // Servers that require a QKey reject clients without a valid token.
@@ -472,10 +401,10 @@ pub(super) async fn run_client(
         config,
         stealth_config.clone(),
         fec_cfg,
-        opt_params,
+        Arc::clone(&optimization_manager),
         qkey_auth_token_hex,
         qkey_initial_token,
-        !no_utls,
+        stealth_settings.stealth.uses_utls(),
         Some(stealth_runtime.clone()),
         Some(target.authority.as_str()),
     ) {
@@ -658,8 +587,7 @@ pub(super) async fn run_client(
         )
         .map_err(|error| std::io::Error::other(format!("invalid server assignment: {error}")))?;
         tcfg.mtu = effective_tun_mtu;
-        let optm = OptimizationManager::from_cfg(opt_params);
-        let pool = optm.memory_pool();
+        let pool = optimization_manager.memory_pool();
         // OS TUN provisioning can block for tens of seconds (adapter
         // installation, binding reconfiguration, address activation). It
         // must run on a blocking worker while this task keeps servicing
@@ -1499,7 +1427,7 @@ pub(super) async fn run_client(
                     info!("Kill switch: VPN traffic allowed, non-VPN blocked");
                 }
                 kill_switch_connected = true;
-                if tun_enable && !disable_doh {
+                if tun_enable && stealth_config.enable_doh {
                     let Some(tun) = tun_writer.as_ref() else {
                         break ExitReason::SocketError(
                             "client DoH requires an active TUN interface".to_string(),
@@ -1528,7 +1456,9 @@ pub(super) async fn run_client(
                         }
                     }
                 }
-                if let (Some(_), Some(tun), true) = (&client_routes, &tun_writer, disable_doh) {
+                if let (Some(_), Some(tun), false) =
+                    (&client_routes, &tun_writer, stealth_config.enable_doh)
+                {
                     // The LAN resolver would answer outside the tunnel.
                     let started = tokio::task::block_in_place(|| {
                         quicfuscate::implementations::client::ClientDnsRuntime::start_with_servers(

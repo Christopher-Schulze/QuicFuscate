@@ -32,7 +32,7 @@ pub use intelligent_policy::{
 #[doc(hidden)]
 pub use profiles::{parse_profile_slot, BrowserProfile, OsProfile};
 #[doc(hidden)]
-pub use rotation::FingerprintRotationConfig;
+pub use rotation::{FingerprintRotationConfig, DEFAULT_PROFILE_SLOTS};
 #[doc(hidden)]
 pub use stealth_config::{DynamicWireImage, FecMode, StealthConfig};
 #[doc(hidden)]

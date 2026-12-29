@@ -506,108 +506,82 @@ fn test_resolve_qkey_remote_reports_typed_errors() {
     }
 }
 
-// --- apply_runtime_stealth_overrides test ---
+// --- QKey mode against the server configuration ---
 
+/// The client of a QKey runs the preset of its mode. The server connection must
+/// get the same image, whatever mode and shape keys the server file has.
 #[test]
-fn test_apply_runtime_stealth_overrides_sets_all_fields() {
-    let mut sc = StealthConfig::default();
-    let cover_targets = vec!["cdn.cloudflare.com".to_string()];
-    apply_runtime_stealth_overrides(
-        &mut sc,
-        BrowserProfile::Firefox,
-        OsProfile::Windows,
-        true, // disable_doh
-        "custom-doh",
-        false, // disable_cover
-        &cover_targets,
-        true, // disable_http3
-    );
-    assert_eq!(sc.initial_browser, BrowserProfile::Firefox);
-    assert_eq!(sc.initial_os, OsProfile::Windows);
-    assert!(!sc.enable_doh);
-    assert_eq!(sc.doh_provider, "custom-doh");
-    assert_eq!(sc.reality_cover_targets, cover_targets);
-    assert!(!sc.enable_http3_masquerading);
+fn a_qkey_mode_gives_the_same_image_on_server_and_client() {
+    use crate::stealth::{BrowserProfile, OsProfile};
+    use qf_engine_types::{StealthMode, StealthSettings};
+    const MODES: [StealthMode; 6] = [
+        StealthMode::Off,
+        StealthMode::Performance,
+        StealthMode::Stealth,
+        StealthMode::StealthMax,
+        StealthMode::Manual,
+        StealthMode::Dynamic,
+    ];
+    for server_mode in MODES {
+        for qkey_mode in MODES {
+            let mut settings = StealthSettings::for_mode(server_mode);
+            if server_mode != qkey_mode {
+                settings.stealth.use_tls_cover = Some(false);
+                settings.stealth.max_padding_size = Some(17);
+            }
+            let mut stealth = settings.to_runtime_config().expect("server projection");
+            // The rotation worker moved the server to another persona.
+            stealth.initial_browser = BrowserProfile::Firefox;
+            stealth.initial_os = OsProfile::Linux;
+            let record: QKeyRecord =
+                serde_json::from_value(serde_json::json!({ "stealth": qkey_mode.as_str() }))
+                    .expect("QKey record");
+
+            apply_qkey_policy_overrides(
+                &record,
+                &settings,
+                &mut stealth,
+                &mut FecConfig::default(),
+            );
+
+            let client = StealthSettings::for_mode(qkey_mode)
+                .to_runtime_config()
+                .expect("client projection");
+            let expected = StealthConfig {
+                initial_browser: BrowserProfile::Firefox,
+                initial_os: OsProfile::Linux,
+                ..client
+            };
+            assert_eq!(stealth, expected, "server {server_mode:?}, QKey {qkey_mode:?}");
+        }
+    }
 }
 
 #[test]
-fn test_apply_runtime_stealth_overrides_preserves_config_disabled_masquerading() {
-    let mut sc = StealthConfig {
-        mode: StealthMode::Manual,
-        enable_http3_masquerading: false,
-        use_qpack_headers: false,
-        use_tls_cover: false,
-        enable_protocol_mimicry: false,
-        ..Default::default()
-    };
-    apply_runtime_stealth_overrides(
-        &mut sc,
-        BrowserProfile::Firefox,
-        OsProfile::Linux,
-        true,
-        "https://cloudflare-dns.com/dns-query",
-        true,
-        &[],
-        false, // disable_http3 unset: config decides
-    );
-    assert!(!sc.enable_http3_masquerading);
-    assert!(!sc.use_qpack_headers);
-    assert!(!sc.use_tls_cover);
-    assert!(!sc.enable_protocol_mimicry);
+fn a_qkey_without_a_known_mode_keeps_the_server_configuration() {
+    let settings =
+        qf_engine_types::StealthSettings::for_mode(qf_engine_types::StealthMode::StealthMax);
+    for stealth_name in [None, Some("auto")] {
+        let record: QKeyRecord =
+            serde_json::from_value(serde_json::json!({ "stealth": stealth_name }))
+                .expect("QKey record");
+        let mut stealth = settings.to_runtime_config().expect("server projection");
+        apply_qkey_policy_overrides(&record, &settings, &mut stealth, &mut FecConfig::default());
+        assert_eq!(stealth, StealthConfig::stealth_max());
+    }
 }
 
+/// A key that is only a contradiction in the QKey's mode must not reject the client.
 #[test]
-fn test_apply_runtime_stealth_overrides_mimicry_bundle_still_expands() {
-    let mut sc = StealthConfig {
-        mode: StealthMode::Manual,
-        enable_http3_masquerading: false,
-        use_qpack_headers: false,
-        use_tls_cover: false,
-        enable_protocol_mimicry: true,
-        ..Default::default()
-    };
-    apply_runtime_stealth_overrides(
-        &mut sc,
-        BrowserProfile::Firefox,
-        OsProfile::Linux,
-        true,
-        "https://cloudflare-dns.com/dns-query",
-        true,
-        &[],
-        false,
-    );
-    assert!(sc.enable_http3_masquerading);
-    assert!(sc.use_qpack_headers);
-    assert!(sc.use_tls_cover);
-}
-
-#[test]
-fn test_apply_runtime_stealth_overrides_keeps_cover_explicit_or_stealth_max_only() {
-    let mut sc = StealthConfig::default();
-    apply_runtime_stealth_overrides(
-        &mut sc,
-        BrowserProfile::Chrome,
-        OsProfile::Windows,
-        false,
-        "https://cloudflare-dns.com/dns-query",
-        false,
-        &[],
-        false,
-    );
-    assert!(sc.reality_cover_targets.is_empty());
-
-    sc.mode = StealthMode::StealthMax;
-    apply_runtime_stealth_overrides(
-        &mut sc,
-        BrowserProfile::Chrome,
-        OsProfile::Windows,
-        false,
-        "https://cloudflare-dns.com/dns-query",
-        false,
-        &[],
-        false,
-    );
-    assert!(!sc.reality_cover_targets.is_empty());
+fn a_server_key_that_contradicts_the_qkey_mode_falls_back_to_its_preset() {
+    let mut settings =
+        qf_engine_types::StealthSettings::for_mode(qf_engine_types::StealthMode::Off);
+    settings.stealth.doh_provider = Some(String::new());
+    let mut stealth = settings.to_runtime_config().expect("no provider is needed without DoH");
+    let record: QKeyRecord =
+        serde_json::from_value(serde_json::json!({ "stealth": "Stealth MAX" })).expect("record");
+    apply_qkey_policy_overrides(&record, &settings, &mut stealth, &mut FecConfig::default());
+    assert_eq!(stealth, StealthConfig::stealth_max());
 }
 
 // --- LiveServerDomain session tracking ---

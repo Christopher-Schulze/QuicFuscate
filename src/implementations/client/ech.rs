@@ -30,8 +30,16 @@ pub async fn resolve_outer_hop_ech(config: &mut EngineConfig) {
     let Some(hostname) = outer_hop_hostname(config) else {
         return;
     };
-    let proxy = match super::dns_runtime::ClientDnsRuntime::prepare(config) {
-        Ok(proxy) => proxy,
+    let prepared = config
+        .stealth
+        .to_runtime_config(&config.fingerprint_rotation)
+        .map_err(qf_engine_types::EngineError::from)
+        .and_then(|stealth| {
+            let proxy = super::dns_runtime::ClientDnsRuntime::prepare(&stealth)?;
+            Ok((proxy, stealth.doh_provider.trim().to_string()))
+        });
+    let (proxy, endpoint) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
             log::info!(
                 "ECH: DoH resolver unavailable for outer hop '{hostname}' \
@@ -55,7 +63,6 @@ pub async fn resolve_outer_hop_ech(config: &mut EngineConfig) {
             return;
         }
     };
-    let endpoint = config.stealth.doh_provider.trim().to_string();
     let Some(query) = qf_dns::https_record::build_https_query(&hostname, 0) else {
         log::warn!("ECH: outer hop name '{hostname}' is not a valid DNS name");
         return;

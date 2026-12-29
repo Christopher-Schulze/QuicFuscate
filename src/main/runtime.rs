@@ -185,7 +185,8 @@ async fn async_main(
             split_tunnel,
         } => {
             let fec_mode = resolve_cli_fec_mode_override(shared.fec_mode);
-            let firewall_backend = if shared.kill_switch && !shared.cleanup_firewall {
+            let security = shared.effective_security(startup_engine_config.as_ref());
+            let firewall_backend = if security.kill_switch && !shared.cleanup_firewall {
                 quicfuscate::firewall::resolve_backend(requested_firewall_backend)
                     .map_err(|error| std::io::Error::other(error.to_string()))?
             } else {
@@ -195,25 +196,17 @@ async fn async_main(
                 remote.as_str(),
                 local.as_str(),
                 url.as_deref(),
-                shared.profile,
-                shared.os,
-                &shared.profile_seq,
-                shared.profile_interval,
+                &shared.stealth_flags(no_utls),
                 fec_mode,
                 shared.pool_capacity,
                 shared.pool_block,
                 &shared.config,
                 &shared.fec_config,
-                shared.doh_provider.as_str(),
-                &shared.cover_target,
+                startup_engine_config,
                 &ca_file,
-                no_utls,
                 debug_tls,
                 list_fingerprints,
                 verify_peer,
-                shared.disable_doh,
-                shared.disable_cover,
-                shared.disable_http3,
                 shared.cc_algorithm,
                 shared.tun,
                 shared.tun_name,
@@ -224,11 +217,10 @@ async fn async_main(
                 shared.tun_prefix6,
                 split_tunnel,
                 qkey.as_deref(),
-                shared.kill_switch,
+                security,
                 shared.cleanup_firewall,
                 firewall_backend,
                 &shared.vpn_dns,
-                shared.heartbeat_timeout_ms,
             )
             .await?;
         }
@@ -265,20 +257,12 @@ async fn async_main(
                 public_address,
                 cert.as_path(),
                 key.as_path(),
-                shared.profile,
-                shared.os,
-                &shared.profile_seq,
-                shared.profile_interval,
+                shared.stealth_flags(false),
                 fec_mode,
                 shared.pool_capacity,
                 shared.pool_block,
                 &shared.config,
                 &shared.fec_config,
-                shared.doh_provider.as_str(),
-                &shared.cover_target,
-                shared.disable_doh,
-                shared.disable_cover,
-                shared.disable_http3,
                 shared.cc_algorithm,
                 shared.tun,
                 shared.tun_name,
@@ -499,13 +483,19 @@ fn run_optimize_probe() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Load the runtime policies: explicit flags over the file over the mode preset.
+/// `default_mode` names the stealth mode when there is no configuration file.
+#[allow(clippy::type_complexity)]
 pub(super) fn load_runtime_profiles(
     config_path: Option<&PathBuf>,
     fec_config: &Option<PathBuf>,
     fec_mode_override: Option<quicfuscate::engine::FecMode>,
+    stealth_flags: &StealthFlags,
+    default_mode: StealthMode,
 ) -> std::io::Result<(
     FecConfig,
     StealthConfig,
+    StealthSettings,
     OptimizeConfig,
     quicfuscate::engine::AntiReplaySection,
 )> {
@@ -516,25 +506,42 @@ pub(super) fn load_runtime_profiles(
         ));
     }
 
-    let (mut fec, stealth, optimize, anti_replay, source) = if let Some(cfg) = config_path {
-        let app_config = AppConfig::from_file(cfg).map_err(|error| {
+    let flags_only = || {
+        let mut settings = StealthSettings::for_mode(default_mode);
+        stealth_flags
+            .apply(&mut settings.stealth, &mut settings.fingerprint_rotation)
+            .and_then(|()| settings.to_runtime_config())
+            .map(|stealth| (stealth, settings))
+            .map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+            })
+    };
+    let (mut fec, stealth, settings, optimize, anti_replay, source) = if let Some(cfg) = config_path
+    {
+        let load_error = |error: String| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("failed to load unified configuration {}: {error}", cfg.display()),
             )
-        })?;
+        };
+        let contents =
+            std::fs::read_to_string(cfg).map_err(|error| load_error(error.to_string()))?;
+        let app_config = AppConfig::from_toml_with_flags(&contents, stealth_flags)
+            .map_err(|error| load_error(error.to_string()))?;
         app_config.validate().map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("invalid unified configuration {}: {error}", cfg.display()),
             )
         })?;
+        let settings = app_config.stealth_settings.clone();
         let (fec, stealth, optimize, anti_replay) =
             quicfuscate::implementations::server::runtime_components_from_app_config(
                 app_config,
                 fec_mode_override,
             );
-        (fec, stealth, optimize, anti_replay, format!("unified-config:{}", cfg.display()))
+        let source = format!("unified-config:{}", cfg.display());
+        (fec, stealth, settings, optimize, anti_replay, source)
     } else if let Some(path) = fec_config {
         let fec = FecConfig::from_file(path).map_err(|error| {
             std::io::Error::new(
@@ -548,9 +555,11 @@ pub(super) fn load_runtime_profiles(
                 format!("invalid explicit FEC configuration {}: {error}", path.display()),
             )
         })?;
+        let (stealth, settings) = flags_only()?;
         (
             fec,
-            StealthConfig::default(),
+            stealth,
+            settings,
             OptimizeConfig::default(),
             quicfuscate::engine::AntiReplaySection::default(),
             format!("standalone-file:{}", path.display()),
@@ -560,9 +569,11 @@ pub(super) fn load_runtime_profiles(
         fec.validate().map_err(|error| {
             std::io::Error::other(format!("invalid product-default FEC configuration: {error}"))
         })?;
+        let (stealth, settings) = flags_only()?;
         (
             fec,
-            StealthConfig::default(),
+            stealth,
+            settings,
             OptimizeConfig::default(),
             quicfuscate::engine::AntiReplaySection::default(),
             "product-default".to_string(),
@@ -585,7 +596,7 @@ pub(super) fn load_runtime_profiles(
         )
     })?;
 
-    Ok((fec, stealth, optimize, anti_replay))
+    Ok((fec, stealth, settings, optimize, anti_replay))
 }
 
 pub(super) fn apply_runtime_transport_defaults(

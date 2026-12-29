@@ -1,4 +1,5 @@
 use super::*;
+use qf_engine_types::{StealthFlags, StealthSettings};
 
 pub struct StandaloneServerBootstrapState {
     pub admin_log_buffer: Arc<self::admin_logs::AdminLogBuffer>,
@@ -26,75 +27,14 @@ pub(crate) struct StandaloneServiceConfig {
     pub(super) admin_web_password: Option<String>,
 }
 
-#[derive(Clone, Copy)]
-pub struct RuntimeStealthPolicy<'a> {
-    pub profile: BrowserProfile,
-    pub os: OsProfile,
-    pub disable_doh: bool,
-    pub doh_provider: &'a str,
-    pub disable_cover: bool,
-    pub cover_targets: &'a [String],
-    pub disable_http3: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct OwnedRuntimeStealthPolicy {
-    profile: BrowserProfile,
-    os: OsProfile,
-    disable_doh: bool,
-    doh_provider: String,
-    disable_cover: bool,
-    cover_targets: Vec<String>,
-    disable_http3: bool,
-}
-
-impl OwnedRuntimeStealthPolicy {
-    pub(super) fn from_runtime_policy(policy: RuntimeStealthPolicy<'_>) -> Self {
-        Self {
-            profile: policy.profile,
-            os: policy.os,
-            disable_doh: policy.disable_doh,
-            doh_provider: policy.doh_provider.to_string(),
-            disable_cover: policy.disable_cover,
-            cover_targets: policy.cover_targets.to_vec(),
-            disable_http3: policy.disable_http3,
-        }
-    }
-
-    pub fn as_runtime_policy(&self) -> RuntimeStealthPolicy<'_> {
-        RuntimeStealthPolicy {
-            profile: self.profile,
-            os: self.os,
-            disable_doh: self.disable_doh,
-            doh_provider: self.doh_provider.as_str(),
-            disable_cover: self.disable_cover,
-            cover_targets: &self.cover_targets,
-            disable_http3: self.disable_http3,
-        }
-    }
-
-    pub fn apply_to(&self, stealth_cfg: &mut StealthConfig) {
-        apply_runtime_stealth_overrides(
-            stealth_cfg,
-            self.profile,
-            self.os,
-            self.disable_doh,
-            self.doh_provider.as_str(),
-            self.disable_cover,
-            &self.cover_targets,
-            self.disable_http3,
-        );
-    }
-}
-
 /// Immutable, generation-tagged view of the policy domains used to construct
 /// a new server connection.
 pub(crate) struct RuntimePolicySnapshot {
     pub(crate) generation: u64,
     pub(crate) transport: crate::transport::Config,
     pub(crate) fec: FecConfig,
-    pub(crate) optimize: OptimizeConfig,
     pub(crate) stealth: StealthConfig,
+    pub(crate) stealth_settings: StealthSettings,
     pub(crate) crypto: qf_crypto::CryptoConfig,
 }
 
@@ -103,21 +43,22 @@ impl RuntimePolicySnapshot {
         generation: &RuntimePolicyGeneration,
         transport: &crate::transport::Config,
         fec: &Arc<std::sync::Mutex<FecConfig>>,
-        optimize: &Arc<std::sync::Mutex<OptimizeConfig>>,
         stealth: &Arc<std::sync::Mutex<StealthConfig>>,
+        stealth_settings: &Arc<std::sync::Mutex<StealthSettings>>,
         crypto: &qf_crypto::CryptoConfig,
     ) -> Self {
         let generation_guard = generation.read_guard();
         let transport = transport.clone();
         let fec = fec.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        let optimize = *optimize.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let stealth = stealth.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let stealth_settings =
+            stealth_settings.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         Self {
             generation: *generation_guard,
             transport,
             fec,
-            optimize,
             stealth,
+            stealth_settings,
             crypto: crypto.clone(),
         }
     }
@@ -126,8 +67,12 @@ impl RuntimePolicySnapshot {
 pub(crate) struct PreparedStandaloneRuntimeConfig {
     pub(super) transport: crate::transport::Config,
     pub(super) fec_cfg_shared: Arc<std::sync::Mutex<FecConfig>>,
-    pub(super) opt_params_shared: Arc<std::sync::Mutex<OptimizeConfig>>,
+    /// Startup-owned size of the shared packet pool.
+    pub(super) opt_params: OptimizeConfig,
     pub(super) stealth_config: Arc<std::sync::Mutex<StealthConfig>>,
+    /// Written settings behind `stealth_config`, projected again for a QKey
+    /// that names another mode.
+    pub(super) stealth_settings: Arc<std::sync::Mutex<StealthSettings>>,
     pub(super) runtime_policy_generation: RuntimePolicyGeneration,
     pub(super) profiles: Vec<FingerprintProfile>,
     pub(super) profile_interval_secs: u64,
@@ -164,10 +109,9 @@ impl PreparedStandaloneLaunch {
         fec_cfg: FecConfig,
         opt_params: OptimizeConfig,
         stealth_cfg: StealthConfig,
+        stealth_settings: StealthSettings,
+        stealth_flags: StealthFlags,
         fec_mode_override: Option<qf_engine_types::FecMode>,
-        profiles: Vec<FingerprintProfile>,
-        profile_interval_secs: u64,
-        stealth_policy: RuntimeStealthPolicy<'_>,
         tun_enable: bool,
     ) -> Self {
         Self::new(
@@ -181,16 +125,15 @@ impl PreparedStandaloneLaunch {
                 admin_web_user,
                 admin_web_password,
             ),
-            PreparedStandaloneRuntimeConfig::new_with_runtime_stealth(
+            PreparedStandaloneRuntimeConfig::new(
                 config_path,
                 transport,
                 fec_cfg,
                 opt_params,
                 stealth_cfg,
+                stealth_settings,
+                stealth_flags,
                 fec_mode_override,
-                profiles,
-                profile_interval_secs,
-                OwnedRuntimeStealthPolicy::from_runtime_policy(stealth_policy),
                 tun_enable,
             ),
         )
@@ -202,10 +145,8 @@ impl PreparedStandaloneLaunch {
         fec_cfg: FecConfig,
         opt_params: OptimizeConfig,
         stealth_cfg: StealthConfig,
+        stealth_settings: StealthSettings,
         fec_mode_override: Option<qf_engine_types::FecMode>,
-        profiles: Vec<FingerprintProfile>,
-        profile_interval_secs: u64,
-        stealth_policy: RuntimeStealthPolicy<'_>,
         tun_enable: bool,
     ) -> Self {
         Self::new_with_runtime_stealth(
@@ -222,10 +163,9 @@ impl PreparedStandaloneLaunch {
             fec_cfg,
             opt_params,
             stealth_cfg,
+            stealth_settings,
+            StealthFlags::default(),
             fec_mode_override,
-            profiles,
-            profile_interval_secs,
-            stealth_policy,
             tun_enable,
         )
     }
@@ -233,61 +173,34 @@ impl PreparedStandaloneLaunch {
 
 impl PreparedStandaloneRuntimeConfig {
     #[allow(clippy::too_many_arguments)]
-    pub fn new_with_runtime_stealth(
-        config_path: Option<std::path::PathBuf>,
-        transport: crate::transport::Config,
-        fec_cfg: FecConfig,
-        opt_params: OptimizeConfig,
-        mut stealth_cfg: StealthConfig,
-        fec_mode_override: Option<qf_engine_types::FecMode>,
-        profiles: Vec<FingerprintProfile>,
-        profile_interval_secs: u64,
-        stealth_policy: OwnedRuntimeStealthPolicy,
-        tun_enable: bool,
-    ) -> Self {
-        stealth_policy.apply_to(&mut stealth_cfg);
-        Self::new(
-            config_path,
-            transport,
-            fec_cfg,
-            opt_params,
-            stealth_cfg,
-            fec_mode_override,
-            profiles,
-            profile_interval_secs,
-            stealth_policy,
-            tun_enable,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config_path: Option<std::path::PathBuf>,
         transport: crate::transport::Config,
         fec_cfg: FecConfig,
         opt_params: OptimizeConfig,
         stealth_cfg: StealthConfig,
+        stealth_settings: StealthSettings,
+        stealth_flags: StealthFlags,
         fec_mode_override: Option<qf_engine_types::FecMode>,
-        profiles: Vec<FingerprintProfile>,
-        profile_interval_secs: u64,
-        stealth_policy: OwnedRuntimeStealthPolicy,
         tun_enable: bool,
     ) -> Self {
+        publish_runtime_persona(&stealth_cfg);
+        let profiles = stealth_cfg.runtime_profiles();
+        let profile_interval_secs = stealth_cfg.fingerprint_rotation_interval;
+        let stealth_settings = Arc::new(std::sync::Mutex::new(stealth_settings));
         Self {
             transport,
             fec_cfg_shared: Arc::new(std::sync::Mutex::new(fec_cfg)),
-            opt_params_shared: Arc::new(std::sync::Mutex::new(opt_params)),
+            opt_params,
             stealth_config: Arc::new(std::sync::Mutex::new(stealth_cfg)),
+            stealth_settings: Arc::clone(&stealth_settings),
             runtime_policy_generation: RuntimePolicyGeneration::new(),
             profiles,
             profile_interval_secs,
             standalone_runtime_metadata: StandaloneRuntimeMetadata {
-                cover_targets: stealth_policy.cover_targets.clone(),
+                stealth_settings,
                 config_path,
-                reload_policy: StandaloneReloadPolicy {
-                    fec_mode_override,
-                    stealth_policy: stealth_policy.clone(),
-                },
+                reload_policy: StandaloneReloadPolicy { fec_mode_override, stealth_flags },
             },
             tun_enable,
             strike_register: None,
@@ -329,48 +242,6 @@ impl StandaloneServiceConfig {
             admin_web_password,
         }
     }
-}
-
-pub fn parse_runtime_profile_entry(
-    entry: &str,
-    default_os: OsProfile,
-) -> Option<FingerprintProfile> {
-    match parse_runtime_profile_entry_checked(entry, default_os) {
-        Ok(profile) => Some(profile),
-        Err(error) => {
-            log::warn!("Invalid fingerprint profile slot '{}': {}", entry, error);
-            None
-        }
-    }
-}
-
-fn parse_runtime_profile_entry_checked(
-    entry: &str,
-    default_os: OsProfile,
-) -> Result<FingerprintProfile, String> {
-    crate::stealth::parse_fingerprint_profile_slot(entry, default_os)
-}
-
-pub fn resolve_runtime_profiles(
-    initial_browser: BrowserProfile,
-    initial_os: OsProfile,
-    profile_slots: &[String],
-    fallback_to_default: bool,
-) -> Result<Vec<FingerprintProfile>, String> {
-    let default_profile = FingerprintProfile::try_new(initial_browser, initial_os)?;
-    let mut profiles = Vec::with_capacity(profile_slots.len().max(1));
-    for slot in profile_slots {
-        profiles.push(
-            parse_runtime_profile_entry_checked(slot, initial_os)
-                .map_err(|error| format!("invalid fingerprint profile slot '{slot}': {error}"))?,
-        );
-    }
-
-    if profiles.is_empty() && fallback_to_default {
-        profiles.push(default_profile);
-    }
-
-    Ok(profiles)
 }
 
 pub fn runtime_components_from_app_config(

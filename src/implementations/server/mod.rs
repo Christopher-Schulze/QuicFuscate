@@ -127,14 +127,14 @@ use crate::core::QuicFuscateConnection;
 use crate::fec::FecConfig;
 use crate::interface::{TunConfig, TunInterface};
 use crate::optimize::MemoryPool;
+use crate::optimize::OptimizationManager;
 use crate::optimize::OptimizeConfig;
 #[cfg(unix)]
 use crate::optimize::ZeroCopyBuffer;
 #[cfg(all(unix, not(target_os = "linux")))]
 use crate::optimize::ZeroCopyRecvBuffer;
 use crate::stealth::{
-    BrowserProfile, CoverTargetRotator, FingerprintProfile, OsFingerprintProfile, OsProfile,
-    StealthConfig, StealthMode, StealthRuntimeOwner,
+    FingerprintProfile, OsFingerprintProfile, StealthConfig, StealthRuntimeOwner,
 };
 use qf_engine_types::{DataPlaneFault, EngineConfig, EngineError, RuntimePolicyGeneration};
 

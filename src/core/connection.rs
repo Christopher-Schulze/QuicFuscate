@@ -21,7 +21,7 @@ use crate::brain::{CombinedObserver, StealthBrain};
 use crate::crypto::CryptoManager;
 use crate::fec::wire::{self, SourceTag, WireFecReceiver, WirePacketMeta, WireProfile};
 use crate::fec::{AdaptiveFec, FecConfig, FecPacket, FecTransportObserver};
-use crate::optimize::{AlignedBox, MemoryPool, OptimizationManager, OptimizeConfig, PooledBlock};
+use crate::optimize::{AlignedBox, MemoryPool, OptimizationManager, PooledBlock};
 use crate::stealth::{
     IcmpUnreachablePolicy, NormalizeResult, OsFingerprintProfile, PacketNormalizer, StealthConfig,
     StealthManager, StealthMode, StealthRuntimeOwner,
@@ -117,7 +117,6 @@ pub struct QuicFuscateConnection {
     h3_conn: Option<crate::transport::h3::Connection>,
     rejected_early_h3_streams: HashSet<u64>,
     /// Reusable pooled buffer for HTTP/3 body reads. The default pool block is 64 KiB.
-    h3_body_buffer: Option<AlignedBox<[u8]>>,
     h3_tunnel_rx: HashMap<u64, H3TunnelFrameDecoder>,
     h3_tunnel_tx_frame: Vec<u8>,
     h3_peer_tunnel_stream_id: Option<u64>,
@@ -249,14 +248,6 @@ fn quic_source_symbol(
     Some((block, symbol_len))
 }
 
-impl Drop for QuicFuscateConnection {
-    fn drop(&mut self) {
-        if let Some(buffer) = self.h3_body_buffer.take() {
-            self.optimization_manager.free_block(buffer);
-        }
-    }
-}
-
 impl QuicFuscateConnection {
     /// `BufferTooShort` carries no site context and surfaces across the
     /// whole datapath, so each raise reports its caller location under debug.
@@ -365,7 +356,7 @@ impl QuicFuscateConnection {
         config: crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
         qkey_auth_token_hex: Option<qf_engine_types::QKeyToken>,
         qkey_initial_token: Option<Vec<u8>>,
         use_utls: bool,
@@ -377,7 +368,7 @@ impl QuicFuscateConnection {
             config,
             stealth_config,
             fec_config,
-            opt_cfg,
+            optimization_manager,
             qkey_auth_token_hex,
             qkey_initial_token,
             use_utls,
@@ -395,7 +386,7 @@ impl QuicFuscateConnection {
         config: crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
         qkey_auth_token_hex: Option<qf_engine_types::QKeyToken>,
         qkey_initial_token: Option<Vec<u8>>,
         use_utls: bool,
@@ -409,7 +400,7 @@ impl QuicFuscateConnection {
             config,
             stealth_config,
             fec_config,
-            opt_cfg,
+            optimization_manager,
             qkey_auth_token_hex,
             qkey_initial_token,
             use_utls,
@@ -428,7 +419,7 @@ impl QuicFuscateConnection {
         mut config: crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
         qkey_auth_token_hex: Option<qf_engine_types::QKeyToken>,
         qkey_initial_token: Option<Vec<u8>>,
         use_utls: bool,
@@ -437,7 +428,6 @@ impl QuicFuscateConnection {
         clock: crate::time_source::ProtocolClock,
     ) -> Result<Self, crate::error::ConnectionError> {
         let crypto_manager = Arc::new(CryptoManager::new());
-        let optimization_manager = Arc::new(OptimizationManager::from_cfg(opt_cfg));
         let stealth_manager = Arc::new(StealthManager::new_with_runtime_owner_and_clock(
             stealth_config,
             optimization_manager.clone(),
@@ -510,7 +500,7 @@ impl QuicFuscateConnection {
         config: &mut crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
     ) -> Result<Self, crate::error::ConnectionError> {
         Self::new_server_with_runtime(
             scid,
@@ -520,7 +510,7 @@ impl QuicFuscateConnection {
             config,
             stealth_config,
             fec_config,
-            opt_cfg,
+            optimization_manager,
             None,
         )
     }
@@ -535,7 +525,7 @@ impl QuicFuscateConnection {
         config: &mut crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
     ) -> Result<Self, crate::error::ConnectionError> {
         Self::new_server_with_runtime_and_clock(
@@ -546,7 +536,7 @@ impl QuicFuscateConnection {
             config,
             stealth_config,
             fec_config,
-            opt_cfg,
+            optimization_manager,
             runtime_owner,
             crate::time_source::ProtocolClock::default(),
         )
@@ -562,7 +552,7 @@ impl QuicFuscateConnection {
         config: &mut crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
         clock: crate::time_source::ProtocolClock,
     ) -> Result<Self, crate::error::ConnectionError> {
@@ -576,7 +566,7 @@ impl QuicFuscateConnection {
             config,
             stealth_config,
             fec_config,
-            opt_cfg,
+            optimization_manager,
             runtime_owner,
             clock,
         )
@@ -595,7 +585,7 @@ impl QuicFuscateConnection {
         config: &mut crate::transport::Config,
         stealth_config: StealthConfig,
         fec_config: FecConfig,
-        opt_cfg: OptimizeConfig,
+        optimization_manager: Arc<OptimizationManager>,
         runtime_owner: Option<Arc<StealthRuntimeOwner>>,
         clock: crate::time_source::ProtocolClock,
     ) -> Result<Self, crate::error::ConnectionError> {
@@ -631,7 +621,6 @@ impl QuicFuscateConnection {
             IcmpUnreachablePolicy::Preserve
         };
         let crypto_manager = Arc::new(CryptoManager::new());
-        let optimization_manager = Arc::new(OptimizationManager::from_cfg(opt_cfg));
         let stealth_manager = Arc::new(StealthManager::new_with_runtime_owner_and_clock(
             stealth_config,
             optimization_manager.clone(),
@@ -685,7 +674,6 @@ impl QuicFuscateConnection {
         let environment = params.stealth_manager.environment_snapshot();
         let obs = FecTransportObserver::new_with_snapshot(&environment);
         let fec_mem_pool = params.optimization_manager.memory_pool().clone();
-        let h3_body_buffer = params.optimization_manager.alloc_block();
         let mut s = Self {
             clock: clock.clone(),
             conn: params.conn,
@@ -727,7 +715,6 @@ impl QuicFuscateConnection {
             fec_coding_failures: 0,
             h3_conn: None,
             rejected_early_h3_streams: HashSet::new(),
-            h3_body_buffer: Some(h3_body_buffer),
             h3_tunnel_rx: HashMap::new(),
             h3_tunnel_tx_frame: Vec::new(),
             h3_peer_tunnel_stream_id: None,

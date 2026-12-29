@@ -13,8 +13,8 @@ pub struct ServerRuntime {
     pub(super) public_address: Arc<parking_lot::RwLock<String>>,
     /// Validated assignment settings used by every live client session.
     pub(super) assignment_settings: ServerAssignmentSettings,
-    /// Memory pool
-    pub(super) pool: Arc<MemoryPool>,
+    /// The one packet pool of this process, shared by every connection and the TUN device
+    pub(super) optimization_manager: Arc<OptimizationManager>,
     /// Embedded host resources
     pub(super) host_resources: Option<ServerHostResources>,
     /// Shared server domain owner
@@ -766,7 +766,8 @@ pub(super) struct ServerAdminControlPlane {
     pub(super) listen_addr: String,
     /// Effective public address; a configuration reload can change it.
     pub(super) public_address: Arc<parking_lot::RwLock<String>>,
-    pub(super) cover_targets: Vec<String>,
+    /// Written stealth settings; a configuration reload can change them.
+    pub(super) stealth_settings: Arc<std::sync::Mutex<qf_engine_types::StealthSettings>>,
     pub(super) qkeys: Arc<std::sync::Mutex<QKeyRegistry>>,
     pub(super) graceful_shutdown: Arc<GracefulShutdown>,
 }
@@ -1144,6 +1145,16 @@ impl ServerAdminCore {
         AdminResponse::ok_with_data(serde_json::json!({ "ips": ips }))
     }
 
+    fn written_cover_targets(&self) -> Vec<String> {
+        self.control_plane
+            .stealth_settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stealth
+            .written_cover_targets()
+            .unwrap_or_default()
+    }
+
     pub fn issue_unix_qkey(&self) -> AdminResponse {
         let public_address = self.control_plane.public_address.read().clone();
         let mut registry = self.control_plane.qkeys.lock().unwrap_or_else(|e| e.into_inner());
@@ -1151,7 +1162,7 @@ impl ServerAdminCore {
             &mut registry,
             &self.control_plane.listen_addr,
             &public_address,
-            &self.control_plane.cover_targets,
+            &self.written_cover_targets(),
         ) {
             Ok(qkey) => AdminResponse::ok_with_data(serde_json::json!({ "qkey": qkey })),
             Err(error) => {
@@ -1168,7 +1179,7 @@ impl ServerAdminCore {
             &mut registry,
             &self.control_plane.listen_addr,
             &public_address,
-            &self.control_plane.cover_targets,
+            &self.written_cover_targets(),
             req,
         ) {
             Ok(issued) => issued,

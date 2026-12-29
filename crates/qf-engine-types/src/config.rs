@@ -104,6 +104,15 @@ impl EngineConfig {
             );
             self.transport.pmtu_max_mtu = ceiling;
         }
+        if self.stealth.mode == StealthMode::Dynamic {
+            let inert = self.stealth.written_shape_keys();
+            if !inert.is_empty() {
+                log::warn!(
+                    "stealth.mode = \"dynamic\" owns the packet shape; these keys have no effect: {}",
+                    inert.join(", ")
+                );
+            }
+        }
     }
 
     /// Validate all configuration sections.
@@ -295,80 +304,229 @@ impl From<&EngineConfig> for QKeyConfig {
 // ============================================================================
 
 /// Stealth configuration section.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+///
+/// `None` means the key is not written: the preset of `mode` decides. A written
+/// key always wins over the preset, and a [`StealthFlags`] value over both.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StealthSection {
     /// Stealth mode
+    #[serde(skip_serializing_if = "StealthMode::is_default")]
     pub mode: StealthMode,
     /// The wire image `dynamic` freezes at connect (TODO-1059): `stealth`
     /// (default) keeps persona-trace padding, in-QUIC FEC and cover headers;
-    /// `performance` selects the thin image. Shape keys below are inert under
-    /// `mode = "dynamic"` - the image preset owns the whole wire shape.
-    #[serde(default)]
-    pub dynamic_wire_image: qf_stealth::DynamicWireImage,
+    /// `performance` selects the thin image. The keys listed in
+    /// `written_shape_keys` are inert under `mode = "dynamic"` - the image
+    /// preset owns the whole wire shape.
+    pub dynamic_wire_image: Option<qf_stealth::DynamicWireImage>,
     /// Optional serialized `maybenot` machine for the wire-defense adapter
     /// (TODO-1061). `None` by default - no machine loads unless an operator
     /// pins one after simulator evidence. Not a shape key: stays effective
     /// under `mode = "dynamic"`.
-    #[serde(default)]
     pub maybenot_machine: Option<String>,
-    /// Enable uTLS/ClientHello persona spoofing. Effective only when mode is not Off.
-    pub use_utls: bool,
+    /// Enable uTLS/ClientHello persona spoofing. On by default, and effective
+    /// only when mode is not Off.
+    pub use_utls: Option<bool>,
     /// Removed wire behavior (TODO-1048): an SNI that differs from the hop's
     /// certificate name. The key stays parseable so existing files still load;
     /// setting it to `true` fails validation with a pointer to
     /// `reality_cover_targets`.
-    pub enable_domain_fronting: bool,
-    /// Enable HTTP/3 masquerading
-    pub enable_http3_masquerading: bool,
+    pub enable_domain_fronting: Option<bool>,
+    /// Enable HTTP/3 masquerading. `false` takes the QPACK headers along unless
+    /// `use_qpack_headers` is written.
+    pub enable_http3_masquerading: Option<bool>,
     /// Use TLS Cover
-    pub use_tls_cover: bool,
+    pub use_tls_cover: Option<bool>,
     /// Use QPACK headers
-    pub use_qpack_headers: bool,
+    pub use_qpack_headers: Option<bool>,
     /// Enable traffic padding
-    pub enable_traffic_padding: bool,
+    pub enable_traffic_padding: Option<bool>,
     /// Enable timing obfuscation
-    pub enable_timing_obfuscation: bool,
-    /// Enable protocol mimicry
-    pub enable_protocol_mimicry: bool,
+    pub enable_timing_obfuscation: Option<bool>,
+    /// Enable protocol mimicry. `true` switches on HTTP/3 masquerading, QPACK
+    /// headers and TLS Cover, except for those written themselves.
+    pub enable_protocol_mimicry: Option<bool>,
     /// Enable DNS-over-HTTPS
-    pub enable_doh: bool,
+    pub enable_doh: Option<bool>,
     /// DoH provider URL
-    pub doh_provider: String,
+    pub doh_provider: Option<String>,
     /// Padding strategy / wire shape (legacy spellings collapse onto the
     /// TODO-1052 shapes: `persona-trace` or `fixed-cell`).
-    pub padding_strategy: String,
+    pub padding_strategy: Option<String>,
     /// Shared wire byte budget: stealth bytes (repairs + padding + cover)
-    /// per second. `None` keeps the mode default.
+    /// per second.
     pub wire_cap_bytes_per_sec: Option<u64>,
     /// Shared wire byte budget: stealth bytes in one drain burst.
     pub wire_cap_bytes_per_burst: Option<u64>,
     /// Maximum padding size
-    pub max_padding_size: usize,
+    pub max_padding_size: Option<usize>,
     /// Deprecated alias for `reality_cover_targets` (TODO-1048): entries are
     /// treated as cover-target hostnames.
-    pub fronting_domains: Vec<String>,
+    pub fronting_domains: Option<Vec<String>>,
     /// Reality cover targets: `host` or `host:port` entries whose certificate
     /// the selected hop legitimately presents or relays. Probe traffic without
     /// a valid tunnel secret is relayed to these endpoints.
-    pub reality_cover_targets: Vec<String>,
+    pub reality_cover_targets: Option<Vec<String>>,
     /// Initial browser profile
-    pub initial_browser: String,
+    pub initial_browser: Option<String>,
     /// Initial OS profile
-    pub initial_os: String,
+    pub initial_os: Option<String>,
     /// Normalize decoded server-side tunnel ingress to the selected OS profile.
-    pub enable_network_fingerprint_normalization: bool,
+    pub enable_network_fingerprint_normalization: Option<bool>,
     /// Suppress ICMP destination-unreachable traffic except PMTUD signals.
-    pub suppress_icmp_unreachable: bool,
+    pub suppress_icmp_unreachable: Option<bool>,
     /// Total size, in bytes, that every 1-RTT packet is padded to when
-    /// `padding_strategy = "normalize"`.
-    ///
-    /// Required by, and only meaningful for, that strategy. It was absent from this schema
-    /// entirely, so selecting `normalize` produced a configuration error that named the gap
-    /// instead of a working setting: the strategy was visible but unusable, and any path that
-    /// skipped this validation would have emitted ordinary variable-sized packets while the
-    /// configuration claimed normalization.
-    pub normalize_target_size: usize,
+    /// `padding_strategy = "fixed-cell"`. Only valid with that strategy.
+    pub normalize_target_size: Option<usize>,
+}
+
+/// Stealth settings given explicitly on the command line.
+///
+/// Empty values were not given and leave the file key, or else the mode preset,
+/// in charge.
+#[derive(Clone, Debug, Default)]
+pub struct StealthFlags {
+    /// `--profile`
+    pub browser: Option<qf_stealth::BrowserProfile>,
+    /// `--os`
+    pub os: Option<qf_stealth::OsProfile>,
+    /// `--profile-seq`
+    pub profile_seq: Option<Vec<String>>,
+    /// `--profile-interval`; 0 switches the rotation off.
+    pub profile_interval_secs: Option<u64>,
+    /// `--disable-doh`
+    pub disable_doh: bool,
+    /// `--doh-provider`
+    pub doh_provider: Option<String>,
+    /// `--disable-cover`
+    pub disable_cover: bool,
+    /// `--cover-target`
+    pub cover_targets: Vec<String>,
+    /// `--disable-http3`
+    pub disable_http3: bool,
+    /// `--no-utls`
+    pub disable_utls: bool,
+}
+
+impl StealthFlags {
+    /// Write the given flags over the file keys.
+    pub fn apply(
+        &self,
+        stealth: &mut StealthSection,
+        rotation: &mut FingerprintRotationConfig,
+    ) -> Result<(), ConfigError> {
+        if let Some(browser) = self.browser {
+            stealth.initial_browser = Some(config_name(browser));
+        }
+        if let Some(os) = self.os {
+            stealth.initial_os = Some(config_name(os));
+        }
+        match self.profile_interval_secs {
+            Some(0) => rotation.enabled = Some(false),
+            Some(interval) => rotation.interval_secs = Some(interval),
+            None => {}
+        }
+        if let Some(sequence) = &self.profile_seq {
+            let default_os = match stealth.initial_os.as_deref() {
+                Some(os) => parse_persona_key("initial_os", os)?,
+                None => stealth.preset().initial_os,
+            };
+            let profiles = sequence
+                .iter()
+                .map(|slot| qf_stealth::parse_fingerprint_profile_slot(slot, default_os))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| ConfigError::Validation(format!("--profile-seq: {error}")))?;
+            let first = profiles.first().ok_or_else(|| {
+                ConfigError::Validation("--profile-seq must contain at least one profile".into())
+            })?;
+            stealth.initial_browser = Some(config_name(first.browser));
+            stealth.initial_os = Some(config_name(first.os));
+            rotation.enabled =
+                Some(profiles.len() > 1 && self.profile_interval_secs.is_some_and(|secs| secs > 0));
+            rotation.mode = Some(qf_stealth::RotationMode::Slots);
+            rotation.profile_slots = Some(
+                profiles
+                    .iter()
+                    .map(|slot| format!("{}@{}", config_name(slot.browser), config_name(slot.os)))
+                    .collect(),
+            );
+        }
+        if self.disable_doh {
+            stealth.enable_doh = Some(false);
+        }
+        if let Some(provider) = &self.doh_provider {
+            stealth.doh_provider = Some(provider.clone());
+        }
+        if self.disable_cover || !self.cover_targets.is_empty() {
+            stealth.fronting_domains = None;
+            stealth.reality_cover_targets =
+                Some(if self.disable_cover { Vec::new() } else { self.cover_targets.clone() });
+        }
+        if self.disable_http3 {
+            stealth.enable_http3_masquerading = Some(false);
+            stealth.use_qpack_headers = Some(false);
+            stealth.enable_protocol_mimicry = Some(false);
+            if stealth.mode == StealthMode::Dynamic {
+                log::warn!("--disable-http3 has no effect with stealth.mode = \"dynamic\"");
+            }
+        }
+        if self.disable_utls {
+            stealth.use_utls = Some(false);
+        }
+        Ok(())
+    }
+}
+
+/// The written stealth settings of a runtime that projects them more than once.
+#[derive(Clone, Debug, Default)]
+pub struct StealthSettings {
+    /// `[stealth]`
+    pub stealth: StealthSection,
+    /// `[fingerprint_rotation]`
+    pub fingerprint_rotation: FingerprintRotationConfig,
+}
+
+impl StealthSettings {
+    /// Settings that name only a mode.
+    pub fn for_mode(mode: StealthMode) -> Self {
+        Self { stealth: StealthSection { mode, ..Default::default() }, ..Default::default() }
+    }
+
+    /// Project the settings of this mode.
+    pub fn to_runtime_config(&self) -> Result<qf_stealth::StealthConfig, ConfigError> {
+        self.stealth.to_runtime_config(&self.fingerprint_rotation)
+    }
+
+    /// Project another mode, as selected by a QKey. The written shape keys and
+    /// the rotation tune the wire image of their own mode, so the other mode
+    /// keeps its full preset image. All remaining written keys still win.
+    pub fn to_runtime_config_for_mode(
+        &self,
+        mode: StealthMode,
+    ) -> Result<qf_stealth::StealthConfig, ConfigError> {
+        if mode == self.stealth.mode {
+            return self.to_runtime_config();
+        }
+        StealthSection { mode, ..self.stealth.without_shape_keys() }
+            .to_runtime_config(&FingerprintRotationConfig::default())
+    }
+}
+
+fn config_name(value: impl std::fmt::Debug) -> String {
+    format!("{value:?}").to_ascii_lowercase()
+}
+
+fn parse_persona_key<T: std::str::FromStr>(key: &str, value: &str) -> Result<T, ConfigError> {
+    value.parse().map_err(|_| {
+        ConfigError::Validation(format!("stealth.{key} has unsupported value '{value}'"))
+    })
+}
+
+/// Replace a preset value if the key is written.
+fn set<T>(target: &mut T, written: Option<T>) {
+    if let Some(value) = written {
+        *target = value;
+    }
 }
 
 /// Smallest packet-normalize target that can carry a QUIC datagram.
@@ -379,37 +537,6 @@ pub const MIN_NORMALIZE_TARGET_SIZE: usize = 1200;
 
 /// Largest packet-normalize target, bounded by the maximum UDP payload.
 pub const MAX_NORMALIZE_TARGET_SIZE: usize = 65_527;
-
-impl Default for StealthSection {
-    fn default() -> Self {
-        Self {
-            mode: StealthMode::Dynamic,
-            dynamic_wire_image: qf_stealth::DynamicWireImage::Stealth,
-            maybenot_machine: None,
-            use_utls: true,
-            enable_domain_fronting: false,
-            enable_http3_masquerading: true,
-            use_tls_cover: true,
-            use_qpack_headers: true,
-            enable_traffic_padding: false,
-            enable_timing_obfuscation: false,
-            enable_protocol_mimicry: true,
-            enable_doh: true,
-            doh_provider: "https://cloudflare-dns.com/dns-query".to_string(),
-            padding_strategy: "persona-trace".to_string(),
-            wire_cap_bytes_per_sec: None,
-            wire_cap_bytes_per_burst: None,
-            normalize_target_size: 0,
-            max_padding_size: 256,
-            fronting_domains: Vec::new(),
-            reality_cover_targets: Vec::new(),
-            initial_browser: "chrome".to_string(),
-            initial_os: "windows".to_string(),
-            enable_network_fingerprint_normalization: true,
-            suppress_icmp_unreachable: false,
-        }
-    }
-}
 
 impl StealthSection {
     /// Legacy and current padding-strategy spellings collapse onto the
@@ -431,134 +558,181 @@ impl StealthSection {
         }
     }
 
-    /// Convert the engine stealth section and rotation policy into one runtime
-    /// configuration. Invalid string enums fail here instead of falling back to
-    /// a mode preset inside an adapter.
+    /// Written keys that tune the packet shape of one mode. The frozen image of
+    /// `dynamic` owns the whole shape, so they are inert there.
+    fn written_shape_keys(&self) -> Vec<&'static str> {
+        [
+            ("enable_http3_masquerading", self.enable_http3_masquerading.is_some()),
+            ("use_tls_cover", self.use_tls_cover.is_some()),
+            ("use_qpack_headers", self.use_qpack_headers.is_some()),
+            ("enable_traffic_padding", self.enable_traffic_padding.is_some()),
+            ("enable_timing_obfuscation", self.enable_timing_obfuscation.is_some()),
+            ("enable_protocol_mimicry", self.enable_protocol_mimicry.is_some()),
+            ("padding_strategy", self.padding_strategy.is_some()),
+            ("max_padding_size", self.max_padding_size.is_some()),
+            ("normalize_target_size", self.normalize_target_size.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, written)| written.then_some(key))
+        .collect()
+    }
+
+    fn without_shape_keys(&self) -> Self {
+        Self {
+            enable_http3_masquerading: None,
+            use_tls_cover: None,
+            use_qpack_headers: None,
+            enable_traffic_padding: None,
+            enable_timing_obfuscation: None,
+            enable_protocol_mimicry: None,
+            padding_strategy: None,
+            max_padding_size: None,
+            normalize_target_size: None,
+            ..self.clone()
+        }
+    }
+
+    /// The unmodified preset of this mode.
+    pub fn preset(&self) -> qf_stealth::StealthConfig {
+        match self.mode {
+            StealthMode::Off => qf_stealth::StealthConfig::off(),
+            StealthMode::Performance => qf_stealth::StealthConfig::performance(),
+            StealthMode::Stealth => qf_stealth::StealthConfig::stealth(),
+            StealthMode::StealthMax => qf_stealth::StealthConfig::stealth_max(),
+            StealthMode::Manual => qf_stealth::StealthConfig::manual(),
+            StealthMode::Dynamic => qf_stealth::StealthConfig::dynamic_with_image(
+                self.dynamic_wire_image.unwrap_or_default(),
+            ),
+        }
+    }
+
+    /// Written cover targets including the deprecated alias, or `None` when the
+    /// mode preset decides.
+    pub fn written_cover_targets(&self) -> Option<Vec<String>> {
+        match (&self.reality_cover_targets, &self.fronting_domains) {
+            (None, None) => None,
+            (targets, alias) => {
+                Some(targets.iter().chain(alias.iter()).flatten().cloned().collect())
+            }
+        }
+    }
+
+    /// Whether the client sends a persona ClientHello.
+    pub fn uses_utls(&self) -> bool {
+        self.mode != StealthMode::Off && self.use_utls.unwrap_or(true)
+    }
+
+    /// Project the section and the rotation policy into the runtime
+    /// configuration: the mode preset, overridden by every written key.
+    ///
+    /// This is the only place where that precedence is implemented. Invalid
+    /// string enums fail here instead of falling back to a preset value.
     pub fn to_runtime_config(
         &self,
         rotation: &FingerprintRotationConfig,
     ) -> Result<qf_stealth::StealthConfig, ConfigError> {
         rotation.validate().map_err(ConfigError::Validation)?;
-        let runtime_mode = match self.mode {
-            StealthMode::Off => qf_stealth::StealthMode::Off,
-            StealthMode::Performance => qf_stealth::StealthMode::Performance,
-            StealthMode::Stealth => qf_stealth::StealthMode::Stealth,
-            StealthMode::StealthMax => qf_stealth::StealthMode::StealthMax,
-            StealthMode::Manual => qf_stealth::StealthMode::Manual,
-            StealthMode::Dynamic => qf_stealth::StealthMode::Dynamic,
-        };
-        if self.enable_domain_fronting {
+        if self.enable_domain_fronting == Some(true) {
             return Err(ConfigError::Validation(
                 "stealth.enable_domain_fronting was removed in TODO-1048: SNI must equal the certificate name of the hop; set stealth.reality_cover_targets to the Reality cover hosts instead"
                     .into(),
             ));
         }
-        let dynamic = runtime_mode == qf_stealth::StealthMode::Dynamic;
-        let mut runtime = if dynamic {
-            // TODO-1059: the image preset owns the whole wire shape for
-            // `dynamic` - padding set, timing, cover schedule and framing are
-            // frozen at connect, so the per-key shape overrides below stay
-            // inert on this mode (non-Option keys cannot distinguish
-            // "operator set false" from the section default).
-            qf_stealth::StealthConfig::dynamic_with_image(self.dynamic_wire_image)
+        let mut runtime = self.preset();
+        let written = if self.mode == StealthMode::Dynamic {
+            self.without_shape_keys()
         } else {
-            qf_stealth::StealthConfig::from_mode(runtime_mode)
+            self.clone()
         };
-        if !dynamic {
-            runtime.enable_http3_masquerading = self.enable_http3_masquerading;
-            runtime.use_tls_cover = self.use_tls_cover;
-            runtime.use_qpack_headers = self.use_qpack_headers;
-            runtime.enable_traffic_padding = self.enable_traffic_padding;
-            runtime.enable_timing_obfuscation = self.enable_timing_obfuscation;
-            runtime.enable_protocol_mimicry = self.enable_protocol_mimicry;
+
+        set(&mut runtime.enable_protocol_mimicry, written.enable_protocol_mimicry);
+        if written.enable_protocol_mimicry == Some(true) {
+            runtime.normalize_protocol_mimicry_bundle();
         }
-        runtime.enable_network_fingerprint_normalization =
-            self.enable_network_fingerprint_normalization;
-        runtime.suppress_icmp_unreachable = self.suppress_icmp_unreachable;
-        runtime.maybenot_machine = self.maybenot_machine.clone();
-        runtime.enable_doh = self.enable_doh;
-        runtime.doh_provider = self.doh_provider.clone();
-        if !dynamic {
-            runtime.max_padding_size = self.max_padding_size;
+        set(&mut runtime.enable_http3_masquerading, written.enable_http3_masquerading);
+        runtime.use_qpack_headers &= runtime.enable_http3_masquerading;
+        set(&mut runtime.use_qpack_headers, written.use_qpack_headers);
+        set(&mut runtime.use_tls_cover, written.use_tls_cover);
+        set(&mut runtime.enable_traffic_padding, written.enable_traffic_padding);
+        set(&mut runtime.enable_timing_obfuscation, written.enable_timing_obfuscation);
+        set(&mut runtime.max_padding_size, written.max_padding_size);
+        set(
+            &mut runtime.enable_network_fingerprint_normalization,
+            written.enable_network_fingerprint_normalization,
+        );
+        set(&mut runtime.suppress_icmp_unreachable, written.suppress_icmp_unreachable);
+        set(&mut runtime.enable_doh, written.enable_doh);
+        set(&mut runtime.reality_cover_targets, written.written_cover_targets());
+        set(&mut runtime.doh_provider, written.doh_provider);
+        set(&mut runtime.wire_cap_bytes_per_sec, written.wire_cap_bytes_per_sec);
+        set(&mut runtime.wire_cap_bytes_per_burst, written.wire_cap_bytes_per_burst);
+        runtime.maybenot_machine = written.maybenot_machine;
+
+        if let Some(browser) = written.initial_browser.as_deref() {
+            runtime.initial_browser = parse_persona_key("initial_browser", browser)?;
         }
-        // `fronting_domains` survives as a deprecated alias: its entries name
-        // cover hosts whose certificate the hop presents or relays.
-        runtime.reality_cover_targets = self
-            .reality_cover_targets
-            .iter()
-            .chain(self.fronting_domains.iter())
-            .cloned()
-            .collect();
-        runtime.initial_browser = self.initial_browser.parse().map_err(|_| {
-            ConfigError::Validation(format!(
-                "stealth.initial_browser has unsupported value '{}'",
-                self.initial_browser
-            ))
-        })?;
-        runtime.initial_os = self.initial_os.parse().map_err(|_| {
-            ConfigError::Validation(format!(
-                "stealth.initial_os has unsupported value '{}'",
-                self.initial_os
-            ))
-        })?;
+        if let Some(os) = written.initial_os.as_deref() {
+            runtime.initial_os = parse_persona_key("initial_os", os)?;
+        }
         qf_stealth::FingerprintProfile::try_new(runtime.initial_browser, runtime.initial_os)
             .map_err(|error| {
                 ConfigError::Validation(format!(
                     "stealth.initial_browser/initial_os has unsupported combination '{}@{}': {error}",
-                    self.initial_browser, self.initial_os
+                    config_name(runtime.initial_browser),
+                    config_name(runtime.initial_os)
                 ))
             })?;
-        if !dynamic {
-            runtime.wire_shape =
-                Self::parse_wire_shape(&self.padding_strategy).ok_or_else(|| {
-                    ConfigError::Validation(format!(
-                        "stealth.padding_strategy has unsupported value '{}'",
-                        self.padding_strategy
-                    ))
-                })?;
-            runtime.normalize_target_size = self.normalize_target_size;
+
+        if let Some(shape) = written.padding_strategy.as_deref() {
+            runtime.wire_shape = Self::parse_wire_shape(shape).ok_or_else(|| {
+                ConfigError::Validation(format!(
+                    "stealth.padding_strategy has unsupported value '{shape}'"
+                ))
+            })?;
         }
-        if let Some(v) = self.wire_cap_bytes_per_sec {
-            runtime.wire_cap_bytes_per_sec = v;
-        }
-        if let Some(v) = self.wire_cap_bytes_per_burst {
-            runtime.wire_cap_bytes_per_burst = v;
-        }
-        if !dynamic {
-            if runtime.wire_shape == qf_stealth::WireShape::FixedCell {
-                if self.normalize_target_size == 0 {
-                    return Err(ConfigError::Validation(
-                        "stealth.padding_strategy=fixed-cell requires stealth.normalize_target_size"
-                            .into(),
-                    ));
-                }
-                if !(MIN_NORMALIZE_TARGET_SIZE..=MAX_NORMALIZE_TARGET_SIZE)
-                    .contains(&self.normalize_target_size)
-                {
-                    return Err(ConfigError::Validation(format!(
-                        "stealth.normalize_target_size must be in {MIN_NORMALIZE_TARGET_SIZE}..={MAX_NORMALIZE_TARGET_SIZE}, got {}",
-                        self.normalize_target_size
-                    )));
-                }
-            } else if self.normalize_target_size != 0 {
-                // A target with any other shape is a contradiction: it would never be applied, and
-                // silently ignoring it is how a configuration comes to claim stealth it does not have.
+        set(&mut runtime.normalize_target_size, written.normalize_target_size);
+        if runtime.wire_shape == qf_stealth::WireShape::FixedCell {
+            if runtime.normalize_target_size == 0 {
+                return Err(ConfigError::Validation(
+                    "stealth.padding_strategy=fixed-cell requires stealth.normalize_target_size"
+                        .into(),
+                ));
+            }
+            if !(MIN_NORMALIZE_TARGET_SIZE..=MAX_NORMALIZE_TARGET_SIZE)
+                .contains(&runtime.normalize_target_size)
+            {
                 return Err(ConfigError::Validation(format!(
-                    "stealth.normalize_target_size is only valid with padding_strategy=fixed-cell, but the shape is '{}'",
-                    self.padding_strategy
+                    "stealth.normalize_target_size must be in {MIN_NORMALIZE_TARGET_SIZE}..={MAX_NORMALIZE_TARGET_SIZE}, got {}",
+                    runtime.normalize_target_size
                 )));
             }
+        } else if written.normalize_target_size.is_some_and(|target| target != 0) {
+            // A target with any other shape is a contradiction: it would never be applied, and
+            // silently ignoring it is how a configuration comes to claim stealth it does not have.
+            return Err(ConfigError::Validation(format!(
+                "stealth.normalize_target_size is only valid with padding_strategy=fixed-cell, but the shape is '{}'",
+                written.padding_strategy.as_deref().unwrap_or("persona-trace")
+            )));
         }
         if runtime.enable_traffic_padding && runtime.max_padding_size == 0 {
             return Err(ConfigError::Validation(
                 "stealth.max_padding_size must be > 0 when traffic padding is enabled".into(),
             ));
         }
-        runtime.enable_fingerprint_rotation = rotation.enabled;
-        runtime.fingerprint_rotation_interval = rotation.interval_secs;
-        runtime.fingerprint_rotation_mode = rotation.mode;
-        runtime.fingerprint_rotation_profiles = rotation
-            .profile_slots
+
+        set(&mut runtime.enable_fingerprint_rotation, rotation.enabled);
+        set(&mut runtime.fingerprint_rotation_interval, rotation.interval_secs);
+        set(&mut runtime.fingerprint_rotation_mode, rotation.mode);
+        let default_slots;
+        let slots = match &rotation.profile_slots {
+            Some(slots) => slots.as_slice(),
+            None if runtime.fingerprint_rotation_mode == qf_stealth::RotationMode::Slots => {
+                default_slots = qf_stealth::DEFAULT_PROFILE_SLOTS.map(str::to_string);
+                &default_slots
+            }
+            None => &[],
+        };
+        runtime.fingerprint_rotation_profiles = slots
             .iter()
             .map(|slot| {
                 qf_stealth::parse_fingerprint_profile_slot(slot, runtime.initial_os)
@@ -570,7 +744,6 @@ impl StealthSection {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        runtime.normalize_protocol_mimicry_bundle();
         runtime.validate().map_err(|error| {
             ConfigError::Validation(format!("stealth runtime projection: {error}"))
         })?;
@@ -655,8 +828,391 @@ mod tests {
         assert_eq!(config.transport.cc_algorithm, CcAlgorithm::Bbr3);
         assert_eq!(config.crypto.aead_preference, AeadPreference::Auto);
         assert_eq!(config.crypto.packet_protection_mode, PacketProtectionMode::Standard);
-        assert!(config.stealth.enable_network_fingerprint_normalization);
-        assert!(!config.stealth.suppress_icmp_unreachable);
+        let stealth =
+            config.stealth.to_runtime_config(&config.fingerprint_rotation).expect("projection");
+        assert!(stealth.enable_network_fingerprint_normalization);
+        assert!(!stealth.suppress_icmp_unreachable);
+    }
+
+    const MODES: [StealthMode; 6] = [
+        StealthMode::Off,
+        StealthMode::Performance,
+        StealthMode::Stealth,
+        StealthMode::StealthMax,
+        StealthMode::Manual,
+        StealthMode::Dynamic,
+    ];
+
+    fn preset_of(mode: StealthMode) -> qf_stealth::StealthConfig {
+        StealthSettings::for_mode(mode).stealth.preset()
+    }
+
+    fn project(source: &str) -> Result<qf_stealth::StealthConfig, ConfigError> {
+        let config = EngineConfig::from_toml(source)?;
+        config.stealth.to_runtime_config(&config.fingerprint_rotation)
+    }
+
+    #[test]
+    fn a_mode_name_alone_is_the_full_preset() {
+        for (mode, runtime_mode) in MODES.into_iter().zip([
+            qf_stealth::StealthMode::Off,
+            qf_stealth::StealthMode::Performance,
+            qf_stealth::StealthMode::Stealth,
+            qf_stealth::StealthMode::StealthMax,
+            qf_stealth::StealthMode::Manual,
+            qf_stealth::StealthMode::Dynamic,
+        ]) {
+            let source = format!("[stealth]\nmode = \"{}\"\n", mode.as_str());
+            EngineConfig::from_toml(&source)
+                .and_then(|config| config.validate())
+                .unwrap_or_else(|error| panic!("{mode:?} alone must be valid: {error}"));
+            assert_eq!(
+                project(&source).expect("projection"),
+                qf_stealth::StealthConfig::from_mode(runtime_mode),
+                "{mode:?}"
+            );
+        }
+        let thin =
+            project("[stealth]\ndynamic_wire_image = \"performance\"\n").expect("thin image");
+        assert_eq!(
+            thin,
+            qf_stealth::StealthConfig::dynamic_with_image(
+                qf_stealth::DynamicWireImage::Performance
+            )
+        );
+    }
+
+    /// Every key, alone and in both directions, in every mode. A key changes the
+    /// preset in exactly its own field, or the configuration is rejected.
+    #[test]
+    fn a_written_key_changes_only_itself() {
+        type Change = fn(&mut qf_stealth::StealthConfig);
+        // (section, key and value, shape key, change)
+        let keys: &[(&str, &str, bool, Change)] = &[
+            // QPACK persona headers need HTTP/3, so they follow it down.
+            ("stealth", "enable_http3_masquerading = false", true, |c| {
+                c.enable_http3_masquerading = false;
+                c.use_qpack_headers = false;
+            }),
+            ("stealth", "enable_http3_masquerading = true", true, |c| {
+                c.enable_http3_masquerading = true
+            }),
+            ("stealth", "use_qpack_headers = false", true, |c| c.use_qpack_headers = false),
+            ("stealth", "use_qpack_headers = true", true, |c| c.use_qpack_headers = true),
+            ("stealth", "use_tls_cover = false", true, |c| c.use_tls_cover = false),
+            ("stealth", "use_tls_cover = true", true, |c| c.use_tls_cover = true),
+            ("stealth", "enable_traffic_padding = false", true, |c| {
+                c.enable_traffic_padding = false
+            }),
+            ("stealth", "enable_traffic_padding = true", true, |c| c.enable_traffic_padding = true),
+            ("stealth", "enable_timing_obfuscation = false", true, |c| {
+                c.enable_timing_obfuscation = false
+            }),
+            ("stealth", "enable_timing_obfuscation = true", true, |c| {
+                c.enable_timing_obfuscation = true
+            }),
+            ("stealth", "enable_protocol_mimicry = false", true, |c| {
+                c.enable_protocol_mimicry = false
+            }),
+            // The documented bundle key.
+            ("stealth", "enable_protocol_mimicry = true", true, |c| {
+                c.enable_protocol_mimicry = true;
+                c.enable_http3_masquerading = true;
+                c.use_qpack_headers = true;
+                c.use_tls_cover = true;
+            }),
+            ("stealth", "max_padding_size = 300", true, |c| c.max_padding_size = 300),
+            ("stealth", "enable_doh = false", false, |c| c.enable_doh = false),
+            ("stealth", "enable_doh = true", false, |c| c.enable_doh = true),
+            ("stealth", "doh_provider = \"https://doh.example/q\"", false, |c| {
+                c.doh_provider = "https://doh.example/q".to_string()
+            }),
+            ("stealth", "reality_cover_targets = []", false, |c| c.reality_cover_targets.clear()),
+            ("stealth", "reality_cover_targets = [\"cover.example\"]", false, |c| {
+                c.reality_cover_targets = vec!["cover.example".to_string()]
+            }),
+            ("stealth", "fronting_domains = [\"cover.example\"]", false, |c| {
+                c.reality_cover_targets = vec!["cover.example".to_string()]
+            }),
+            ("stealth", "initial_browser = \"edge\"", false, |c| {
+                c.initial_browser = qf_stealth::BrowserProfile::Edge
+            }),
+            ("stealth", "initial_os = \"linux\"", false, |c| {
+                c.initial_os = qf_stealth::OsProfile::Linux
+            }),
+            ("stealth", "enable_network_fingerprint_normalization = false", false, |c| {
+                c.enable_network_fingerprint_normalization = false
+            }),
+            ("stealth", "enable_network_fingerprint_normalization = true", false, |c| {
+                c.enable_network_fingerprint_normalization = true
+            }),
+            ("stealth", "suppress_icmp_unreachable = false", false, |c| {
+                c.suppress_icmp_unreachable = false
+            }),
+            ("stealth", "suppress_icmp_unreachable = true", false, |c| {
+                c.suppress_icmp_unreachable = true
+            }),
+            ("stealth", "wire_cap_bytes_per_sec = 1234", false, |c| {
+                c.wire_cap_bytes_per_sec = 1234
+            }),
+            ("stealth", "wire_cap_bytes_per_burst = 1234", false, |c| {
+                c.wire_cap_bytes_per_burst = 1234
+            }),
+            ("stealth", "maybenot_machine = \"machine\"", false, |c| {
+                c.maybenot_machine = Some("machine".to_string())
+            }),
+            ("fingerprint_rotation", "enabled = false", false, |c| {
+                c.enable_fingerprint_rotation = false
+            }),
+            ("fingerprint_rotation", "enabled = true", false, |c| {
+                c.enable_fingerprint_rotation = true
+            }),
+            ("fingerprint_rotation", "interval_secs = 77", false, |c| {
+                c.fingerprint_rotation_interval = 77
+            }),
+            ("fingerprint_rotation", "mode = \"all\"", false, |c| {
+                c.fingerprint_rotation_mode = RotationMode::All
+            }),
+            ("fingerprint_rotation", "profile_slots = [\"edge@windows\"]", false, |c| {
+                c.fingerprint_rotation_profiles =
+                    vec![(qf_stealth::BrowserProfile::Edge, qf_stealth::OsProfile::Windows)]
+            }),
+        ];
+
+        let mut rejected = Vec::new();
+        for mode in MODES {
+            for (section, line, shape_key, change) in keys {
+                let mut source = format!("[stealth]\nmode = \"{}\"\n", mode.as_str());
+                if *section != "stealth" {
+                    source.push_str(&format!("[{section}]\n"));
+                }
+                source.push_str(line);
+                let mut expected = preset_of(mode);
+                if !(*shape_key && mode == StealthMode::Dynamic) {
+                    change(&mut expected);
+                }
+                match project(&source) {
+                    Ok(runtime) => assert_eq!(runtime, expected, "{mode:?}: {line}"),
+                    Err(_) => rejected.push((mode, *line)),
+                }
+            }
+        }
+        assert_eq!(
+            rejected,
+            [
+                (StealthMode::Off, "enable_http3_masquerading = true"),
+                (StealthMode::Off, "use_qpack_headers = true"),
+                (StealthMode::Off, "enable_traffic_padding = true"),
+                (StealthMode::Off, "enable_timing_obfuscation = true"),
+                (StealthMode::Off, "enable_protocol_mimicry = true"),
+                (StealthMode::Performance, "enable_traffic_padding = true"),
+                (StealthMode::Performance, "enable_timing_obfuscation = true"),
+                (StealthMode::Manual, "use_qpack_headers = true"),
+            ],
+            "only contradictions of the mode itself may be rejected"
+        );
+    }
+
+    #[test]
+    fn a_shape_key_uses_the_remaining_preset_and_keys_win_over_the_mimicry_bundle() {
+        // The preset of `Stealth MAX` carries the target that `fixed-cell` needs.
+        let fixed =
+            project("[stealth]\nmode = \"Stealth MAX\"\npadding_strategy = \"fixed-cell\"\n")
+                .expect("fixed cell with the preset target");
+        assert_eq!(fixed.wire_shape, qf_stealth::WireShape::FixedCell);
+        assert_eq!(fixed.normalize_target_size, 1200);
+
+        let mixed = project(
+            "[stealth]\nmode = \"manual\"\nenable_protocol_mimicry = true\nuse_tls_cover = false\n",
+        )
+        .expect("bundle with an exception");
+        assert!(mixed.enable_http3_masquerading && mixed.use_qpack_headers);
+        assert!(!mixed.use_tls_cover);
+    }
+
+    #[test]
+    fn default_rotation_slots_apply_only_to_slots_mode() {
+        let slots = project("[fingerprint_rotation]\nenabled = true\nmode = \"slots\"\n")
+            .expect("slots mode without a list");
+        assert_eq!(slots.rotation_profile_slots().len(), qf_stealth::DEFAULT_PROFILE_SLOTS.len());
+        assert!(project("[fingerprint_rotation]\nenabled = true\n")
+            .expect("fixed rotation")
+            .rotation_profile_slots()
+            .is_empty());
+    }
+
+    /// Flag over file over preset, for each setting that exists in all three.
+    #[test]
+    fn a_flag_wins_over_the_file_and_the_file_over_the_preset() {
+        use qf_stealth::{BrowserProfile, OsProfile};
+        let persona =
+            |c: &qf_stealth::StealthConfig| format!("{:?}@{:?}", c.initial_browser, c.initial_os);
+        let doh = |c: &qf_stealth::StealthConfig| c.enable_doh.to_string();
+        let provider = |c: &qf_stealth::StealthConfig| c.doh_provider.clone();
+        let cover = |c: &qf_stealth::StealthConfig| c.reality_cover_targets.join(",");
+        let http3 = |c: &qf_stealth::StealthConfig| c.enable_http3_masquerading.to_string();
+        type Read<'a> = &'a dyn Fn(&qf_stealth::StealthConfig) -> String;
+        let cases: [(&str, StealthFlags, Read<'_>, &str, &str); 7] = [
+            (
+                "initial_browser = \"firefox\"\ninitial_os = \"linux\"",
+                StealthFlags {
+                    browser: Some(BrowserProfile::Safari),
+                    os: Some(OsProfile::MacOS),
+                    ..Default::default()
+                },
+                &persona,
+                "Firefox@Linux",
+                "Safari@MacOS",
+            ),
+            (
+                "initial_browser = \"firefox\"\ninitial_os = \"linux\"",
+                StealthFlags { browser: Some(BrowserProfile::Chrome), ..Default::default() },
+                &persona,
+                "Firefox@Linux",
+                "Chrome@Linux",
+            ),
+            (
+                "enable_doh = true",
+                StealthFlags { disable_doh: true, ..Default::default() },
+                &doh,
+                "true",
+                "false",
+            ),
+            (
+                "doh_provider = \"https://file.example/q\"",
+                StealthFlags {
+                    doh_provider: Some("https://flag.example/q".to_string()),
+                    ..Default::default()
+                },
+                &provider,
+                "https://file.example/q",
+                "https://flag.example/q",
+            ),
+            (
+                "reality_cover_targets = [\"file.example\"]\nfronting_domains = [\"alias.example\"]",
+                StealthFlags {
+                    cover_targets: vec!["flag.example".to_string()],
+                    ..Default::default()
+                },
+                &cover,
+                "file.example,alias.example",
+                "flag.example",
+            ),
+            (
+                "reality_cover_targets = [\"file.example\"]\nfronting_domains = [\"alias.example\"]",
+                StealthFlags { disable_cover: true, ..Default::default() },
+                &cover,
+                "file.example,alias.example",
+                "",
+            ),
+            (
+                "enable_http3_masquerading = true",
+                StealthFlags { disable_http3: true, ..Default::default() },
+                &http3,
+                "true",
+                "false",
+            ),
+        ];
+        for (keys, flags, read, from_file, from_flag) in cases {
+            let source = format!("[stealth]\nmode = \"Stealth MAX\"\n{keys}\n");
+            let mut config = EngineConfig::from_toml(&source).expect("parse");
+            assert_eq!(read(&project(&source).expect("file")), from_file, "{keys}");
+
+            StealthFlags::default()
+                .apply(&mut config.stealth, &mut config.fingerprint_rotation)
+                .expect("no flags");
+            let unchanged = config.stealth.to_runtime_config(&config.fingerprint_rotation);
+            assert_eq!(unchanged.expect("no flags"), project(&source).expect("file"), "{keys}");
+
+            flags.apply(&mut config.stealth, &mut config.fingerprint_rotation).expect("flags");
+            let runtime =
+                config.stealth.to_runtime_config(&config.fingerprint_rotation).expect("flags");
+            assert_eq!(read(&runtime), from_flag, "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_profile_sequence_replaces_persona_and_rotation() {
+        let apply = |file: &str, sequence: &[&str], interval| {
+            let mut config = EngineConfig::from_toml(file).expect("parse");
+            StealthFlags {
+                profile_seq: Some(sequence.iter().map(|slot| slot.to_string()).collect()),
+                profile_interval_secs: interval,
+                ..Default::default()
+            }
+            .apply(&mut config.stealth, &mut config.fingerprint_rotation)?;
+            config.stealth.to_runtime_config(&config.fingerprint_rotation)
+        };
+        let persona = |browser, os| (browser, os);
+        use qf_stealth::{BrowserProfile::*, OsProfile::*};
+
+        let file = "[stealth]\ninitial_os = \"linux\"\n";
+        let rotating = apply(file, &["firefox", "safari@macos"], Some(60)).expect("sequence");
+        assert_eq!((rotating.initial_browser, rotating.initial_os), persona(Firefox, Linux));
+        assert_eq!(
+            rotating.rotation_profile_slots(),
+            [persona(Firefox, Linux), persona(Safari, MacOS)]
+        );
+        assert_eq!(rotating.fingerprint_rotation_interval, 60);
+
+        for interval in [None, Some(0)] {
+            let fixed = apply(file, &["firefox", "safari@macos"], interval).expect("no interval");
+            assert_eq!((fixed.initial_browser, fixed.initial_os), persona(Firefox, Linux));
+            assert_eq!(fixed.runtime_profiles().len(), 1);
+        }
+
+        for invalid in ["chrome:windows", "chrome@windows@linux", "safari@windows"] {
+            let error = apply("", &["firefox@linux", invalid], Some(60))
+                .expect_err("an invalid slot must fail the whole sequence");
+            assert!(error.to_string().contains(invalid), "{error}");
+        }
+        assert!(apply("", &[], Some(60)).is_err(), "an empty sequence names no persona");
+    }
+
+    /// A QKey selects a whole mode, whatever mode and shape keys the server has.
+    #[test]
+    fn another_mode_projects_its_full_image_and_keeps_the_remaining_keys() {
+        for own_mode in MODES {
+            let mut settings = StealthSettings::for_mode(own_mode);
+            settings.stealth.use_tls_cover = Some(true);
+            settings.stealth.max_padding_size = Some(17);
+            settings.stealth.suppress_icmp_unreachable = Some(true);
+            settings.fingerprint_rotation.enabled = Some(false);
+            for mode in MODES.into_iter().filter(|mode| *mode != own_mode) {
+                let mut expected = preset_of(mode);
+                expected.suppress_icmp_unreachable = true;
+                assert_eq!(
+                    settings.to_runtime_config_for_mode(mode).expect("projection"),
+                    expected,
+                    "{own_mode:?} -> {mode:?}"
+                );
+            }
+            let own = settings.to_runtime_config_for_mode(own_mode).expect("own mode");
+            assert_eq!(own, settings.to_runtime_config().expect("own mode"));
+        }
+    }
+
+    #[test]
+    fn saving_a_loaded_file_adds_no_preset_keys() {
+        for source in [
+            "",
+            "[stealth]\nmode = \"Stealth MAX\"\n",
+            "[stealth]\nmode = \"stealth\"\nenable_doh = false\nreality_cover_targets = []\n[fingerprint_rotation]\nenabled = true\n",
+        ] {
+            let written: toml::Table = source.parse().expect("source table");
+            let config = EngineConfig::from_toml(source).expect("load");
+            let saved = toml::to_string(&config).expect("save");
+            let table: toml::Table = saved.parse().expect("saved table");
+            for section in ["stealth", "fingerprint_rotation"] {
+                let keys = |table: &toml::Table| table.get(section).cloned().unwrap_or(toml::Table::new().into());
+                assert_eq!(keys(&table), keys(&written), "[{section}] of {source:?}");
+            }
+            assert_eq!(
+                project(&saved).expect("reload"),
+                project(source).expect("load"),
+                "{source:?}"
+            );
+        }
     }
 
     #[test]
@@ -728,13 +1284,13 @@ suppress_icmp_unreachable = true
 "#,
         )
         .unwrap();
-        assert!(!config.stealth.enable_network_fingerprint_normalization);
-        assert!(config.stealth.suppress_icmp_unreachable);
+        assert_eq!(config.stealth.enable_network_fingerprint_normalization, Some(false));
+        assert_eq!(config.stealth.suppress_icmp_unreachable, Some(true));
 
         let encoded = toml::to_string(&config).unwrap();
         let decoded = EngineConfig::from_toml(&encoded).unwrap();
-        assert!(!decoded.stealth.enable_network_fingerprint_normalization);
-        assert!(decoded.stealth.suppress_icmp_unreachable);
+        assert_eq!(decoded.stealth.enable_network_fingerprint_normalization, Some(false));
+        assert_eq!(decoded.stealth.suppress_icmp_unreachable, Some(true));
     }
 
     /// An ordinary lowered MTU must not be rejected because a relative default outgrew it.
@@ -819,8 +1375,7 @@ suppress_icmp_unreachable = true
         .expect("parse")
         .stealth
         .to_runtime_config(&FingerprintRotationConfig::default())
-        .err()
-        .expect("normalize without a target must fail");
+        .expect_err("normalize without a target must fail");
         assert!(
             missing.to_string().contains("stealth.normalize_target_size"),
             "the error must name the key an operator has to set: {missing}"
@@ -833,8 +1388,7 @@ suppress_icmp_unreachable = true
             .expect("parse")
             .stealth
             .to_runtime_config(&FingerprintRotationConfig::default())
-            .err()
-            .expect("an out-of-range target must fail");
+            .expect_err("an out-of-range target must fail");
             assert!(
                 error.to_string().contains("normalize_target_size"),
                 "the error must name the key for target {target}: {error}"
@@ -863,8 +1417,7 @@ suppress_icmp_unreachable = true
         .expect("parse")
         .stealth
         .to_runtime_config(&FingerprintRotationConfig::default())
-        .err()
-        .expect("a target without the normalize strategy must fail");
+        .expect_err("a target without the normalize strategy must fail");
         assert!(
             error.to_string().contains("only valid with padding_strategy=fixed-cell"),
             "silently ignoring the target is how a configuration claims stealth it lacks: {error}"
@@ -1232,6 +1785,20 @@ mode = "roaming"
         server.validate().expect("server early data with anti-replay validates");
     }
 
+    /// Changing only the mode of a shipped sample must give the full mode.
+    #[test]
+    fn shipped_samples_leave_every_preset_value_to_the_mode() {
+        for sample in ["quicfuscate.toml", "server-linux.default.toml"] {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config").join(sample);
+            let mut config = EngineConfig::from_file(path).expect("sample parses");
+            for mode in MODES {
+                config.stealth.mode = mode;
+                let runtime = config.stealth.to_runtime_config(&config.fingerprint_rotation);
+                assert_eq!(runtime.expect("projection"), preset_of(mode), "{sample}: {mode:?}");
+            }
+        }
+    }
+
     #[test]
     fn canonical_engine_document_validates_and_roundtrips_all_sections() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/quicfuscate.toml");
@@ -1339,33 +1906,30 @@ mode = "roaming"
         // `padding_strategy` is inert under `dynamic` (TODO-1059) - validate
         // the legacy spelling on an explicit stealth mode.
         config.stealth.mode = StealthMode::Stealth;
-        config.stealth.padding_strategy = "invalid".to_string();
+        config.stealth.padding_strategy = Some("invalid".to_string());
         assert!(config.validate().is_err());
-        config.stealth.padding_strategy = "adaptive".to_string();
-        config.stealth.initial_browser = "invalid".to_string();
+        config.stealth.padding_strategy = Some("adaptive".to_string());
+        config.stealth.initial_browser = Some("invalid".to_string());
         assert!(config.validate().is_err());
-        config.stealth.initial_browser = "chrome".to_string();
-        config.fingerprint_rotation.profile_slots = vec!["chrome@invalid".to_string()];
+        config.stealth.initial_browser = Some("chrome".to_string());
+        config.fingerprint_rotation.profile_slots = Some(vec!["chrome@invalid".to_string()]);
         assert!(config.validate().is_err());
 
-        config.fingerprint_rotation.profile_slots = vec!["chrome:windows".to_string()];
+        config.fingerprint_rotation.profile_slots = Some(vec!["chrome:windows".to_string()]);
         assert!(config.validate().is_err(), "the legacy ':' slot grammar must be rejected");
 
-        config.fingerprint_rotation.profile_slots = vec!["safari@windows".to_string()];
+        config.fingerprint_rotation.profile_slots = Some(vec!["safari@windows".to_string()]);
         assert!(config.validate().is_err(), "unsupported browser/OS pairs must be rejected");
 
-        config.fingerprint_rotation.profile_slots =
-            FingerprintRotationConfig::default().profile_slots.clone();
-        config.stealth.initial_browser = "safari".to_string();
-        config.stealth.initial_os = "windows".to_string();
+        config.fingerprint_rotation.profile_slots = None;
+        config.stealth.initial_browser = Some("safari".to_string());
+        config.stealth.initial_os = Some("windows".to_string());
         assert!(
             config.validate().is_err(),
             "unsupported initial browser/OS pairs must be rejected"
         );
-        config.stealth.initial_browser = "chrome".to_string();
+        config.stealth.initial_browser = Some("chrome".to_string());
 
-        config.fingerprint_rotation.profile_slots =
-            FingerprintRotationConfig::default().profile_slots;
         config.transport.max_udp_payload = 1199;
         assert!(config.validate().is_err());
         config.transport.max_udp_payload = 1500;
@@ -1382,11 +1946,11 @@ mode = "roaming"
     #[test]
     fn fingerprint_rotation_projection_preserves_slots_and_mode_semantics() {
         let mut config = EngineConfig::default();
-        config.fingerprint_rotation.enabled = true;
-        config.fingerprint_rotation.interval_secs = 17;
-        config.fingerprint_rotation.mode = RotationMode::Slots;
+        config.fingerprint_rotation.enabled = Some(true);
+        config.fingerprint_rotation.interval_secs = Some(17);
+        config.fingerprint_rotation.mode = Some(RotationMode::Slots);
         config.fingerprint_rotation.profile_slots =
-            vec!["firefox@linux".to_string(), "safari@macos".to_string()];
+            Some(vec!["firefox@linux".to_string(), "safari@macos".to_string()]);
         config.validate().expect("slot rotation configuration validates");
         let runtime = config
             .stealth
@@ -1405,7 +1969,7 @@ mode = "roaming"
         assert_eq!(runtime.rotation_profile_slots(), runtime.fingerprint_rotation_profiles);
 
         let mut fixed = config.fingerprint_rotation.clone();
-        fixed.mode = RotationMode::Fixed;
+        fixed.mode = Some(RotationMode::Fixed);
         let fixed_runtime = config
             .stealth
             .to_runtime_config(&fixed)
@@ -1413,15 +1977,15 @@ mode = "roaming"
         assert!(fixed_runtime.rotation_profile_slots().is_empty());
 
         let mut all = config.fingerprint_rotation.clone();
-        all.mode = RotationMode::All;
-        all.profile_slots.clear();
+        all.mode = Some(RotationMode::All);
+        all.profile_slots = None;
         let all_runtime =
             config.stealth.to_runtime_config(&all).expect("all rotation configuration projects");
         assert!(!all_runtime.rotation_profile_slots().is_empty());
 
-        config.stealth.initial_os = "macos".to_string();
-        config.fingerprint_rotation.profile_slots = vec!["safari".to_string()];
-        config.fingerprint_rotation.mode = RotationMode::Slots;
+        config.stealth.initial_os = Some("macos".to_string());
+        config.fingerprint_rotation.profile_slots = Some(vec!["safari".to_string()]);
+        config.fingerprint_rotation.mode = Some(RotationMode::Slots);
         config.validate().expect("browser-only slots inherit the initial OS");
         let inherited_runtime = config
             .stealth
@@ -1433,8 +1997,8 @@ mode = "roaming"
         );
 
         let mut empty_slots = config.fingerprint_rotation.clone();
-        empty_slots.profile_slots.clear();
-        empty_slots.mode = RotationMode::Slots;
+        empty_slots.profile_slots = Some(Vec::new());
+        empty_slots.mode = Some(RotationMode::Slots);
         assert!(empty_slots.validate().is_err());
     }
 

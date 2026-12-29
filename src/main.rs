@@ -2,6 +2,9 @@ use clap::{Args, Parser, Subcommand};
 use log::{error, info, warn};
 use quicfuscate::app_config::AppConfig;
 use quicfuscate::core::QuicFuscateConnection;
+use quicfuscate::engine::{
+    EngineConfig, SecurityConfig, StealthFlags, StealthMode, StealthSettings,
+};
 use quicfuscate::error::ConnectionError;
 #[cfg(feature = "benches")]
 use quicfuscate::fec::FecMode as RuntimeFecMode;
@@ -18,7 +21,7 @@ use quicfuscate::optimize::ZeroCopyRecvBuffer;
 use quicfuscate::stealth::StealthConfig;
 use quicfuscate::stealth::StealthRuntimeOwner;
 use quicfuscate::stealth::TlsClientHelloProfileCatalog;
-use quicfuscate::stealth::{BrowserProfile, FingerprintProfile, OsProfile};
+use quicfuscate::stealth::{BrowserProfile, OsProfile};
 use quicfuscate::telemetry;
 use smallvec::SmallVec;
 #[cfg(feature = "benches")]
@@ -925,23 +928,26 @@ impl From<CcAlgorithm> for quicfuscate::transport::CongestionControlAlgorithm {
 }
 
 /// Shared CLI arguments used by both client and server subcommands.
+///
+/// An argument that also exists as a configuration key has no clap default, so
+/// that only a given flag overrides the file.
 #[derive(Args, Clone, Debug)]
 struct SharedArgs {
-    /// Browser fingerprint profile (chrome, firefox, opera, brave)
-    #[clap(long, value_enum, default_value_t = BrowserProfile::Chrome)]
-    profile: BrowserProfile,
+    /// Browser fingerprint profile [default: from the configuration, else chrome]
+    #[clap(long, value_enum)]
+    profile: Option<BrowserProfile>,
 
-    /// Operating system for the profile (windows, macos, linux, ios, android)
-    #[clap(long, value_enum, default_value_t = OsProfile::Windows)]
-    os: OsProfile,
+    /// Operating system for the profile [default: from the configuration, else windows]
+    #[clap(long, value_enum)]
+    os: Option<OsProfile>,
 
     /// Comma separated list of profiles to cycle through
     #[clap(long, value_delimiter = ',')]
     profile_seq: Option<Vec<String>>,
 
-    /// Interval in seconds for profile switching
-    #[clap(long, default_value_t = 0)]
-    profile_interval: u64,
+    /// Interval in seconds for profile switching, 0 disables it
+    #[clap(long)]
+    profile_interval: Option<u64>,
 
     /// FEC mode (auto or off)
     #[clap(long, value_enum)]
@@ -965,8 +971,8 @@ struct SharedArgs {
     fec_config: Option<PathBuf>,
 
     /// Custom DNS-over-HTTPS provider URL
-    #[clap(long, default_value = "https://cloudflare-dns.com/dns-query")]
-    doh_provider: String,
+    #[clap(long)]
+    doh_provider: Option<String>,
 
     /// Reality cover target used for cover-SNI and probe relay (can be specified multiple times)
     #[clap(long, value_delimiter = ',', alias = "front-domain")]
@@ -1016,9 +1022,10 @@ struct SharedArgs {
     #[clap(long)]
     tun_prefix6: Option<u8>,
 
-    /// Enable kill switch (blocks all non-VPN traffic when disconnected)
-    #[clap(long)]
-    kill_switch: bool,
+    /// Enable kill switch (blocks all non-VPN traffic when disconnected).
+    /// `--kill-switch=false` overrides an enabled `security.kill_switch`
+    #[clap(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    kill_switch: Option<bool>,
 
     /// Remove firewall rules, routes and DNS settings of a crashed previous session, then exit
     #[clap(long)]
@@ -1029,8 +1036,35 @@ struct SharedArgs {
     vpn_dns: Vec<IpAddr>,
 
     /// Maximum inbound silence before fail-closed tunnel-loss handling
-    #[clap(long, default_value_t = 30_000)]
-    heartbeat_timeout_ms: u64,
+    /// [default: from the configuration, else 30000]
+    #[clap(long)]
+    heartbeat_timeout_ms: Option<u64>,
+}
+
+impl SharedArgs {
+    fn stealth_flags(&self, disable_utls: bool) -> StealthFlags {
+        StealthFlags {
+            browser: self.profile,
+            os: self.os,
+            profile_seq: self.profile_seq.clone(),
+            profile_interval_secs: self.profile_interval,
+            disable_doh: self.disable_doh,
+            doh_provider: self.doh_provider.clone(),
+            disable_cover: self.disable_cover,
+            cover_targets: self.cover_target.clone(),
+            disable_http3: self.disable_http3,
+            disable_utls,
+        }
+    }
+
+    /// The `[security]` section with the given flags written over it.
+    fn effective_security(&self, config: Option<&EngineConfig>) -> SecurityConfig {
+        let mut security = config.map(|config| config.security.clone()).unwrap_or_default();
+        security.kill_switch = self.kill_switch.unwrap_or(security.kill_switch);
+        security.heartbeat_timeout_ms =
+            self.heartbeat_timeout_ms.unwrap_or(security.heartbeat_timeout_ms);
+        security
+    }
 }
 
 #[derive(Subcommand, Debug)]

@@ -175,6 +175,10 @@ fn connection_refuses_plaintext_short_header_send_without_aead() {
     conn.dgram_send(b"x").expect("queue datagram");
 
     let mut out = [0u8; 1500];
-    let err = conn.send(&mut out).expect_err("send without AEAD must fail");
-    assert!(matches!(err, ConnectionError::TlsError(_)));
+    assert_eq!(
+        conn.send(&mut out).expect_err("nothing may leave without keys"),
+        ConnectionError::Done
+    );
+    assert_eq!(out, [0u8; 1500], "no byte of the datagram may reach the output buffer");
+    assert_eq!(conn.dgram_send_queue_len(), 1, "the datagram waits for the handshake");
 }

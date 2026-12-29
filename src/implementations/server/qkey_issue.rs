@@ -480,59 +480,10 @@ pub fn normalize_runtime_optimize_config(cfg: OptimizeConfig, _origin: &str) -> 
     cfg
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn apply_runtime_stealth_overrides(
-    sc: &mut StealthConfig,
-    profile: BrowserProfile,
-    os: OsProfile,
-    disable_doh: bool,
-    doh_provider: &str,
-    disable_cover: bool,
-    cover_targets: &[String],
-    disable_http3: bool,
-) {
-    apply_runtime_profile_identity(sc, profile, os);
-    sc.enable_doh = !disable_doh;
-    sc.doh_provider.clear();
-    sc.doh_provider.push_str(doh_provider);
-    // TODO-1048: cover targets replace the removed fronting-domain flag.
-    // StealthMax without explicit targets keeps its broad-provider default;
-    // disabling cover clears the list so no cover authority is ever emitted.
-    sc.reality_cover_targets = if disable_cover {
-        Vec::new()
-    } else if !cover_targets.is_empty() {
-        cover_targets.to_vec()
-    } else if matches!(sc.mode, StealthMode::StealthMax) {
-        CoverTargetRotator::broad_providers().targets().to_vec()
-    } else {
-        Vec::new()
-    };
-    // TODO-1059: `dynamic` froze its wire image at connect — the image preset
-    // owns masquerading/QPACK/mimicry, so deployment overrides stay inert.
-    // `disable_http3` is a pure disable flag: without it the configuration's
-    // own masquerading value stands instead of being force-enabled. The
-    // mimicry bundle alias still expands `enable_protocol_mimicry` onto the
-    // H3/QPACK/TLS-cover knobs.
-    if !matches!(sc.mode, StealthMode::Dynamic) {
-        if disable_http3 {
-            sc.enable_http3_masquerading = false;
-            sc.use_qpack_headers = false;
-            sc.enable_protocol_mimicry = false;
-        } else {
-            sc.normalize_protocol_mimicry_bundle();
-        }
-    }
-}
-
-pub(crate) fn apply_runtime_profile_identity(
-    sc: &mut StealthConfig,
-    profile: BrowserProfile,
-    os: OsProfile,
-) {
-    sc.initial_browser = profile;
-    sc.initial_os = os;
-    crate::telemetry!(crate::telemetry::STEALTH_BROWSER_PROFILE.set(sc.initial_browser as i64));
-    crate::telemetry!(crate::telemetry::STEALTH_OS_PROFILE.set(sc.initial_os as i64));
+/// Export the persona of the next session.
+pub fn publish_runtime_persona(stealth: &StealthConfig) {
+    crate::telemetry!(crate::telemetry::STEALTH_BROWSER_PROFILE.set(stealth.initial_browser as i64));
+    crate::telemetry!(crate::telemetry::STEALTH_OS_PROFILE.set(stealth.initial_os as i64));
 }
 
 fn parse_transport_overrides_from_toml(contents: &str) -> Result<TransportOverrides, String> {
@@ -883,9 +834,10 @@ pub fn apply_runtime_config_reload(
     fec_mode_override: Option<qf_engine_types::FecMode>,
     transport: &mut crate::transport::Config,
     fec_cfg_shared: &Arc<std::sync::Mutex<FecConfig>>,
-    opt_params_shared: &Arc<std::sync::Mutex<OptimizeConfig>>,
+    active_optimize: OptimizeConfig,
     stealth_config: &Arc<std::sync::Mutex<StealthConfig>>,
-    stealth_policy: RuntimeStealthPolicy<'_>,
+    stealth_settings: &Arc<std::sync::Mutex<qf_engine_types::StealthSettings>>,
+    stealth_flags: &qf_engine_types::StealthFlags,
 ) -> Result<(), String> {
     let runtime_policy_generation = RuntimePolicyGeneration::new();
     apply_runtime_config_reload_with_generation(
@@ -894,9 +846,10 @@ pub fn apply_runtime_config_reload(
         &runtime_policy_generation,
         transport,
         fec_cfg_shared,
-        opt_params_shared,
+        active_optimize,
         stealth_config,
-        stealth_policy,
+        stealth_settings,
+        stealth_flags,
     )
 }
 
@@ -907,22 +860,14 @@ pub(crate) fn apply_runtime_config_reload_with_generation(
     runtime_policy_generation: &RuntimePolicyGeneration,
     transport: &mut crate::transport::Config,
     fec_cfg_shared: &Arc<std::sync::Mutex<FecConfig>>,
-    opt_params_shared: &Arc<std::sync::Mutex<OptimizeConfig>>,
+    active_optimize: OptimizeConfig,
     stealth_config: &Arc<std::sync::Mutex<StealthConfig>>,
-    stealth_policy: RuntimeStealthPolicy<'_>,
+    stealth_settings: &Arc<std::sync::Mutex<qf_engine_types::StealthSettings>>,
+    stealth_flags: &qf_engine_types::StealthFlags,
 ) -> Result<(), String> {
-    let RuntimeStealthPolicy {
-        profile,
-        os,
-        disable_doh,
-        doh_provider,
-        disable_cover,
-        cover_targets,
-        disable_http3,
-    } = stealth_policy;
     let contents =
         std::fs::read_to_string(cfg_path).map_err(|e| format!("Config read failed: {}", e))?;
-    let cfg = crate::app_config::AppConfig::from_toml(&contents)
+    let cfg = crate::app_config::AppConfig::from_toml_with_flags(&contents, stealth_flags)
         .map_err(|e| format!("Config parse failed: {}", e))?;
 
     cfg.validate().map_err(|e| format!("Config validation failed: {}", e))?;
@@ -946,24 +891,20 @@ pub(crate) fn apply_runtime_config_reload_with_generation(
         },
         "runtime config reload",
     );
-    let mut stealth = cfg.stealth;
-    apply_runtime_stealth_overrides(
-        &mut stealth,
-        profile,
-        os,
-        disable_doh,
-        doh_provider,
-        disable_cover,
-        cover_targets,
-        disable_http3,
-    );
+    if optimize != active_optimize {
+        return Err(
+            "optimization.memory_pool_size and optimization.memory_pool_alignment are startup-owned and cannot change during standalone config reload; restart required"
+                .to_string(),
+        );
+    }
 
     let mut generation_guard = runtime_policy_generation.write_guard();
     apply_transport_overrides_from_toml(cfg_path, &contents, transport)?;
 
     *fec_cfg_shared.lock().unwrap_or_else(|e| e.into_inner()) = fec;
-    *opt_params_shared.lock().unwrap_or_else(|e| e.into_inner()) = optimize;
-    *stealth_config.lock().unwrap_or_else(|e| e.into_inner()) = stealth;
+    publish_runtime_persona(&cfg.stealth);
+    *stealth_config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.stealth;
+    *stealth_settings.lock().unwrap_or_else(|e| e.into_inner()) = cfg.stealth_settings;
     RuntimePolicyGeneration::advance(&mut generation_guard);
     Ok(())
 }

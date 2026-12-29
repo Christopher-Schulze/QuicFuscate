@@ -167,7 +167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Update multiple settings at once
     println!("   Batch updating config...");
     engine.update_config(|cfg| {
-        cfg.stealth.enable_timing_obfuscation = true;
+        cfg.stealth.enable_timing_obfuscation = Some(true);
         cfg.transport.mtu = 1350;
     })?;
 

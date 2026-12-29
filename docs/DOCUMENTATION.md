@@ -422,7 +422,7 @@ sudo quicfuscate client \
 - Configuration, URL, CA file and QKey errors stop the client before a tunnel opens. The first datagram must be built and accepted by the socket within 10 seconds, otherwise startup fails and is cleaned up.
 - The tunnel counts as connected only when QUIC is established, the TUN device is open and the server has accepted the tunnel request. Routes, DNS and the connected firewall policy are activated then.
 - SIGINT and SIGTERM close the connection, restore routes and DNS, stop the workers and remove the kill switch. Any other end is an error exit. If the kill switch is active, it then stays in block mode.
-- With `connection.outer_hop = "masque"` or a `[circuit]` section in `--config`, the CLI hands over to the engine runtime. That path takes its settings from the file and ignores connection flags such as `--remote`, `--qkey` and `--kill-switch`.
+- With `connection.outer_hop = "masque"` or a `[circuit]` section in `--config`, the CLI hands over to the engine runtime. That path takes its connection from the file and ignores flags such as `--remote` and `--qkey`. The stealth flags, `--kill-switch` and `--heartbeat-timeout-ms` apply there too.
 
 The engine runtime (`QuicFuscateEngine`) is also used by the desktop app and by embedding programs. It owns memory pool, stealth manager, FEC, I/O driver, TUN and optional kill switch as one unit. A failed step rolls back everything opened before. Failed cleanup keeps ownership for a retry, and the engine does not report `Stopped` in between.
 
@@ -482,8 +482,8 @@ There are three different timeouts. The QUIC idle timeout (`transport.max_idle_t
 
 - It reads the file from `--config`. Without `--config` a reload fails.
 - The whole file is validated first. An error keeps the old policy and is logged and audited.
-- FEC, stealth, transport and optimization settings are published together under a generation counter. They apply to new connections only. The shutdown grace time also changes.
-- Not reloaded: certificate, listen address, TUN, admin, logging, audit and firewall settings. A change of `security.lock_memory`, `lock_blocks` or `memory_lock_failure_policy` is refused; restart instead.
+- FEC, stealth and transport settings are published together under a generation counter. They apply to new connections only. The shutdown grace time also changes.
+- Not reloaded: certificate, listen address, TUN, admin, logging, audit and firewall settings. A change of `security.lock_memory`, `lock_blocks`, `memory_lock_failure_policy` or of the pool size in `[optimization]` is refused; restart instead.
 - SIGHUP also reopens the log file for external log rotation.
 
 SIGTERM and SIGINT start a drain: no new clients, close frames to active clients, then exit when all are gone or after `engine.shutdown_timeout_ms`.
@@ -511,21 +511,25 @@ Admin routes: `GET` and `POST /api/clients/{id}/bandwidth`, `POST /api/clients/{
 
 ### CLI Precedence over TOML
 
-`--config` loads and validates the full file. Some CLI options then win even when they are not given, because their built-in default is applied:
+`--config` loads and validates the full file. For stealth, kill switch and heartbeat one rule applies: a flag you give wins over the key in the file, and a written key wins over the preset of the stealth mode. A flag you do not give changes nothing. The same flags apply again after every configuration reload.
+
+| Setting | Flag | Key |
+|---------|------|-----|
+| Browser and OS persona | `--profile`, `--os` | `stealth.initial_browser`, `stealth.initial_os` |
+| DoH switch and provider | `--disable-doh`, `--doh-provider` | `stealth.enable_doh`, `stealth.doh_provider` |
+| Cover targets | `--cover-target`, `--disable-cover` | `stealth.reality_cover_targets` |
+| HTTP/3 masquerading | `--disable-http3`. No effect in `dynamic` mode | `stealth.enable_http3_masquerading` |
+| Persona ClientHello (client) | `--no-utls` | `stealth.use_utls` |
+| Persona rotation | `--profile-seq`, `--profile-interval` | `[fingerprint_rotation]` |
+| Kill switch, heartbeat (client) | `--kill-switch`, `--kill-switch=false`, `--heartbeat-timeout-ms` | `security.kill_switch`, `security.heartbeat_timeout_ms` |
+
+Three settings do not follow this rule yet:
 
 | Setting | Effective source in `client` and `server` |
 |---------|-------------------------------------------|
-| Browser and OS persona | `--profile`, `--os`. `stealth.initial_browser` and `initial_os` are ignored |
-| DoH switch and provider | `--disable-doh`, `--doh-provider`. `stealth.enable_doh` and `doh_provider` are ignored |
-| Cover targets | `--cover-target`. `stealth.reality_cover_targets` is ignored; `Stealth MAX` uses its built-in list |
-| Kill switch, heartbeat | `--kill-switch`, `--heartbeat-timeout-ms`. `[security]` values apply only to the engine runtime |
 | Certificate, listen address | `--cert`, `--key`, `--listen`. `connection.*` is validated but not used by the CLI server |
 | Pool size | TOML `[optimization]` when `--config` is given, else `--pool-capacity` and `--pool-block` |
-| Persona rotation | `--profile-seq` with `--profile-interval` if given, else `[fingerprint_rotation]` |
-| HTTP/3 masquerading | TOML, unless `--disable-http3` turns it off. No effect in `dynamic` mode |
 | Congestion control | `--cc-algorithm`, unless `[transport] cc_algorithm` is in the file |
-
-The admin configuration panel writes the TOML file. For the ignored keys above a saved change has no effect on a CLI server.
 
 ## Command Line Interface
 
@@ -558,14 +562,14 @@ Global options: `-v`, `--verbose` asks for level `debug` (see [Server Runtime Lo
 | `--config PATH` | none | Full TOML configuration. Cannot be combined with `--fec-config` |
 | `--fec-config PATH` | none | FEC settings only |
 | `--fec-mode auto\|off` | from file, else product default | FEC switch. Other values are errors |
-| `--profile` | `chrome` | `chrome`, `firefox`, `safari`, `edge` |
-| `--os` | `windows` | `windows`, `mac-os`, `linux`, `ios`, `android`. Note the hyphen in `mac-os` |
+| `--profile` | from file, else `chrome` | `chrome`, `firefox`, `safari`, `edge` |
+| `--os` | from file, else `windows` | `windows`, `mac-os`, `linux`, `ios`, `android`. Note the hyphen in `mac-os` |
 | `--profile-seq LIST` | none | Rotation list such as `chrome@windows,firefox@linux`. Here macOS is written `macos` |
-| `--profile-interval SECS` | `0` | Rotation interval, 0 disables it. Only new connections use the next persona |
+| `--profile-interval SECS` | from file, with `--profile-seq` 0 | Rotation interval, 0 disables it. Only new connections use the next persona |
 | `--cc-algorithm` | `bbr3` | `reno`, `cubic`, `bbr2`, `bbr3` |
-| `--doh-provider URL` | `https://cloudflare-dns.com/dns-query` | DoH endpoint |
-| `--disable-doh` | off | No client DNS proxy |
-| `--cover-target HOST[:PORT]` | none | Reality cover target, repeatable or comma-separated. `--front-domain` is a deprecated alias |
+| `--doh-provider URL` | from file, else `https://cloudflare-dns.com/dns-query` | DoH endpoint |
+| `--disable-doh` | from file, else the mode | No client DNS proxy |
+| `--cover-target HOST[:PORT]` | from file, else the mode | Reality cover target, repeatable or comma-separated. `--front-domain` is a deprecated alias |
 | `--disable-cover` | off | No cover targets. `--disable-fronting` is a deprecated alias |
 | `--disable-http3` | off | No HTTP/3 masquerading |
 | `--pool-capacity`, `--pool-block` | `1024`, `4096` | Memory pool blocks and block size in bytes |
@@ -575,8 +579,8 @@ Global options: `-v`, `--verbose` asks for level `debug` (see [Server Runtime Lo
 | `--vpn-dns LIST` | server defaults | Server: DNS servers pushed to clients. The client uses the assigned servers when connected |
 | `--split-tunnel` | off | Client only. Route only the tunnel subnet and leave the host's DNS unchanged |
 | `--public-address ADDR` | none | Server only. Address written into issued QKeys, `host` or `host:port`, IPv6 in brackets |
-| `--kill-switch` | off | Client only. Block traffic outside the tunnel |
-| `--heartbeat-timeout-ms MS` | `30000` | Client only. Inbound silence limit, 0 disables it |
+| `--kill-switch[=BOOL]` | from file, else off | Client only. Block traffic outside the tunnel. `--kill-switch=false` overrides an enabled key |
+| `--heartbeat-timeout-ms MS` | from file, else `30000` | Client only. Inbound silence limit, 0 disables it |
 | `--cleanup-firewall` | off | Restore routes and DNS of a crashed session, remove stale QuicFuscate firewall state, then exit |
 
 Persona combinations that do not exist, such as Safari on Windows, are rejected. `client --list-fingerprints` prints the valid ones to the log.
@@ -638,21 +642,17 @@ The protocol is one JSON line per direction. Requests are limited to 8 KiB, valu
 
 One TOML file configures client and server. `config/quicfuscate.toml` is the commented reference with all sections, `config/server-linux.default.toml` is the server sample and `config/circuit-client.example.toml` a multi-hop client. Pass the file with `--config`.
 
-Order of precedence: built-in default, TOML file, environment variable, and for some keys a command-line flag. Some flags win even when you do not give them, see [CLI Precedence over TOML](#cli-precedence-over-toml). Without `--config` the CLI uses the `stealth` preset. A config file without a `[stealth]` section uses `dynamic`.
+Order of precedence: built-in default or mode preset, TOML file, environment variable, and for some keys a command-line flag, see [CLI Precedence over TOML](#cli-precedence-over-toml). Without `--config` the CLI uses the `stealth` preset, and a client with `--qkey` the mode of the QKey. A config file without a `[stealth]` section uses `dynamic`.
 
 ### Quick Start Configurations
 
-In every mode except `dynamic` the values of the `[stealth]` section replace the mode preset, also for keys you do not write. The section defaults are HTTP/3 masquerading, TLS Cover, QPACK headers and protocol mimicry on, padding and timing off, and no cover targets. So `mode = "off"` alone is rejected, and `mode = "stealth"` or `"Stealth MAX"` alone runs without padding and timing. The examples below set the needed keys.
+The mode name alone gives the full mode. A key you write in `[stealth]` or `[fingerprint_rotation]` changes exactly this one value, see [Effective Stealth Values](#effective-stealth-values).
 
 #### Minimal Overhead Example
 
 ```toml
 [stealth]
 mode = "off"
-enable_http3_masquerading = false
-use_tls_cover = false
-use_qpack_headers = false
-enable_protocol_mimicry = false
 
 [fec]
 mode = "off"
@@ -683,18 +683,12 @@ mode = "auto"
 ```toml
 [stealth]
 mode = "Stealth MAX"
-enable_traffic_padding = true
-enable_timing_obfuscation = true
-# Hosts whose certificate this hop really presents or relays.
+# Replaces the built-in cover targets by hosts whose certificate this hop really
+# presents or relays.
 # reality_cover_targets = ["cover.example.com:443"]
 
 [fec]
 mode = "auto"
-
-[fingerprint_rotation]
-enabled = true
-mode = "all"
-interval_secs = 120
 ```
 
 ### Preset Guidance
@@ -1517,11 +1511,11 @@ The config name is the only accepted spelling. `anti-dpi`, `auto`, `base` and `m
 
 `config/quicfuscate.toml` ships `dynamic`. `config/server-linux.default.toml` ships `performance`. A standalone client or server started without `--config` uses the `stealth` preset.
 
-QKeys carry the mode as a string. All six names are accepted by consumers, but the server issues only `dynamic`, `Stealth MAX`, `manual` and `off`. The desktop app maps an unknown value to `dynamic`. The server ignores an unknown value and keeps its own mode (TODO-1100). The standalone `--qkey` flag uses only the token and key ID, not the stored mode.
+QKeys carry the mode as a string. All six names are accepted by consumers, but the server issues only `dynamic`, `Stealth MAX`, `manual` and `off`. The desktop app maps an unknown value to `dynamic`. The server ignores an unknown value and keeps its own mode (TODO-1100). The standalone client with `--qkey` runs the stored mode when no `--config` is given. With a file, the mode of the file wins.
 
 ### Stealth Preset Values
 
-These are the values of `StealthConfig::from_mode(..)`. They are the effective values only on the paths named in the next section.
+These are the values of `StealthConfig::from_mode(..)`. They apply on every path as long as no key or flag overrides them.
 
 | Setting | `off` | `performance` | `stealth` | `Stealth MAX` | `dynamic` (stealth image) | `manual` |
 |---|---|---|---|---|---|---|
@@ -1539,51 +1533,37 @@ These are the values of `StealthConfig::from_mode(..)`. They are the effective v
 
 `dynamic_wire_image = "performance"` builds `dynamic` on the `performance` preset instead.
 
-### Effective Stealth Values per Configuration Path
+### Effective Stealth Values
 
-The preset is not the final value on every path. Check this before you rely on a mode name alone.
+`StealthSection::to_runtime_config` is the only projection. It starts from the mode preset and replaces a value only if its key is written in `[stealth]` or `[fingerprint_rotation]`. CLI flags are written into these keys before the projection. CLI client and server, configuration reload, engine client and server, desktop app, circuit hops and a mode change at runtime all use it.
 
-**Engine TOML, `--config`, desktop and embedded engine.** `StealthSection::to_runtime_config` loads the preset and then, for every mode except `dynamic`, overwrites these fields with the `[stealth]` value, even when the key is not set: `enable_http3_masquerading`, `use_tls_cover`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `max_padding_size`, `padding_strategy` and `normalize_target_size`. The section defaults are `true` for masquerade, TLS cover, QPACK and mimicry, and `false` for padding and timing. DoH, persona, normalization, rotation and `reality_cover_targets` come from the configuration in every mode.
+- `mode = "off"` alone is valid, and `mode = "stealth"` or `"Stealth MAX"` alone has padding, timing and cover PING.
+- In `dynamic` the frozen image owns the packet shape. `enable_http3_masquerading`, `use_tls_cover`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `padding_strategy`, `max_padding_size` and `normalize_target_size` have no effect there. A warning names the written ones.
+- An empty list is a written value: `reality_cover_targets = []` turns the built-in targets of `Stealth MAX` off.
+- A key that contradicts the mode, such as `enable_traffic_padding = true` in `performance`, is an error.
 
-| Only `mode` is set | Result on this path |
+**Server per QKey.** A QKey that names another mode than the server file gets the full image of its own mode, as on the client. The shape keys listed above and `[fingerprint_rotation]` tune the mode of the file and do not carry over. DoH, cover targets, normalization, ICMP policy and wire caps of the file still apply. The persona stays the current one of the server.
+
+**Upgrade note.** Earlier versions replaced the preset by fixed section defaults, also for keys that were not written. Files that rely on that change their wire image:
+
+| File names only | New behavior |
 |---|---|
-| `off` | Rejected. Masquerade, QPACK and mimicry stay `true`, and `off` does not allow them. Set `enable_http3_masquerading`, `use_qpack_headers` and `enable_protocol_mimicry` to `false` |
-| `performance` | Accepted. No padding, no timing |
-| `stealth` | Padding and timing are **off**. No wire ledger, so no cover PING. The 5 s HTTP/3 cover requests and port migration stay on |
-| `Stealth MAX` | As `stealth`, plus WebTransport cover. The built-in cover targets are replaced by the empty list. Rotation follows `[fingerprint_rotation]`, which is off by default |
-| `dynamic` | The full preset image is active. The shape keys above have no effect |
-| `manual` | Masquerade, QPACK and mimicry are on. Padding and timing are off. Cover PING cannot be enabled, because no `[stealth]` key exists for it |
+| `mode = "stealth"` | Padding, timing and cover PING are now on |
+| `mode = "Stealth MAX"` | In addition the built-in cover targets and the rotation through all profiles every 120 s are on, and timing goes up to 3000 us |
+| `mode = "performance"` | Protocol mimicry is off. The wire image is unchanged |
+| `mode = "manual"` | Masquerading, QPACK, TLS cover, mimicry and DoH are now off. Write the ones you need |
+| `mode = "off"` | Accepted, with everything off |
 
-To get the preset behavior of `stealth` or `Stealth MAX` from TOML:
-
-```toml
-[stealth]
-mode = "stealth"
-enable_traffic_padding = true
-enable_timing_obfuscation = true
-```
-
-The desktop app clears the conflicting keys itself when a QKey selects `off`.
-
-**Standalone client and server.** Without `--config` the `stealth` preset applies unchanged. With `--config` the projection above applies first. In both cases CLI flags then overwrite some values:
-
-- `--profile` and `--os` (defaults `chrome`, `windows`) replace `initial_browser` and `initial_os`.
-- `--doh-provider` and `--disable-doh` replace the DoH settings.
-- `--cover-target` replaces the cover target list. Without that flag, `reality_cover_targets` from the file is **dropped**, except that `Stealth MAX` gets the built-in list back. `--disable-cover` always clears it.
-- `--disable-http3` turns off masquerade, QPACK and mimicry, except in `dynamic`.
-
-**Engine server.** It passes its own `reality_cover_targets` through the same override, so configured targets survive and `Stealth MAX` without targets gets the built-in list.
-
-**Server per QKey.** `apply_qkey_policy_overrides` changes only the mode field. All other flags keep the server configuration. Mode-based decisions (payload cipher, FEC framing, port migration, cover gates) follow the QKey. Padding and timing do not.
+To keep the old image, write the keys, for example `enable_traffic_padding = false` and `enable_timing_obfuscation = false`. Files copied from an older `config/quicfuscate.toml` contain all keys and therefore keep their image. Delete the keys to get the full mode. One exception: such a file has `reality_cover_targets = []`, so `Stealth MAX` on the CLI now runs without the built-in cover targets it had before. On the CLI, `initial_browser`, `initial_os`, `enable_doh`, `doh_provider`, `reality_cover_targets`, `use_utls`, `kill_switch` and `heartbeat_timeout_ms` of the file now take effect.
 
 ### Stealth Validation Rules
 
 - `off` rejects masquerade, QPACK, padding, timing, mimicry, choke and `dynamic_enabled`.
 - `performance` rejects padding, timing and choke.
 - `dynamic` requires `dynamic_enabled`.
-- QPACK persona headers require HTTP/3 masquerade.
+- QPACK persona headers require HTTP/3 masquerade. `enable_http3_masquerading = false` alone therefore turns them off too.
 - DoH requires a non-empty `doh_provider`.
-- `enable_protocol_mimicry = true` is a bundle. It turns on masquerade, QPACK and `use_tls_cover`.
+- `enable_protocol_mimicry = true` is a bundle. It turns on masquerade, QPACK and `use_tls_cover`, except for those written themselves.
 - Each cover target must be `host` or `host:port`.
 - Unknown keys in `[stealth]` are rejected.
 
@@ -1752,7 +1732,9 @@ profile_slots = ["chrome@windows", "firefox@macos", "safari@ios"]
 - `fixed` does not rotate. `slots` uses `profile_slots`. `all` uses the full persona catalog, including personas without a capture.
 - `interval_secs` must be above 0 when rotation is enabled. At most 64 slots are allowed.
 - A slot is `browser` or `browser@os`. Without an OS the initial OS is used. The old `:` separator is rejected.
-- The standalone binary offers `--profile-seq` and `--profile-interval`. The default interval of 0 means no rotation.
+- `Stealth MAX` rotates through all profiles every 120 s. All other modes do not rotate unless a key or flag enables it.
+- The standalone binary offers `--profile-seq` and `--profile-interval`. A sequence without an interval only sets the persona to its first entry.
+- A mode change on a running client does not start or stop the rotation worker. It takes effect with the next start.
 
 The rotation worker, the cover refresh worker and the REALITY session cleanup belong to `StealthRuntimeOwner`. It needs a running Tokio runtime and fails to start without one. Shutdown cancels and joins all workers within 5 s, then aborts the rest.
 
@@ -1923,7 +1905,7 @@ Known limits (TODO-1081):
 | Mode | Fallback without explicit targets |
 |---|---|
 | `dynamic` | On, with the built-in resolver addresses |
-| `Stealth MAX` | On for the server and the standalone client (CDN list). Off for the engine client |
+| `Stealth MAX` | On, with the built-in CDN list |
 | `stealth`, `performance`, `manual` | Off |
 
 In `off` an explicit target list also creates the proxy. The shipped Linux server config uses `performance` without targets, so its fallback is off.
@@ -2956,7 +2938,7 @@ An embedded server sets `ipv6_server_ip`, `ipv6_pool_start` and `ipv6_pool_end` 
 With `client --tun` and without `--disable-doh`, the client starts a DNS proxy on `127.0.0.1:53` and, if possible, `[::1]:53`. It sends queries to the DoH endpoint and sets the system resolver to the proxy.
 
 - The host name of the DoH endpoint is resolved before the tunnel is up, with the normal system resolver. This lookup is visible outside the tunnel.
-- **Limitation:** with `--kill-switch` this lookup is blocked, so the start fails with `could not resolve DoH endpoint host` and the host stays blocked until cleanup (TODO-1107). Use an endpoint with an IP address, for example `--doh-provider https://1.1.1.1/dns-query`.
+- **Limitation:** with the kill switch on, by flag or by file, this lookup is blocked, so the start fails with `could not resolve DoH endpoint host` and the host stays blocked until cleanup (TODO-1107). Use an endpoint with an IP address, for example `--doh-provider https://1.1.1.1/dns-query`.
 - If DoH fails, the answer is SERVFAIL. The proxy never falls back to plain DNS, in any stealth mode.
 - DoH requests use the tunnel like all other traffic. With `--split-tunnel` they leave outside, and with the kill switch on they fail.
 - Only HTTPS URLs without credentials or fragment are accepted. Redirects are not followed. One query may take 5 seconds.
@@ -2987,7 +2969,7 @@ A query over a limit is dropped. See `quicfuscate_dns_intercept_dropped_total` a
 
 ### Kill Switch Behavior
 
-The kill switch blocks outgoing traffic outside the tunnel. For the CLI client it is enabled only by `--kill-switch`; engine and circuit runtimes use `security.kill_switch`. Default is off.
+The kill switch blocks outgoing traffic outside the tunnel. `security.kill_switch = true` enables it for every client. `--kill-switch` and `--kill-switch=false` override the file for the CLI client. Default is off.
 
 | State | Allowed outgoing traffic |
 |-------|--------------------------|
@@ -3031,7 +3013,7 @@ sudo scripts/install/install-macos-pf-anchor.sh install   # also: check, remove
 
 ### Heartbeat Watchdog
 
-The client treats inbound silence as a lost connection after `--heartbeat-timeout-ms`, default 30000. It sends a QUIC ping every third of this time, so an idle but healthy server keeps the connection alive. The value 0 disables the timeout; a close by the server is still detected. Time needed to open the TUN device does not count.
+The client treats inbound silence as a lost connection after `--heartbeat-timeout-ms`, else `security.heartbeat_timeout_ms`, default 30000. It sends a QUIC ping every third of this time, so an idle but healthy server keeps the connection alive. The value 0 disables the timeout; a close by the server is still detected. Time needed to open the TUN device does not count.
 
 The engine runtime uses `security.heartbeat_timeout_ms` with its own check every 50 ms.
 
@@ -3270,11 +3252,13 @@ block[..4].copy_from_slice(b"data");
 | Pool | Default size | Used for |
 | --- | --- | --- |
 | Global pool, `global_pool()` | 512 blocks, 4096 bytes each at MTU 1500 | FEC and DATAGRAM buffers of all connections |
-| Connection pool | From `[optimization]` or the `--pool-*` flags | Packet and HTTP/3 buffers of one connection |
-| TUN pool | Same settings | TUN reads |
+| Packet pool | From `[optimization]` or the `--pool-*` flags | Packet and HTTP/3 buffers of all connections, TUN reads |
 | Body pool | 256 blocks of 64 KiB | Compression |
 
-Each connection creates and fills its own pool at start. See "Pool Sizing" for the memory cost.
+The server runtime or client runtime creates the packet pool once and passes it to every connection, circuit hop and the TUN device. See [Pool Sizing](#pool-sizing).
+
+- A connection takes blocks only while it handles or queues packets. An idle connection or a pending login holds none, and closing a connection returns all its blocks.
+- A full pool does not stop a connection. It gets temporary blocks, which are slower because they are allocated and released each time.
 
 `global_pool()` creates the pool on first use and starts the auto-tuner. `global_pool_if_initialized()` never creates one, so a metrics scrape has no side effect.
 
@@ -3391,14 +3375,12 @@ On Linux the server splits receiving over several sockets. `QUICFUSCATE_RX_SHARD
 - `memory_pool_size = 0` also selects the automatic size. An explicit size in the file wins over the environment variable.
 - `memory_pool_alignment` sets the block size, not the alignment. The block size is at least 64 KiB, and the alignment is always 64 bytes.
 
-**Each connection allocates this pool in full when it starts.** A server with `memory_pool_size = 67108864` needs about 64 MiB per client. With `lock_blocks` this memory is also locked. On a server with many clients, set a small value, for example 4 MiB:
+**One process allocates this pool once, in full, at start.** All clients share it, so more clients do not need a larger value at rest. With `lock_blocks` this memory is also locked.
 
-```toml
-[optimization]
-memory_pool_size = 4194304
-```
+- A smaller pool grows under load up to 64 MiB of blocks. A larger configured size is also its limit.
+- The size is fixed at start. A server reload with another pool or block size is refused; restart instead.
 
-Watch `quicfuscate_mem_pool_allocations_total{source="ephemeral"}`. A rising value means that a pool is at its hard limit.
+Watch `quicfuscate_mem_pool_allocations_total{source="ephemeral"}`. A rising value means that a pool is at its hard limit. If that happens under normal load, set a larger `memory_pool_size`.
 
 ## Transport Overlap and Divergence vs quinn-udp
 
@@ -3500,7 +3482,7 @@ Events arrive through `subscribe_events()` (channel) or `add_callback()` (trait 
 
 - A running client rejects changes to `[engine]`, `[interface]`, `[telemetry]`, `[logging]`, `[audit]`, `[crypto]`, `[optimization]`, `[security]` and `[fingerprint_rotation]`.
 - A standalone reload parses and validates the complete file before it publishes anything. On an error the old policy stays active, and the failure is logged and audited.
-- A standalone reload applies transport, FEC, stealth, optimization and the shutdown timeout. It rejects changed memory-lock settings.
+- A standalone reload applies transport, FEC, stealth and the shutdown timeout. It rejects changed memory-lock settings and a changed pool size.
 - Policies from environment variables (auth, load admission, GeoIP, blacklist, bandwidth, DNS, relay) need a restart.
 - `SIGHUP` also reopens the log file, so external log rotation works.
 - A reload during a drain is ignored.
