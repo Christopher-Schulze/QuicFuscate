@@ -212,7 +212,10 @@ impl ReceiveWindow {
         policy: &FecRuntimePolicy,
         fountain_seed: u64,
     ) -> Self {
-        let seen_repairs_limit = (profile.total_count - profile.source_count) as usize;
+        let mut seen_repairs_limit = (profile.total_count - profile.source_count) as usize;
+        if profile.codec == WireCodec::StreamingGf8 {
+            seen_repairs_limit *= RECEIVE_WINDOW_LIMIT;
+        }
         let fountain_repair_limit =
             if profile.codec == WireCodec::Fountain { seen_repairs_limit } else { 0 };
         Self {
@@ -332,17 +335,10 @@ impl ReceiveWindow {
         });
     }
 
-    /// Borrow a known source symbol by id for cross-window seeding of
-    /// sliding equations (TODO-1018).
-    fn known_source(&self, seq: u64) -> Option<&[u8]> {
-        self.decoder.known_source(seq)
-    }
-
-    /// Whether this window's decoder retains an equation that covers
-    /// `seq` (TODO-1018). Only a *sliding* equation can cover sources
-    /// outside this window's aligned range.
-    fn pending_covers(&self, seq: u64) -> bool {
-        self.decoder.pending_covers(seq)
+    /// Forget everything about sources before `horizon`.
+    fn forget_before(&mut self, horizon: u64) {
+        self.delivered.retain(|&seq| seq >= horizon);
+        self.decoder.forget_before(horizon);
     }
 
     /// Drain any recovered sources currently queued in the decoder and
@@ -587,8 +583,12 @@ impl WireFecReceiver {
             output.extend(source);
             return Ok(tally(report, output));
         }
+        // Sliding equations overlap, so one decoder solves them all together. Split
+        // at window borders, losses on both sides of a border would stay open.
+        let decoder_window =
+            if meta.profile.codec == WireCodec::StreamingGf8 { 0 } else { meta.window };
         let retained = current
-            .and_then(|_| self.windows.iter().position(|window| window.window == meta.window));
+            .and_then(|_| self.windows.iter().position(|window| window.window == decoder_window));
         if retained
             .is_some_and(|index| self.windows[index].is_duplicate(meta, &self.delivered_global))
         {
@@ -601,12 +601,12 @@ impl WireFecReceiver {
         if current.is_none() {
             self.begin_epoch(meta.profile);
         }
-        let index = retained.unwrap_or_else(|| self.open_window(meta));
-        if meta.sliding {
-            self.seed_sliding_sources(meta, index, output);
-        }
-        let sibling =
-            self.next_window_waiting_for(meta).map(|sibling_index| (sibling_index, packet.clone()));
+        self.advance_to(meta);
+        let index = self
+            .windows
+            .iter()
+            .position(|window| window.window == decoder_window)
+            .unwrap_or_else(|| self.open_window(meta.profile, decoder_window));
         self.windows[index].receive(
             meta,
             packet,
@@ -615,18 +615,6 @@ impl WireFecReceiver {
             &mut self.pending_recovered,
             &mut self.delivered_global,
         );
-        if let Some((sibling_index, seed)) = sibling {
-            let window = &mut self.windows[sibling_index];
-            window.decoder.seed_known_source(seed);
-            // The seed can complete a retained equation; drain it now so the
-            // recovered source is not stranded until the sibling window sees
-            // its next datagram.
-            window.drain_decoder_recoveries(
-                output,
-                &mut self.pending_recovered,
-                &mut self.delivered_global,
-            );
-        }
         Ok(tally(report, output))
     }
 
@@ -650,99 +638,34 @@ impl WireFecReceiver {
         self.pending_recovered.clear();
     }
 
-    fn open_window(&mut self, meta: WirePacketMeta) -> usize {
-        if meta.window > self.newest_window {
-            self.newest_window = meta.window;
-            // Sliding coverage reaches back at most one aligned window, so
-            // nothing older than the retained windows can be referenced again.
-            let oldest = meta.window.saturating_sub(RECEIVE_WINDOW_LIMIT as u32 - 1);
-            let horizon = u64::from(oldest) * u64::from(meta.profile.source_count);
-            self.windows.retain(|window| window.window >= oldest);
-            self.delivered_global.retain(|&seq| seq >= horizon);
+    /// Move the receive horizon. Sliding coverage reaches back at most one
+    /// aligned window, so nothing older than the retained windows is needed.
+    fn advance_to(&mut self, meta: WirePacketMeta) {
+        if meta.window <= self.newest_window {
+            return;
         }
+        self.newest_window = meta.window;
+        let oldest = meta.window.saturating_sub(RECEIVE_WINDOW_LIMIT as u32 - 1);
+        let horizon = u64::from(oldest) * u64::from(meta.profile.source_count);
+        if meta.profile.codec == WireCodec::StreamingGf8 {
+            for window in &mut self.windows {
+                window.forget_before(horizon);
+            }
+        } else {
+            self.windows.retain(|window| window.window >= oldest);
+        }
+        self.delivered_global.retain(|&seq| seq >= horizon);
+    }
+
+    fn open_window(&mut self, profile: WireProfile, window: u32) -> usize {
         self.windows.push_back(ReceiveWindow::new(
-            meta.profile,
-            meta.window,
+            profile,
+            window,
             Arc::clone(&self.mem_pool),
             &self.policy,
             self.fountain_seed,
         ));
         self.windows.len() - 1
-    }
-
-    /// TODO-1018: a sliding equation anchored in window `w + 1` can
-    /// cover sources of window `w`. When such a source arrives late
-    /// (after the repair), that sibling window's decoder needs it so its
-    /// retained equation can still solve. Sliding coverage reaches back at
-    /// most one aligned window, so `w + 1` is the only possible consumer.
-    fn next_window_waiting_for(&self, meta: WirePacketMeta) -> Option<usize> {
-        if !meta.systematic {
-            return None;
-        }
-        let next = meta.window.wrapping_add(1);
-        self.windows
-            .iter()
-            .position(|window| window.window == next && window.pending_covers(meta.sequence))
-    }
-
-    /// TODO-1018: a sliding equation anchored in this window can cover
-    /// lane sources that live in the previous aligned window. Copy the
-    /// already-known ones out of the sibling windows' decoders and seed
-    /// them into this window's decoder so the equation is solvable.
-    /// Bounded: at most `block_source_count` lane positions exist, and
-    /// only the pre-window prefix needs seeding.
-    fn seed_sliding_sources(
-        &mut self,
-        meta: WirePacketMeta,
-        window_index: usize,
-        output: &mut Vec<WireDelivery>,
-    ) {
-        let cover_start = meta.sliding_cover_start();
-        let window_start = window_start(meta);
-        if cover_start >= window_start {
-            return;
-        }
-        let depth = usize::from(meta.profile.interleave_depth.max(1));
-        for seq in (cover_start..window_start).step_by(depth) {
-            if self.windows[window_index].known_source(seq).is_some() {
-                continue;
-            }
-            // Borrowed lookup first (immutable scan over sibling
-            // windows), then an owned pooled copy so the seed does not
-            // alias decoder state.
-            let seed_block = self
-                .windows
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != window_index)
-                .find_map(|(_, window)| window.known_source(seq))
-                .and_then(|bytes| {
-                    copy_to_pooled_block(&self.mem_pool, bytes).map(|block| (block, bytes.len()))
-                });
-            let Some((block, data_len)) = seed_block else {
-                continue;
-            };
-            if let Ok(mut seed) = FecPacket::from_pooled_blocks(
-                seq,
-                Some(block),
-                data_len,
-                true,
-                None,
-                0,
-                Arc::clone(&self.mem_pool),
-            ) {
-                seed.seq = seq;
-                self.windows[window_index].decoder.seed_known_source(seed);
-            }
-        }
-        // Seeded sources can complete equations already retained in this
-        // window's decoder (e.g. a duplicate sliding repair was
-        // suppressed earlier); drain so recoveries are not stranded.
-        self.windows[window_index].drain_decoder_recoveries(
-            output,
-            &mut self.pending_recovered,
-            &mut self.delivered_global,
-        );
     }
 
     /// Owned-packet wrapper over [`Self::receive_borrowed`]: borrowed ranges

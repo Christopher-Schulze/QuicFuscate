@@ -307,7 +307,7 @@ fn test_clean_proof_deescalates_on_sparse_feedback() {
     let config = FecConfig { initial_mode: FecMode::Zero, ..FecConfig::product_default() };
     let mut fec = AdaptiveFec::new(config);
 
-    // Escalate under sustained moderate loss (below the fountain threshold).
+    // Escalate under sustained moderate loss (20%).
     for _ in 0..80 {
         clock.advance(Duration::from_millis(50));
         fec.report_transport_loss(5, 4, 1, 0.20);

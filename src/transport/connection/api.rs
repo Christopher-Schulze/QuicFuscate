@@ -1178,10 +1178,6 @@ impl Connection {
         self.config.stealth_timing_enabled = enabled;
         self.config.stealth_timing_max_jitter_us = max_jitter_us;
     }
-    /// Adjust streaming FEC emission interval (AdaptiveFec only)
-    pub fn set_fec_stream_every(&mut self, every: usize) {
-        self.fec_ctrl_delta.stream_every = Some(every.clamp(1, 32));
-    }
     /// Configure CC stealth profile to shape pacing like common browsers
     pub fn set_cc_stealth_profile(
         &mut self,

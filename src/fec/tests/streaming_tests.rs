@@ -119,20 +119,6 @@ fn test_streaming_env_snapshot_is_per_instance() {
 }
 
 #[test]
-fn test_observer_streaming_interval_snapshot_is_per_instance() {
-    let _env_lock = acquire_env_lock();
-
-    let _g1 = EnvGuard::set("QUICFUSCATE_FEC_STREAM_EVERY", "6");
-    let first = FecTransportObserver::new();
-
-    let _g2 = EnvGuard::set("QUICFUSCATE_FEC_STREAM_EVERY", "2");
-    let second = FecTransportObserver::new();
-
-    assert_eq!(first.base_stream_interval(), 6);
-    assert_eq!(second.base_stream_interval(), 2);
-}
-
-#[test]
 fn test_observer_sync_runtime_hints_only_pushes_fec_owned_deltas() {
     let mut cfg = crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION)
         .expect("config");
@@ -155,7 +141,6 @@ fn test_observer_sync_runtime_hints_only_pushes_fec_owned_deltas() {
     assert_eq!(conn.ack_eliciting_threshold(), 9);
     assert!(conn.external_pacing_enabled());
     assert_eq!(delta.redundancy_ppm, Some(180_000));
-    assert_eq!(delta.stream_every, None);
     assert!(!delta.force_streaming);
 
     observer.sync_runtime_hints(&mut conn);

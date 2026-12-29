@@ -494,6 +494,13 @@ impl QuicFuscateConnection {
         self.fec_tx_active = false;
     }
 
+    /// Code one source and only as many repairs as the wire budget can pay.
+    fn encode_fec_source(&mut self, source: FecPacket, coded: &mut Vec<FecPacket>) {
+        let affordable = self.conn.affordable_wire_repairs(source.data_len as u64);
+        let skipped = self.fec.encode_into(source, affordable, coded);
+        crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc_by(skipped as u64);
+    }
+
     /// Code one sealed packet that carries a source tag and queue the repairs
     /// it completes.
     fn protect_quic_packet(&mut self, packet: &[u8], role: FecRole) {
@@ -517,7 +524,7 @@ impl QuicFuscateConnection {
         };
         source.seq = sequence;
         let mut coded = std::mem::take(&mut self.fec_send_scratch);
-        self.fec.encode_into(source, &mut coded);
+        self.encode_fec_source(source, &mut coded);
         for repair in coded.drain(..).filter(|packet| !packet.is_systematic) {
             let header =
                 Self::repair_meta(profile, sequence, &repair).and_then(wire::encode_repair_header);
@@ -1318,7 +1325,7 @@ impl QuicFuscateConnection {
             let source_sequence = self.fec_tx_sequence;
             let mut drained = std::mem::take(&mut self.fec_send_scratch);
             if self.fec_tx_active {
-                self.fec.encode_into(fec_packet, &mut drained);
+                self.encode_fec_source(fec_packet, &mut drained);
             } else {
                 // The window was abandoned inside this batch.
                 drained.push(fec_packet);

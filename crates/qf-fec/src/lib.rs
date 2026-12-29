@@ -106,7 +106,7 @@ pub use policy::FecRuntimePolicy;
 #[doc(hidden)]
 pub use receiver::{codec_for_mode, WireDelivery, WireFecReceiver};
 #[doc(hidden)]
-pub use runtime::{FecGlobalResources, STREAM_ADJUST_MIN_MS};
+pub use runtime::FecGlobalResources;
 #[doc(hidden)]
 pub use runtime_plan::{
     wire_safe_encoder_params, FecAmbientInputs, FecComputeProfile, FecRuntimePlan,
@@ -118,8 +118,9 @@ pub use state::{ActiveFecPolicyChange, FecPolicyChange, FecTelemetrySnapshot};
 #[doc(hidden)]
 pub use target::{
     continuous_fec_target, fec_backend_family, low_cost_block_uses_gf4, mode_for_target,
-    target_from_mode, target_rank, FecBackendFamily, FecProtectionPressure, FecProtectionTarget,
-    DEFAULT_FOUNTAIN_WINDOW, FOUNTAIN_LOSS_THRESHOLD, GF4_LIGHT_REDUNDANCY, MAX_FOUNTAIN_WINDOW,
+    repair_interval, target_from_mode, target_rank, FecBackendFamily, FecProtectionTarget,
+    ADAPTIVE_WINDOW, DEFAULT_FOUNTAIN_WINDOW, GF4_LIGHT_REDUNDANCY, MAX_FOUNTAIN_WINDOW,
+    MAX_REPAIR_INTERVAL,
 };
 #[doc(hidden)]
 pub use variants::{DecoderVariant, EncoderVariant, FountainDecoder, FountainEncoder};

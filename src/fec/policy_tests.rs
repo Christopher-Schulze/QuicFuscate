@@ -1,7 +1,7 @@
 use super::test_support::{acquire_env_lock, mk_src_packet, EnvGuard};
 use super::{
     target_from_mode, AdaptiveFec, FecConfig, FecControlPolicy, FecMode, FecRuntimePolicy,
-    FecSwitchReason, DEFAULT_FOUNTAIN_WINDOW, MAX_FOUNTAIN_REPAIR_BURST, MAX_FOUNTAIN_WINDOW,
+    FecSwitchReason, ADAPTIVE_WINDOW,
 };
 use crate::fec::wire::{WireError, WireReceiveReport};
 
@@ -179,7 +179,6 @@ fn off_policy_rejects_every_adaptive_and_observer_control_input() {
         fec.force_streaming_mode();
         fec.set_stream_every(1);
         fec.set_redundancy_ppm(1_000_000);
-        fec.set_rtt_hint(10_000);
         fec.bandwidth_aware_overhead_adjustment(1.0, 1.0, 1.0);
     }
 
@@ -229,7 +228,7 @@ fn auto_policy_still_escalates_from_zero_under_severe_loss() {
 }
 
 #[test]
-fn auto_transport_feedback_rejects_delayed_loss_as_fountain_evidence() {
+fn auto_transport_feedback_counts_delayed_loss() {
     let _env_lock = acquire_env_lock();
     let mut fec = AdaptiveFec::new(FecConfig::product_default());
     fec.telemetry.enabled = true;
@@ -240,50 +239,26 @@ fn auto_transport_feedback_rejects_delayed_loss_as_fountain_evidence() {
     let snapshot = fec.telemetry_snapshot();
     assert_eq!(snapshot.observed_packets, 160);
     assert_eq!(snapshot.observed_lost_packets, 3);
-    assert_ne!(fec.current_mode(), FecMode::Fountain);
 }
 
 #[test]
-fn auto_transport_feedback_enters_fountain_only_after_sustained_extreme_loss() {
+fn heavy_loss_uses_one_repair_per_source_and_never_a_burst() {
     let _env_lock = acquire_env_lock();
     let _g_up = EnvGuard::set("QUICFUSCATE_FEC_SWITCH_MIN_UP_MS", "0");
-    let mut fec = AdaptiveFec::new(FecConfig::product_default());
-
-    fec.report_transport_loss(1, 0, 1, 1.0);
-    assert_ne!(fec.current_mode(), FecMode::Fountain);
-
-    for _ in 0..12 {
-        fec.report_transport_loss(32, 16, 16, 0.50);
-    }
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
-}
-
-#[test]
-fn fountain_rescue_window_and_synchronous_repair_burst_are_bounded() {
-    let _env_lock = acquire_env_lock();
-    let _g_up = EnvGuard::set("QUICFUSCATE_FEC_SWITCH_MIN_UP_MS", "0");
-    let _g_window = EnvGuard::set("QUICFUSCATE_FEC_FOUNTAIN_WINDOW", "2048");
     let pool = crate::optimize::global_pool();
     let mut fec = AdaptiveFec::new(FecConfig::product_default());
-    let mut output = Vec::new();
-
     for _ in 0..12 {
         fec.report_transport_loss(32, 16, 16, 0.50);
     }
+    assert_eq!(fec.current_mode(), FecMode::Streaming);
+    assert_eq!(fec.telemetry_snapshot().effective_window, ADAPTIVE_WINDOW);
 
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
-    assert_eq!(DEFAULT_FOUNTAIN_WINDOW, MAX_FOUNTAIN_WINDOW);
-    assert_eq!(fec.telemetry_snapshot().effective_window, MAX_FOUNTAIN_WINDOW);
-
-    let mut repair_packets = 0;
-    for id in 0..MAX_FOUNTAIN_WINDOW as u64 {
+    let mut output = Vec::new();
+    for id in 0..256 {
         fec.on_send_into(mk_src_packet(id, 128, &pool), &mut output);
         assert_eq!(output.iter().filter(|packet| packet.is_systematic).count(), 1);
-        repair_packets += output.iter().filter(|packet| !packet.is_systematic).count();
+        assert_eq!(output.len(), 2, "source {id}");
     }
-
-    assert!(repair_packets > 0);
-    assert!(repair_packets <= MAX_FOUNTAIN_REPAIR_BURST);
 }
 
 #[test]
@@ -296,7 +271,7 @@ fn auto_transport_feedback_returns_to_zero_despite_smoothed_loss_residue() {
     for _ in 0..12 {
         fec.report_transport_loss(32, 16, 16, 0.50);
     }
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
+    assert_eq!(fec.current_mode(), FecMode::Streaming);
 
     for _ in 0..64 {
         fec.report_transport_loss(32, 0, 0, 0.10);
@@ -340,7 +315,7 @@ fn transition_telemetry_changes_only_after_block_boundary_commit() {
     fec.on_send_into(mk_src_packet(0, 128, &pool), &mut output);
     fec.transition_to_target_with_reason(
         target_from_mode(FecMode::Fountain, 64),
-        FecSwitchReason::ExtremeLossPolicy,
+        FecSwitchReason::Adaptive,
     );
     assert_eq!(fec.current_mode(), initial_mode);
     assert_eq!(fec.telemetry_snapshot().mode_transitions, 0);
@@ -441,11 +416,9 @@ fn auto_tuning_is_connection_local_and_never_mutates_process_environment() {
 
     fec.apply_auto_tuning(128, 0.50, target_from_mode(FecMode::Fountain, 128));
     assert_eq!(fec.runtime_policy.decoder_policy, "wiedemann");
-    assert_eq!(fec.stream_every, 1);
 
     fec.apply_auto_tuning(0, 0.0, target_from_mode(FecMode::Zero, 0));
     assert_eq!(fec.runtime_policy.decoder_policy, "gauss");
-    assert_eq!(fec.stream_every, 4);
 
     assert_eq!(std::env::var("QUICFUSCATE_FEC_DECODER").as_deref(), Ok("auto"));
     assert_eq!(std::env::var("QUICFUSCATE_FEC_WIEDEMANN_K").as_deref(), Ok("17"));
@@ -465,7 +438,7 @@ fn decoder_override_remains_immutable_during_auto_tuning() {
         fec.report_transport_loss(32, 16, 16, 0.50);
     }
 
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
+    assert_eq!(fec.current_mode(), FecMode::Streaming);
     assert_eq!(fec.runtime_policy.decoder_policy, "gauss");
     assert_eq!(std::env::var("QUICFUSCATE_FEC_DECODER").as_deref(), Ok("gauss"));
 }
@@ -475,7 +448,6 @@ fn runtime_policy_clamps_raw_environment_values() {
     let environment = crate::env_utils::EnvSnapshot::from_pairs([
         ("QUICFUSCATE_FEC_SWITCH_MIN_UP_MS", "999999999"),
         ("QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS", "0"),
-        ("QUICFUSCATE_FEC_EXTREME_WINDOW", "999999"),
         ("QUICFUSCATE_FEC_STREAM_EVERY", "0"),
         ("QUICFUSCATE_FEC_INTERLEAVE_DEPTH", "99"),
     ]);
@@ -484,7 +456,6 @@ fn runtime_policy_clamps_raw_environment_values() {
 
     assert_eq!(policy.switch_min_up_ms, 3_600_000);
     assert_eq!(policy.switch_min_down_ms, 0);
-    assert_eq!(policy.extreme_window, crate::fec::wire::MAX_SOURCE_COUNT as usize);
     assert_eq!(policy.stream_every_override, Some(1));
     assert_eq!(policy.interleave_depth_override, Some(8));
 }
@@ -527,19 +498,20 @@ fn transport_feedback_normalizes_impossible_tuples() {
     let mut fec = AdaptiveFec::new(FecConfig::product_default());
     fec.telemetry.enabled = true;
 
-    // delayed loss with sent=0 should be visible in telemetry but not drive fountain
+    // delayed loss with sent=0 should be visible in telemetry but not start FEC
     fec.report_transport_loss(0, 0, 1, 0.10);
     let snapshot = fec.telemetry_snapshot();
     assert_eq!(snapshot.observed_packets, 0);
     assert_eq!(snapshot.observed_lost_packets, 1);
-    assert_ne!(fec.current_mode(), FecMode::Fountain);
+    assert_eq!(fec.loss_estimator.repair_loss(), 0.0);
 
     // ack + lost must not exceed sent for adaptation; use smoothed=1.0 for 100% loss
     for _ in 0..12 {
         fec.report_transport_loss(10, 0, 20, 1.0);
     }
-    // normalized lost = min(20, 10) = 10 -> 100% loss -> fountain eventually
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
+    // normalized lost = min(20, 10) = 10 -> 100% loss, never more
+    assert_eq!(fec.current_mode(), FecMode::Streaming);
+    assert_eq!(fec.loss_estimator.repair_loss(), 1.0);
 }
 
 #[test]

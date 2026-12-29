@@ -57,11 +57,6 @@ impl ModeManager {
     }
 
     #[inline]
-    fn target_for_loss(avg_loss: f32, auto_gf4: bool) -> FecProtectionTarget {
-        continuous_fec_target(avg_loss, auto_gf4, false, 2048, 1024, 0, 0.0)
-    }
-
-    #[inline]
     fn min_switch_interval_ms(
         &self,
         current: FecProtectionTarget,
@@ -162,7 +157,7 @@ impl ModeManager {
         let target = if clean_proof {
             target_from_mode(FecMode::Zero, self.window_size)
         } else {
-            Self::target_for_loss(avg_loss, auto_gf4)
+            continuous_fec_target(avg_loss)
         };
         let target_mode = mode_for_target(target, auto_gf4);
 
@@ -202,7 +197,7 @@ impl ModeManager {
             .rev()
             .take(stable_needed)
             .filter(|value| {
-                let stable_target = Self::target_for_loss(**value, auto_gf4);
+                let stable_target = continuous_fec_target(**value);
                 stable_target.family == target.family
                     && target_rank(stable_target) == target_rank_value
             })

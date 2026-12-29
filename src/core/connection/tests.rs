@@ -179,13 +179,20 @@ fn test_tls_connection_pair(
     client_stealth: StealthConfig,
     server_stealth: StealthConfig,
 ) -> (QuicFuscateConnection, QuicFuscateConnection) {
-    test_tls_connection_pair_in_pool(client_stealth, server_stealth, test_packet_pool())
+    test_tls_connection_pair_with(
+        client_stealth,
+        server_stealth,
+        test_packet_pool(),
+        std::thread::sleep,
+    )
 }
 
-fn test_tls_connection_pair_in_pool(
+/// `wait` lets time pass on the clock that both connections read.
+fn test_tls_connection_pair_with(
     client_stealth: StealthConfig,
     server_stealth: StealthConfig,
     optimization_manager: Arc<OptimizationManager>,
+    wait: impl Fn(std::time::Duration),
 ) -> (QuicFuscateConnection, QuicFuscateConnection) {
     let client_addr = "127.0.0.1:29101".parse().unwrap();
     let server_addr = "127.0.0.1:29102".parse().unwrap();
@@ -265,7 +272,7 @@ fn test_tls_connection_pair_in_pool(
             return (client, server);
         }
         if !progressed {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            wait(std::time::Duration::from_millis(1));
         }
     }
     panic!("real QUIC/TLS handshake did not complete within the bounded packet pump");
@@ -2771,9 +2778,13 @@ fn emergency_rollback_retires_inflight_negotiation_runtime() {
 /// case decides which client datagram is dropped, duplicated or reordered.
 /// Application DATAGRAMs are never retransmitted by QUIC: a payload that
 /// arrives although its packet was dropped can only come from FEC.
+/// Both endpoints run on one manual clock. Time passes only for a shaping delay
+/// and for each delivery, so a busy machine cannot fire an ACK or loss timer.
 struct FecPair {
     client: QuicFuscateConnection,
     server: QuicFuscateConnection,
+    time: Arc<crate::time_source::test_support::ManualTimeSource>,
+    _time_guard: crate::time_source::TimeSourceTestGuard,
 }
 
 impl FecPair {
@@ -2784,19 +2795,29 @@ impl FecPair {
     }
 
     fn new_in_pool(stealth: StealthConfig, optimization_manager: Arc<OptimizationManager>) -> Self {
+        let time = crate::time_source::test_support::ManualTimeSource::new(
+            std::time::Instant::now(),
+            std::time::SystemTime::now(),
+        );
+        let time_guard = crate::time_source::install_for_test(time.clone());
         let (mut client, mut server) =
-            test_tls_connection_pair_in_pool(stealth.clone(), stealth, optimization_manager);
+            test_tls_connection_pair_with(stealth.clone(), stealth, optimization_manager, |wait| {
+                time.advance(wait)
+            });
         for endpoint in [&mut client, &mut server] {
             endpoint.conn.enable_datagrams(256, 256);
             endpoint.conn.set_stealth_timing_for_test(false, 0);
         }
-        let mut pair = Self { client, server };
+        let mut pair = Self { client, server, time, _time_guard: time_guard };
         pair.settle();
         pair
     }
 
     /// Everything `endpoint` can put on the wire right now, in wire order.
-    fn drain(endpoint: &mut QuicFuscateConnection) -> Vec<Vec<u8>> {
+    fn drain(
+        time: &crate::time_source::test_support::ManualTimeSource,
+        endpoint: &mut QuicFuscateConnection,
+    ) -> Vec<Vec<u8>> {
         // Shaping only delays packets by some milliseconds. The bound keeps
         // recurring deadlines from holding the test.
         const LONGEST_HOLD: Duration = Duration::from_millis(100);
@@ -2825,7 +2846,7 @@ impl FecPair {
             match hold {
                 Some(release) if holds < 8 => {
                     holds += 1;
-                    std::thread::sleep(release - now);
+                    time.advance(release - now);
                 }
                 _ => return packets,
             }
@@ -2833,6 +2854,7 @@ impl FecPair {
     }
 
     fn deliver(&mut self, packets: &[Vec<u8>]) {
+        self.time.advance(Duration::from_micros(100));
         for packet in packets {
             let (from, to) = (self.client.local_addr, self.server.local_addr);
             self.server.recv_on_path_mut(&mut packet.clone(), from, to).expect("server receive");
@@ -2841,7 +2863,7 @@ impl FecPair {
 
     /// Return server feedback so the congestion window never limits a test.
     fn acknowledge(&mut self) {
-        for mut packet in Self::drain(&mut self.server) {
+        for mut packet in Self::drain(&self.time, &mut self.server) {
             let (from, to) = (self.server.local_addr, self.client.local_addr);
             self.client.recv_on_path_mut(&mut packet, from, to).expect("client receive");
         }
@@ -2849,7 +2871,7 @@ impl FecPair {
 
     fn settle(&mut self) {
         for _ in 0..4 {
-            let packets = Self::drain(&mut self.client);
+            let packets = Self::drain(&self.time, &mut self.client);
             self.deliver(&packets);
             self.acknowledge();
         }
@@ -2861,7 +2883,6 @@ impl FecPair {
             family,
             redundancy,
             effective_window: window,
-            stream_every: None,
         });
         self.settle();
     }
@@ -2869,7 +2890,7 @@ impl FecPair {
     /// Packets of one application payload: its source first, then any repairs.
     fn send(&mut self, payload: &[u8]) -> Vec<Vec<u8>> {
         self.client.conn.dgram_send(payload).expect("queue payload");
-        Self::drain(&mut self.client)
+        Self::drain(&self.time, &mut self.client)
     }
 
     /// Send one payload per window position and lose the sources in `lost`.

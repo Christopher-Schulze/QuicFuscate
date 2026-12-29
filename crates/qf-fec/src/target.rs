@@ -5,11 +5,17 @@ use crate::codecs::FecMode;
 #[doc(hidden)]
 pub const GF4_LIGHT_REDUNDANCY: f32 = 16.0 / 15.0;
 #[doc(hidden)]
-pub const FOUNTAIN_LOSS_THRESHOLD: f32 = 0.25;
-#[doc(hidden)]
 pub const DEFAULT_FOUNTAIN_WINDOW: usize = 128;
 #[doc(hidden)]
 pub const MAX_FOUNTAIN_WINDOW: usize = 128;
+
+/// Sources that one adaptive repair covers. Wider windows recover hardly more at
+/// any repair rate, but cost more work and a longer wait.
+#[doc(hidden)]
+pub const ADAPTIVE_WINDOW: usize = 32;
+/// Slowest adaptive cadence. Two repairs still cover every source.
+#[doc(hidden)]
+pub const MAX_REPAIR_INTERVAL: usize = ADAPTIVE_WINDOW / 2;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,23 +29,6 @@ pub enum FecBackendFamily {
 
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
-pub struct FecProtectionPressure {
-    pub total: f32,
-    pub loss: f32,
-}
-
-impl FecProtectionPressure {
-    #[doc(hidden)]
-    pub fn new(loss: f32, burst: f32) -> Self {
-        let loss = loss.clamp(0.0, 1.0);
-        let burst = burst.clamp(0.0, 1.0);
-        let total = (loss * 0.8 + burst * 0.2).clamp(0.0, 1.0);
-        Self { total, loss }
-    }
-}
-
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy)]
 pub struct FecProtectionTarget {
     #[doc(hidden)]
     pub family: FecBackendFamily,
@@ -47,18 +36,11 @@ pub struct FecProtectionTarget {
     pub redundancy: f32,
     #[doc(hidden)]
     pub effective_window: usize,
-    #[doc(hidden)]
-    pub stream_every: Option<usize>,
 }
 
 impl FecProtectionTarget {
     fn for_clean_link() -> Self {
-        Self {
-            family: FecBackendFamily::Zero,
-            redundancy: 1.0,
-            effective_window: 0,
-            stream_every: None,
-        }
+        Self { family: FecBackendFamily::Zero, redundancy: 1.0, effective_window: 0 }
     }
 
     #[doc(hidden)]
@@ -123,7 +105,6 @@ pub fn target_from_mode(mode: FecMode, default_window: usize) -> FecProtectionTa
             FecMode::Fountain => DEFAULT_FOUNTAIN_WINDOW,
         }
     };
-    let stream_every = (mode == FecMode::Streaming).then_some(2);
     FecProtectionTarget {
         family: fec_backend_family(mode),
         redundancy: match mode {
@@ -138,7 +119,6 @@ pub fn target_from_mode(mode: FecMode, default_window: usize) -> FecProtectionTa
             FecMode::Fountain => 5.0,
         },
         effective_window,
-        stream_every,
     }
 }
 
@@ -174,90 +154,21 @@ pub fn target_rank(target: FecProtectionTarget) -> u8 {
     }
 }
 
+/// Shape for a measured loss: nothing on a clean link, otherwise one sliding
+/// window. It never waits for a block to fill, never sends a burst of repairs and
+/// keeps its shape while the loss changes; only [`repair_interval`] follows.
 #[doc(hidden)]
-pub fn continuous_fec_target(
-    average_loss: f32,
-    auto_gf4: bool,
-    disturbance: bool,
-    fountain_window: usize,
-    extreme_window: usize,
-    rtt_ms: u32,
-    burst_variance: f32,
-) -> FecProtectionTarget {
-    if average_loss < 0.001 && !disturbance {
-        return FecProtectionTarget::for_clean_link();
-    }
-    let burst =
-        if disturbance { (average_loss.max(0.15) * 1.5).clamp(0.0, 1.0) } else { average_loss };
-    let pressure = FecProtectionPressure::new(average_loss, burst);
-    let family = if pressure.loss >= FOUNTAIN_LOSS_THRESHOLD {
-        FecBackendFamily::Fountain
-    } else if (disturbance && pressure.loss >= 0.15)
-        || (pressure.loss >= 0.05 && pressure.loss < 0.15 && burst_variance > 0.3)
-    {
-        FecBackendFamily::Streaming
-    } else if pressure.total < 0.10 {
-        FecBackendFamily::LowCostBlock
+pub fn continuous_fec_target(average_loss: f32) -> FecProtectionTarget {
+    if average_loss < 0.001 {
+        FecProtectionTarget::for_clean_link()
     } else {
-        FecBackendFamily::HeavyBlock
-    };
-    let redundancy = match family {
-        FecBackendFamily::Zero => 1.0,
-        FecBackendFamily::LowCostBlock => {
-            if pressure.total < 0.02 {
-                GF4_LIGHT_REDUNDANCY
-            } else {
-                1.25
-            }
-        }
-        FecBackendFamily::HeavyBlock => {
-            if pressure.total < 0.22 {
-                1.5
-            } else if pressure.total < 0.30 {
-                2.0
-            } else {
-                3.0
-            }
-        }
-        FecBackendFamily::Streaming => 1.2,
-        FecBackendFamily::Fountain => 5.0,
-    };
-    let effective_window = match family {
-        FecBackendFamily::Zero => 0,
-        FecBackendFamily::LowCostBlock => {
-            if pressure.total < 0.02 && auto_gf4 {
-                15
-            } else {
-                64
-            }
-        }
-        FecBackendFamily::HeavyBlock => {
-            if pressure.total < 0.22 {
-                128
-            } else if pressure.total < 0.30 {
-                512
-            } else {
-                1024
-            }
-        }
-        FecBackendFamily::Streaming => extreme_window,
-        FecBackendFamily::Fountain => fountain_window,
-    };
-    let stream_every = match family {
-        FecBackendFamily::Streaming => {
-            let base = if pressure.total >= 0.22 {
-                1
-            } else if pressure.total >= 0.18 {
-                2
-            } else if pressure.total >= 0.15 {
-                3
-            } else {
-                4
-            };
-            let scale = if rtt_ms > 0 { (rtt_ms as f32 / 100.0).clamp(0.5, 3.0) } else { 1.0 };
-            Some(((base as f32 * scale).round() as usize).clamp(1, 18))
-        }
-        _ => None,
-    };
-    FecProtectionTarget { family, redundancy, effective_window, stream_every }
+        target_from_mode(FecMode::Streaming, ADAPTIVE_WINDOW)
+    }
+}
+
+/// Sources per repair. Repairs get lost as well and losses cluster, so the rate
+/// is two and a half times the loss.
+#[doc(hidden)]
+pub fn repair_interval(loss: f32) -> usize {
+    ((0.4 / loss.max(f32::EPSILON)).round() as usize).clamp(1, MAX_REPAIR_INTERVAL)
 }

@@ -3,7 +3,6 @@
 //! This policy contains only bounded configuration snapshots. Decoder and
 //! packet ownership remain in the product root.
 
-use crate::target::{DEFAULT_FOUNTAIN_WINDOW, MAX_FOUNTAIN_WINDOW};
 use qf_common::env_utils::EnvSnapshot;
 
 #[derive(Clone)]
@@ -16,8 +15,6 @@ pub struct FecRuntimePolicy {
     pub switch_min_up_ms: u64,
     pub switch_min_down_ms: u64,
     pub auto_gf4_enabled: bool,
-    pub fountain_window: usize,
-    pub extreme_window: usize,
     pub fountain_symbol_size: usize,
     pub stream_every_override: Option<usize>,
     pub interleave_depth_override: Option<usize>,
@@ -70,14 +67,6 @@ impl FecRuntimePolicy {
                 .unwrap_or(450)
                 .clamp(0, 3_600_000),
             auto_gf4_enabled: environment.flag("QUICFUSCATE_FEC_AUTO_GF4", true),
-            fountain_window: environment
-                .parse::<usize>("QUICFUSCATE_FEC_FOUNTAIN_WINDOW")
-                .unwrap_or(DEFAULT_FOUNTAIN_WINDOW)
-                .clamp(1, MAX_FOUNTAIN_WINDOW),
-            extreme_window: environment
-                .parse::<usize>("QUICFUSCATE_FEC_EXTREME_WINDOW")
-                .unwrap_or(1024)
-                .clamp(1, crate::wire::MAX_SOURCE_COUNT as usize),
             fountain_symbol_size: resolve_fountain_symbol_size(environment),
             stream_every_override: environment
                 .parse::<usize>("QUICFUSCATE_FEC_STREAM_EVERY")
@@ -111,8 +100,6 @@ mod tests {
     fn defaults_are_bounded_and_deterministic() {
         let policy = FecRuntimePolicy::detect_with_snapshot(&EnvSnapshot::from_pairs([]));
         assert_eq!(policy.decoder_policy, "auto");
-        assert_eq!(policy.fountain_window, 128);
-        assert_eq!(policy.extreme_window, 1024);
         assert_eq!(policy.fountain_symbol_size, 1500);
         assert!(policy.lazy_enabled);
         assert!(policy.partial_enabled);

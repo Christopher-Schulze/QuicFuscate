@@ -388,10 +388,6 @@ pub static FEC_MODE_SWITCHES: AtomicU64 = AtomicU64::new(0);
 pub static FEC_SWITCH_REASON_ADAPTIVE: AtomicU64 = AtomicU64::new(0);
 /// FEC mode switches triggered by force-on policy.
 pub static FEC_SWITCH_REASON_FORCE_ON: AtomicU64 = AtomicU64::new(0);
-/// FEC mode switches triggered by extreme loss detection.
-pub static FEC_SWITCH_REASON_EXTREME: AtomicU64 = AtomicU64::new(0);
-/// FEC mode switches triggered by network disturbance.
-pub static FEC_SWITCH_REASON_DISTURBANCE: AtomicU64 = AtomicU64::new(0);
 /// FEC mode switches triggered by an explicit streaming hint.
 pub static FEC_SWITCH_REASON_STREAMING_HINT: AtomicU64 = AtomicU64::new(0);
 /// Accepted active operator-policy transitions.

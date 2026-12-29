@@ -193,24 +193,24 @@ impl Decoder8 {
         source_id_for_params(self.k, self.depth, base_id, j).unwrap_or(0)
     }
 
-    /// Borrow a delivered/recovered source symbol by id (TODO-1018).
-    /// Sliding-window equations arriving in a later aligned window can
-    /// reach back into sources this decoder already knows; sibling
-    /// windows expose their knowns through this accessor for seeding.
-    #[doc(hidden)]
-    pub fn known_source(&self, id: u64) -> Option<&[u8]> {
-        self.known.get(&id).map(|(buf, len)| &buf[..*len])
-    }
-
-    /// Whether any retained (unsolved) equation covers source `sid`
-    /// (TODO-1018). A sliding equation anchored in the next aligned
-    /// window can reference this window's sources; when such a source
-    /// arrives late, it is seeded into the equation's decoder.
-    #[doc(hidden)]
-    pub fn pending_covers(&self, sid: u64) -> bool {
+    /// Whether any unsolved equation misses source `sid`.
+    fn pending_covers(&self, sid: u64) -> bool {
         self.equations
             .iter()
             .any(|eq| super::coeff_covers(self.k, self.depth, eq.base_id, &eq.coeffs, sid))
+    }
+
+    /// Forget sources before `horizon` and every equation that still needs one.
+    #[doc(hidden)]
+    pub fn forget_before(&mut self, horizon: u64) {
+        self.known.retain(|&id, _| id >= horizon);
+        let (k, depth) = (self.k, self.depth);
+        self.equations.retain(|eq| {
+            let oldest = eq.coeffs.iter().take(k).position(|&coeff| coeff != 0);
+            oldest
+                .and_then(|j| source_id_for_params(k, depth, eq.base_id, j))
+                .is_some_and(|id| id >= horizon)
+        });
     }
 
     #[doc(hidden)]
@@ -226,9 +226,11 @@ impl Decoder8 {
                 let mut buf = PooledBlock::new(Arc::clone(&self.mem_pool));
                 buf[..data.len()].copy_from_slice(data);
                 self.known.insert(p.id, (buf, data.len()));
+                // Only an equation that misses this source can move on.
+                if self.pending_covers(p.id) {
+                    self.try_peel_all();
+                }
             }
-            // New known may peel pending equations
-            self.try_peel_all();
         } else {
             // Incoming repair equation
             if let Some(ref coeffs) = p.coefficients {
@@ -277,6 +279,8 @@ impl Decoder8 {
             .collect()
     }
 
+    /// Reduce the equation by all known sources. Returns whether it is finished:
+    /// it either recovered its last unknown source or has nothing left to tell.
     fn try_solve_equation(&mut self, eq: &mut Equation8) -> bool {
         // Subtract known sources and count remaining unknowns in one pass:
         // a coefficient that survives subtraction is exactly an unknown.
@@ -332,8 +336,8 @@ impl Decoder8 {
             // Equation resolved
             true
         } else {
-            // Nothing unknown left (all canceled) -> no new info
-            false
+            // Every source is known, so the equation is spent.
+            true
         }
     }
 
@@ -410,165 +414,102 @@ impl Decoder8 {
         let unknowns: Vec<u64> = unknown_set.into_iter().collect();
         let u = unknowns.len();
         let m = self.equations.len();
-        if m < u {
+        // Equations over one and the same window are solvable only together. In a
+        // sliding window some of them can be, even while newer losses stay open.
+        let one_window = self.equations.iter().all(|eq| eq.base_id == self.equations[0].base_id);
+        if m < u && one_window {
             return false;
         }
 
-        // Build coefficient matrix A (m x u): walk each equation's
-        // coefficient row once and place non-zero entries via binary search
-        // into the sorted unknown list - O(m * k) instead of O(m * u * k).
-        let mut a = vec![vec![0u8; u]; m];
+        // Gauss-Jordan over the coefficients only. The right half of every row
+        // records which equations it combines, so symbol data is touched once and
+        // only for sources that turn out to be determined.
+        let mut rows = vec![vec![0u8; u + m]; m];
         for (i, eq) in self.equations.iter().enumerate() {
+            rows[i][u + i] = 1;
             for (j, &cj) in eq.coeffs.iter().enumerate().take(self.k) {
-                if cj == 0 {
-                    continue;
-                }
-                let sid = self.source_id_for(eq.base_id, j);
-                if let Ok(col) = unknowns.binary_search(&sid) {
-                    a[i][col] = cj;
-                }
-            }
-        }
-
-        // Solve ALL byte columns with ONE augmented Gaussian elimination in
-        // GF(2^8) (TODO-899). The previous loop re-ran elimination per byte
-        // column, cloning the m x u matrix each time: O(B * u^2 * m). The row
-        // operations are identical for every RHS, so batching all B columns
-        // into one augmented matrix costs O(u^2 * m + B * u * m) - the
-        // asymptotic optimum for dense elimination.
-        let mut yb: Vec<Vec<u8>> = vec![vec![0u8; symbol_len]; m];
-        for (i, eq) in self.equations.iter().enumerate() {
-            let eq_len = eq.len;
-            let eq_data = &eq.data;
-            // rhs = eq_data, then XOR-accumulate every known coefficient's
-            // contribution in one SIMD pass per non-zero coefficient -
-            // O(symbol_len * nnz) instead of O(symbol_len * k) scalar lookups.
-            let head = symbol_len.min(eq_len);
-            yb[i][..head].copy_from_slice(&eq_data[..head]);
-            for (j, &cj) in eq.coeffs.iter().enumerate().take(self.k) {
-                if cj == 0 {
-                    continue;
-                }
-                let sid = self.source_id_for(eq.base_id, j);
-                if let Some((ref kd, klen)) = self.known.get(&sid) {
-                    let sl = symbol_len.min(*klen);
-                    gf_tables::gf_mul_scalar_slice(cj, &kd[..sl], &mut yb[i][..sl]);
-                }
-            }
-        }
-
-        let mut ab = a.clone();
-        let mut row = 0usize;
-        let mut piv_row_for_col = vec![usize::MAX; u];
-
-        for (col, piv_slot) in piv_row_for_col.iter_mut().enumerate().take(u) {
-            // Find pivot
-            let mut pivot_row = None;
-            for (r_idx, rref) in ab.iter().enumerate().skip(row).take(m.saturating_sub(row)) {
-                if rref[col] != 0 {
-                    pivot_row = Some(r_idx);
-                    break;
-                }
-            }
-
-            if let Some(pr) = pivot_row {
-                if pr != row {
-                    ab.swap(pr, row);
-                    yb.swap(pr, row);
-                }
-                *piv_slot = row;
-
-                let pivot = ab[row][col];
-                let pivot_inv = gf_tables::gf_inv8(pivot);
-
-                // Scale pivot row
-                for cell in ab[row].iter_mut().take(u) {
-                    *cell = gf_tables::gf_mul_table(*cell, pivot_inv);
-                }
-                for cell in yb[row].iter_mut() {
-                    *cell = gf_tables::gf_mul_table(*cell, pivot_inv);
-                }
-
-                // Eliminate column in other rows (SIMD-accelerated multiply-and-XOR)
-                let pivot_row_snapshot = ab[row].clone();
-                // Split the RHS block once so the pivot row can be read while
-                // other rows are mutated - replaces a symbol_len-byte clone per
-                // eliminated row.
-                let (yb_lo, yb_hi) = yb.split_at_mut(row);
-                let (yb_pivot, yb_hi) = yb_hi.split_at_mut(1);
-                for (r_idx, rrow) in ab.iter_mut().enumerate() {
-                    if r_idx != row {
-                        let factor = rrow[col];
-                        if factor != 0 {
-                            // rrow[0..u] ^= factor * pivot_row_snapshot[0..u]
-                            gf_tables::gf_mul_scalar_slice(
-                                factor,
-                                &pivot_row_snapshot[..u],
-                                &mut rrow[..u],
-                            );
-                            // Same factor applies to every RHS column -
-                            // XOR-accumulate the pivot RHS row in one pass.
-                            let target = if r_idx < row {
-                                &mut yb_lo[r_idx]
-                            } else {
-                                &mut yb_hi[r_idx - row - 1]
-                            };
-                            gf_tables::gf_mul_scalar_slice(
-                                factor,
-                                &yb_pivot[0][..],
-                                &mut target[..],
-                            );
-                        }
+                if cj != 0 {
+                    if let Ok(col) = unknowns.binary_search(&self.source_id_for(eq.base_id, j)) {
+                        rows[i][col] = cj;
                     }
                 }
-                row += 1;
-                if row == m {
-                    break;
+            }
+        }
+        let mut pivots = Vec::with_capacity(u.min(m));
+        for col in 0..u {
+            let row = pivots.len();
+            let Some(found) = (row..m).find(|&candidate| rows[candidate][col] != 0) else {
+                continue;
+            };
+            rows.swap(row, found);
+            let inverse = gf_tables::gf_inv8(rows[row][col]);
+            for cell in &mut rows[row] {
+                *cell = gf_tables::gf_mul_table(*cell, inverse);
+            }
+            let pivot_row = rows[row].clone();
+            for (index, other) in rows.iter_mut().enumerate() {
+                let factor = other[col];
+                if index != row && factor != 0 {
+                    gf_tables::gf_mul_scalar_slice(factor, &pivot_row, other);
                 }
             }
+            pivots.push(col);
         }
 
-        // Extract solutions where pivot exists
-        let mut recon: Vec<Vec<u8>> = vec![vec![0u8; symbol_len]; u];
-        let mut solved_any = false;
-        for (col, &r) in piv_row_for_col.iter().enumerate().take(u) {
-            if r == usize::MAX {
-                return false;
-            }
-            recon[col].copy_from_slice(&yb[r]);
-            solved_any = true;
-        }
-
-        if !solved_any {
-            return false;
-        }
-
-        // Materialize recovered unknowns
-        for (col, sid) in unknowns.iter().enumerate() {
-            if self.known.contains_key(sid) {
+        // A pivot row without another unknown is the solution for its source.
+        let mut solutions = Vec::new();
+        for (row, &col) in rows.iter().zip(&pivots) {
+            if row[..u].iter().enumerate().any(|(other, &cell)| other != col && cell != 0) {
                 continue;
             }
-            let mut buf = PooledBlock::new(Arc::clone(&self.mem_pool));
-            buf[..symbol_len].copy_from_slice(&recon[col][..symbol_len]);
-            let mut buf2 = PooledBlock::new(Arc::clone(&self.mem_pool));
-            buf2[..symbol_len].copy_from_slice(&recon[col][..symbol_len]);
-            let packet = match FecPacket::from_pooled_blocks(
-                *sid,
-                Some(buf2),
+            let mut symbol = PooledBlock::new(Arc::clone(&self.mem_pool));
+            symbol[..symbol_len].fill(0);
+            for (eq, &factor) in self.equations.iter().zip(&row[u..]) {
+                if factor == 0 {
+                    continue;
+                }
+                gf_tables::gf_mul_scalar_slice(factor, &eq.data[..eq.len], &mut symbol[..eq.len]);
+                for (j, &cj) in eq.coeffs.iter().enumerate().take(self.k) {
+                    if cj == 0 {
+                        continue;
+                    }
+                    if let Some((known, len)) = self.known.get(&self.source_id_for(eq.base_id, j)) {
+                        let len = symbol_len.min(*len);
+                        let factor = gf_tables::gf_mul_table(factor, cj);
+                        gf_tables::gf_mul_scalar_slice(factor, &known[..len], &mut symbol[..len]);
+                    }
+                }
+            }
+            solutions.push((unknowns[col], symbol));
+        }
+        let complete = solutions.len() == u;
+        let solved = !solutions.is_empty();
+        for (sid, symbol) in solutions {
+            let mut copy = PooledBlock::new(Arc::clone(&self.mem_pool));
+            copy[..symbol_len].copy_from_slice(&symbol[..symbol_len]);
+            let Ok(packet) = FecPacket::from_pooled_blocks(
+                sid,
+                Some(copy),
                 symbol_len,
                 true,
                 None,
                 0,
                 Arc::clone(&self.mem_pool),
-            ) {
-                Ok(packet) => packet,
-                Err(_) => return false,
+            ) else {
+                return false;
             };
-            self.known.insert(*sid, (buf, symbol_len));
+            self.known.insert(sid, (symbol, symbol_len));
             self.emit_q.push_back(packet);
         }
-        self.equations.clear();
-        true
+        if complete {
+            self.equations.clear();
+        } else if solved {
+            // Take the new sources out of the equations that stay open.
+            let mut open = std::mem::take(&mut self.equations);
+            open.retain_mut(|eq| !self.try_solve_equation(eq));
+            self.equations = open;
+        }
+        solved
     }
 
     fn try_eliminate_wiedemann(&mut self) -> bool {

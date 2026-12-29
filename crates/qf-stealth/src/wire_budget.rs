@@ -226,12 +226,31 @@ pub struct BudgetLedger {
     sec_spent: u64,
     burst_start: std::time::Instant,
     burst_spent: u64,
+    /// Part of `sec_spent` and `burst_spent` that went to repairs.
+    sec_repairs: u64,
+    burst_repairs: u64,
+    /// Last time the connection asked for repairs. It asks for every packet
+    /// while FEC is active and never otherwise.
+    repairs_wanted: Option<std::time::Instant>,
     /// Last wire emission in either spend class, for the cover schedule:
     /// a persona that just sent does not immediately send again (TODO-1054).
     last_tx: std::time::Instant,
     /// Position in `trace.client_schedule()` — the next client send the
     /// persona would make after `last_tx` goes quiet for its delta.
     cover_cursor: usize,
+}
+
+const SECOND_WINDOW: Duration = Duration::from_secs(1);
+const BURST_WINDOW: Duration = Duration::from_millis(200);
+
+/// What padding and cover must leave for repairs in one window: half of the cap,
+/// as long as repairs can still use it. The share shrinks with the repairs already
+/// paid and with the time that is left, so whatever repairs do not need returns to
+/// padding before the window ends.
+fn repair_reserve(cap: u64, repairs_paid: u64, elapsed: Duration, window: Duration) -> u64 {
+    let share = cap / 2;
+    let left = window.saturating_sub(elapsed).as_secs_f64() / window.as_secs_f64();
+    share.saturating_sub(repairs_paid).min((share as f64 * left) as u64)
 }
 
 impl BudgetLedger {
@@ -251,6 +270,9 @@ impl BudgetLedger {
             sec_spent: 0,
             burst_start: now,
             burst_spent: 0,
+            sec_repairs: 0,
+            burst_repairs: 0,
+            repairs_wanted: None,
             last_tx: now,
             cover_cursor: 0,
         }
@@ -267,13 +289,15 @@ impl BudgetLedger {
     }
 
     fn roll_windows(&mut self, now: std::time::Instant) {
-        if now.duration_since(self.window_start) >= Duration::from_secs(1) {
+        if now.duration_since(self.window_start) >= SECOND_WINDOW {
             self.window_start = now;
             self.sec_spent = 0;
+            self.sec_repairs = 0;
         }
-        if now.duration_since(self.burst_start) >= Duration::from_millis(200) {
+        if now.duration_since(self.burst_start) >= BURST_WINDOW {
             self.burst_start = now;
             self.burst_spent = 0;
+            self.burst_repairs = 0;
         }
     }
 
@@ -283,6 +307,52 @@ impl BudgetLedger {
         let sec_left = self.budget.cap_bytes_per_sec.saturating_sub(self.sec_spent);
         let burst_left = self.budget.cap_bytes_per_burst.saturating_sub(self.burst_spent);
         sec_left.min(burst_left)
+    }
+
+    /// Allowance that padding and cover may use. While FEC is active, repairs
+    /// keep their share of both windows.
+    fn spare_allowance(&mut self, now: std::time::Instant) -> u64 {
+        let allowance = self.allowance(now);
+        let fec_active =
+            self.repairs_wanted.is_some_and(|at| now.saturating_duration_since(at) < SECOND_WINDOW);
+        if !fec_active {
+            return allowance;
+        }
+        let WireBudget { cap_bytes_per_sec, cap_bytes_per_burst, .. } = self.budget;
+        let elapsed = now.saturating_duration_since(self.window_start);
+        let sec = cap_bytes_per_sec.saturating_sub(self.sec_spent).saturating_sub(repair_reserve(
+            cap_bytes_per_sec,
+            self.sec_repairs,
+            elapsed,
+            SECOND_WINDOW,
+        ));
+        let elapsed = now.saturating_duration_since(self.burst_start);
+        let burst = cap_bytes_per_burst.saturating_sub(self.burst_spent).saturating_sub(
+            repair_reserve(cap_bytes_per_burst, self.burst_repairs, elapsed, BURST_WINDOW),
+        );
+        sec.min(burst)
+    }
+
+    /// How many repairs of `bytes` the account can pay now. Asking before coding
+    /// saves the work for repairs that could never be sent.
+    pub fn affordable_repairs(&mut self, bytes: u64, now: std::time::Instant) -> usize {
+        self.repairs_wanted = Some(now);
+        usize::try_from(self.allowance(now) / bytes.max(1)).unwrap_or(usize::MAX)
+    }
+
+    /// Atomically spend `bytes` for a repair datagram.
+    pub fn try_spend_repair(&mut self, bytes: u64, now: std::time::Instant) -> bool {
+        let paid = self.try_spend(bytes, now);
+        if paid {
+            self.sec_repairs += bytes;
+            self.burst_repairs += bytes;
+        }
+        paid
+    }
+
+    /// Atomically spend `bytes` for cover traffic from what repairs leave over.
+    pub fn try_spend_cover(&mut self, bytes: u64, now: std::time::Instant) -> bool {
+        bytes <= self.spare_allowance(now) && self.try_spend(bytes, now)
     }
 
     /// Atomically spend `bytes` for a repair datagram or a cover PING.
@@ -346,7 +416,7 @@ impl BudgetLedger {
         max_pad: usize,
         now: std::time::Instant,
     ) -> usize {
-        let allowance = self.allowance(now) as usize;
+        let allowance = self.spare_allowance(now) as usize;
         let pad = self.padding_for_allowance(payload_len, max_pad, allowance);
         if pad > 0 {
             self.sec_spent += pad as u64;
@@ -364,7 +434,7 @@ impl BudgetLedger {
         reserved: u64,
         now: std::time::Instant,
     ) -> usize {
-        let allowance = self.allowance(now).saturating_sub(reserved) as usize;
+        let allowance = self.spare_allowance(now).saturating_sub(reserved) as usize;
         self.padding_for_allowance(payload_len, max_pad, allowance)
     }
 
@@ -420,7 +490,7 @@ impl BudgetLedger {
         // The slot is consumed whether or not the budget can pay: an
         // exhausted ledger suppresses this PING, it does not queue it.
         self.cover_cursor += 1;
-        if self.try_spend(len, now) {
+        if self.try_spend_cover(len, now) {
             Some(len)
         } else {
             None
@@ -527,6 +597,44 @@ mod tests {
         assert_eq!(ledger.remaining(now), 0);
         // Now everything is denied.
         assert!(!ledger.try_spend(1, now));
+    }
+
+    /// Padding of ordinary packets used to eat most of the budget before a repair
+    /// could ask for it, so the loss reached the application.
+    #[test]
+    fn padding_leaves_half_of_every_window_to_repairs_while_fec_is_active() {
+        let mut ledger = make_ledger(WireShape::FixedCell, 100_000, 10_000);
+        let start = std::time::Instant::now();
+        let pad = |ledger: &mut BudgetLedger, now| {
+            std::iter::from_fn(|| Some(ledger.padding_target(200, 1000, now)).filter(|&n| n > 0))
+                .sum::<usize>()
+        };
+        assert_eq!(pad(&mut ledger, start), 10_000, "without FEC padding may use everything");
+
+        let next = start + SECOND_WINDOW;
+        assert_eq!(ledger.affordable_repairs(500, next), 20);
+        assert_eq!(pad(&mut ledger, next), 5_000);
+        assert!(!ledger.try_spend_cover(500, next));
+        assert_eq!(ledger.preview_padding_target(200, 1000, 0, next), 0);
+        assert_eq!(ledger.affordable_repairs(500, next), 10, "the repair share is untouched");
+
+        // Repairs paid from their share do not reduce what padding may use.
+        let burst = next + BURST_WINDOW;
+        assert!(ledger.try_spend_repair(4_000, burst));
+        assert_eq!(pad(&mut ledger, burst), 5_000);
+
+        // Late in the window repairs cannot use their whole share any more.
+        let burst = burst + BURST_WINDOW;
+        ledger.affordable_repairs(500, burst);
+        assert_eq!(pad(&mut ledger, burst + BURST_WINDOW * 4 / 5), 9_000);
+    }
+
+    #[test]
+    fn repairs_may_use_the_whole_window_when_padding_does_not() {
+        let now = std::time::Instant::now();
+        let mut ledger = make_ledger(WireShape::PersonaTrace, 1_000, 1_000);
+        assert!(ledger.try_spend_repair(1_000, now));
+        assert!(!ledger.try_spend_repair(1, now));
     }
 
     #[test]

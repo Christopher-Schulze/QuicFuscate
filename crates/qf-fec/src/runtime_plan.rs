@@ -2,7 +2,7 @@ use crate::config::FecConfig;
 use crate::loss::LossEstimator;
 use crate::manager::ModeManager;
 use crate::policy::FecRuntimePolicy;
-use crate::target::{target_from_mode, FecBackendFamily};
+use crate::target::{target_from_mode, FecBackendFamily, ADAPTIVE_WINDOW};
 use crate::{FecControlPolicy, FecMode};
 use qf_common::env_utils::EnvSnapshot;
 use qf_cpu::{CpuFeature, CpuProfile, FeatureDetector};
@@ -102,8 +102,6 @@ pub struct FecRuntimePlan {
     pub partial_enabled: bool,
     pub runtime_policy: FecRuntimePolicy,
     pub loss_estimator: LossEstimator,
-    pub fountain_window: usize,
-    pub extreme_window: usize,
 }
 
 impl FecRuntimePlan {
@@ -123,7 +121,7 @@ impl FecRuntimePlan {
             && config.force_on
             && initial_target.family == FecBackendFamily::Zero
         {
-            initial_target = target_from_mode(FecMode::Normal, 64);
+            initial_target = target_from_mode(FecMode::Streaming, ADAPTIVE_WINDOW);
         }
         let force_on = control_policy == FecControlPolicy::Auto && config.force_on;
         let (mode, requested_k, requested_n) = ModeManager::params_for_target(
@@ -184,8 +182,6 @@ impl FecRuntimePlan {
             ambient.kalman_q_override.unwrap_or(config.kalman_q),
             ambient.kalman_r_override.unwrap_or(config.kalman_r),
         );
-        let fountain_window = ambient.runtime_policy.fountain_window;
-        let extreme_window = ambient.runtime_policy.extreme_window;
 
         Self {
             mode,
@@ -201,8 +197,6 @@ impl FecRuntimePlan {
             partial_enabled,
             runtime_policy,
             loss_estimator,
-            fountain_window,
-            extreme_window,
         }
     }
 }

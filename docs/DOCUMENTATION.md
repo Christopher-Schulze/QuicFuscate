@@ -724,7 +724,7 @@ All keys, defaults and comments are in `config/quicfuscate.toml`. This table lis
 | `[crypto]` | Payload protection policy | `packet_protection_mode`, `aead_preference`, `force_aead` (`auto`, `aegis`), `private_shape_seed` (64 hex characters) |
 | `[stealth]` | Mode, persona, cover, DNS over HTTPS, wire budget | See the examples above. `enable_domain_fronting = true` is rejected. `normalize_target_size` (1200 to 65527) is needed for, and only valid with, `padding_strategy = "fixed-cell"`. |
 | `[fingerprint_rotation]` | Next-connection persona rotation | `fixed`, `slots`, `all`. Slots are `browser@os`, at most 64. |
-| `[fec]` | `auto` or `off`, start cadence | The `window_*` keys have no effect. `enable_partial = false` and `enable_pid = false` are rejected. A separate FEC file with `[adaptive_fec]` is used by `--fec-config` and cannot be combined with `--config`. |
+| `[fec]` | `auto` or `off`, slowest repair cadence | The `window_*` keys have no effect. `enable_partial = false` and `enable_pid = false` are rejected. A separate FEC file with `[adaptive_fec]` is used by `--fec-config` and cannot be combined with `--config`. |
 | `[interface]` | TUN name, MTU, addresses, DNS, `split_tunnel` | Only `type = "tun"`. IPv6 needs an MTU of at least 1280. Address and mask or prefix belong together. |
 | `[optimization]` | Pool size, alignment, worker threads | `memory_pool_size = 0` uses 5 percent of RAM, between 16 and 64 MiB. `num_worker_threads = 0` uses the CPU count, maximum 256. |
 | `[anti_replay]` | 0-RTT strike register | Must stay enabled on a server with 0-RTT |
@@ -799,8 +799,6 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | `QUICFUSCATE_FEC_AUTO_GF4` | on | `0` replaces Light with Normal |
 | `QUICFUSCATE_FEC_INTERLEAVE` | on | `0` forces one lane |
 | `QUICFUSCATE_FEC_INTERLEAVE_DEPTH` | 1 or 4 | 1 to 8 lanes. 4 only if the initial mode has more than 16 sources, so the product default is 1 |
-| `QUICFUSCATE_FEC_FOUNTAIN_WINDOW` | 128 | 1 to 128 sources |
-| `QUICFUSCATE_FEC_EXTREME_WINDOW` | 1024 | Window for Streaming, not for Extreme. Limited to 255 per lane |
 | `QUICFUSCATE_FOUNTAIN_SYMBOL` | 1500 | 600 to 16,384 bytes. With `QUICFUSCATE_MTU_HINT` set, the default is that value minus 80 |
 | `QUICFUSCATE_FEC_LAZY` | on | `0` runs the decoder on every packet |
 | `QUICFUSCATE_FEC_DECODER` | `auto` | `auto`, `gauss` or `wiedemann` for GF(2^8). `auto` tries Wiedemann above 32 equations |
@@ -1571,7 +1569,8 @@ One `BudgetLedger` per connection pays for FEC repairs, padding, cover PING and 
 - Windows: `wire_cap_bytes_per_sec` in one second, `wire_cap_bytes_per_burst` in 200 ms. Unused budget is not carried over.
 - A cap of `0` means "not configured" and inherits 65536 and 16384. It does not disable the ledger.
 - The ledger exists when padding is enabled, and always in `dynamic`. Without a ledger, spend requests are always granted.
-- A denied repair is dropped. A denied PING is skipped. A denied pad sends the packet at its natural length.
+- While FEC is active, half of each window belongs to repairs, see "FEC Repairs and the Wire Budget".
+- A denied repair is not sent. A denied PING is skipped. A denied pad sends the packet at its natural length.
 - The transport reserves padding for an unsealed batch and debits it only after a successful seal.
 
 | `padding_strategy` | Behavior |
@@ -2458,7 +2457,7 @@ Metrics start with `quicfuscate_io_uring_`, for example `quicfuscate_io_uring_fa
 
 Each product connection combines two observers:
 
-- The FEC observer collects ACK delay and ECN counts for the repair cadence.
+- The FEC observer passes the Brain's repair hint to the FEC controller.
 - The Brain is added unless `QUICFUSCATE_BRAIN=0`. It sets the ACK threshold, FEC hints and the MASQUE/Reality preference. It does not control timing, padding, cover traffic or pacing.
 
 ## TUN Data Path
@@ -2571,33 +2570,25 @@ With FEC off, incoming source packets are still delivered and incoming repairs a
 
 ### FEC Modes and Loss Thresholds
 
-In `auto` the controller picks a tier from the smoothed loss:
+In `auto` the controller uses two modes only:
 
-| Estimated loss | Mode | Sources (k) | Total (n) |
-| --- | --- | --- | --- |
-| Below 0.1% | Zero | 0 | 0 |
-| 0.1% to below 2% | Light | 15 | 16 |
-| 2% to below 10% | Normal | 64 | 80 |
-| 10% to below 22% | Strong | 128 | 192 |
-| 22% to below 25% | Extreme | 512 | 1,024 |
-| 25% and more, sustained | Fountain | 128 | 640 |
+| Estimated loss | Mode | Protection |
+| --- | --- | --- |
+| Below 0.1% | Zero | None, no cost |
+| 0.1% and more | Streaming | One sliding window over the last 32 sources |
 
-Two cases choose Streaming instead:
+The loss does not change the shape of the code, only how often a repair is sent (see "Repair Cadence"). Repairs therefore never wait for a block to fill and never leave in a burst. Auto sends at most one repair per source, so it cannot repair fully when about half of all packets are lost.
 
-- Loss from 5% to below 15% with high burst variance, when the controller switches tiers.
-- A sudden change in loss with an estimate of at least 15%.
+All other modes are for fixed use through `initial_mode` in a FEC file. Under loss, `auto` leaves such a mode for Streaming at the end of a block.
 
-Fountain needs three reports in a row at or above 25%, and the loss measured over the last 64 to 1,024 packets must exceed 25% by more than chance explains (2.5 standard deviations). Heavy loss confirms itself within about 64 packets, 30% loss within about 500. Until then the estimate is capped just below 25%. This keeps random streaks from starting a mode that sends five times the data.
-
-The mode name follows the block shape. `Medium` exists in the code and in the file format, but its shape resolves to `Strong`, or to `Extreme` with a window of 512 or more. `Ultra` is not reached by automatic selection.
+The mode name follows the block shape. `Medium` exists in the code and in the file format, but its shape resolves to `Strong`, or to `Extreme` with a window of 512 or more.
 
 ### FEC Mode Switching
 
 - Moving up needs 120 ms since the last switch, moving down 450 ms. Leaving Zero has no wait.
 - A switch also needs a large enough loss change or several matching samples: 3 upwards, 4 downwards.
-- Fountain and the sudden-change case skip these checks.
 - A new block shape starts at the end of the current block. Streaming has no block end and switches at once.
-- 32 acknowledged packets without a loss prove a clean link. After the downward wait the controller then returns to Zero, even in the middle of a block.
+- A run of acknowledged packets without a loss proves a clean link. It must be seven times as long as the average distance between two losses before it, at least 32 and at most 512 packets. After the downward wait the controller then returns to Zero.
 
 Only ACKs and declared losses count as evidence. Sent packets alone do not.
 
@@ -2612,7 +2603,7 @@ Only ACKs and declared losses count as evidence. Sent packets alone do not.
 
 - Source packets are sent unchanged. Repairs are added after a block is complete.
 - Streaming repairs cover the most recent window, so a burst across a former block border stays recoverable.
-- A decoder delivers nothing if the equations do not determine every missing source.
+- A sliding window has one decoder per epoch. It delivers every source that the equations determine, even while newer losses stay open. A block delivers nothing until its equations determine every missing source.
 - The large-system GF(2^8) solver checks its result and falls back to Gaussian elimination.
 - GF(2^8) uses polynomial `0x11D`. Intel GFNI multiplies with `0x11B` and is not used for it.
 
@@ -2620,16 +2611,9 @@ Only ACKs and declared losses count as evidence. Sent packets alone do not.
 
 Repair cadence means one repair per N source packets. It applies only to Streaming mode. Block modes send `n - k` repairs per block.
 
-N is between 1 and 32. Its value comes from several places, and the last writer wins:
+The controller sets N to 0.4 divided by the measured loss, between 1 and 16: at 5% loss one repair for 8 sources, at 20% one for 2. The loss is counted over the last 64 to 1,024 packets.
 
-| Source | Lasts until |
-| --- | --- |
-| `[fec] stream_every` (default 5), or `stream_every` in the FEC file | The first runtime update |
-| CPU-based value (1 to 4), if nothing is configured | The first runtime update |
-| Observer: `QUICFUSCATE_FEC_STREAM_EVERY` or 8, adjusted by ECN, ACK delay and the Brain hint | The next update |
-| Controller, when an ACK or loss was seen | The next update |
-
-In practice the controller decides under load. The configured `stream_every` is only a start value. The environment variable has a lasting but indirect effect. There is no setting that fixes the cadence. Each update also restarts the packet counter.
+`[fec] stream_every` (default 5), `stream_every` in the FEC file or `QUICFUSCATE_FEC_STREAM_EVERY` set the slowest cadence. Loss only makes it faster. While the link is clean and `force_on` keeps FEC running, this value applies.
 
 The Brain can add up to 4 repairs per block when its redundancy hint is above 120,000 ppm. Light is excluded.
 
@@ -2702,7 +2686,9 @@ A QUIC packet that carries only bulk data is sent without FEC. Large UDP packets
 
 ### FEC Repairs and the Wire Budget
 
-Stealth modes with a shared wire budget charge repairs before sending them. A repair that does not fit is dropped and counted in `quicfuscate_fec_repairs_budget_dropped_total`. `off` and `performance` have no such budget.
+Stealth modes with a shared wire budget ask it before a repair is computed. A repair that the budget cannot pay is not coded and counts in `quicfuscate_fec_repairs_budget_dropped_total`. `off` and `performance` have no such budget.
+
+While FEC is active, padding and cover leave half of each window to repairs. What repairs do not use returns to padding in the course of the same window.
 
 The charge covers the whole QUIC packet that carries an encrypted repair.
 
@@ -2716,7 +2702,7 @@ The charge covers the whole QUIC packet that carries an encrypted repair.
 | `initial_mode` | `auto` | `auto` or `off`. Validated only. It does not turn FEC off |
 | `enable_hysteresis` | `true` | Sets the switch threshold to 0.1, otherwise the minimum |
 | `enable_kalman` | `true` | Smooths the loss estimate |
-| `stream_every` | 5 | Start value only, must be above 0 |
+| `stream_every` | 5 | Slowest repair cadence, must be above 0 |
 | `window_excellent`, `window_good`, `window_fair`, `window_poor` | 0, 10, 30, 50 | Validated, no effect. The controller uses the sizes in the mode table |
 | `enable_partial`, `enable_pid` | `true` | `false` is rejected |
 
@@ -2745,7 +2731,7 @@ w0 = 64
 | `hysteresis` | 0.02 | 0 to below 1 |
 | `kalman_enabled` | `false` | |
 | `kalman_q`, `kalman_r` | 0.001, 0.01 | 1e-8 to 1 |
-| `stream_every` | CPU-based | Above 0, start value only |
+| `stream_every` | None, loss decides | Slowest repair cadence, above 0 |
 | `modes[].name`, `modes[].w0` | See below | Window size, at most 2048, Fountain at most 128. Zero must be 0 |
 
 Mode names are `zero`, `light`, `normal`, `medium`, `strong`, `extreme`, `ultra`, `fountain` and `streaming`. A window size applies only to the initial mode. After the first switch the controller uses its own sizes.

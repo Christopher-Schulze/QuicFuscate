@@ -340,46 +340,14 @@ impl LazyDecoder {
         result
     }
 
-    /// Inject an already-known systematic packet directly into the inner
-    /// decoder, bypassing lazy buffering (TODO-1018). Sliding-window
-    /// equations may cover sources delivered in a previous aligned
-    /// window; seeding them as known keeps those equations solvable
-    /// instead of underdetermined.
+    /// Forget sources before `horizon` and every equation that needs one.
     #[doc(hidden)]
-    pub fn seed_known_source(&mut self, packet: FecPacket) {
-        if packet.is_systematic {
-            self.inner.take_packet(packet);
-        }
-    }
-
-    /// Borrow a known source symbol by id (TODO-1018). Sources can sit
-    /// in the lazy `pending_sources` buffer before flush, so both stores
-    /// are consulted.
-    #[doc(hidden)]
-    pub fn known_source(&self, id: u64) -> Option<&[u8]> {
-        if let Some(bytes) = self.inner.known_source(id) {
-            return Some(bytes);
-        }
-        self.pending_sources
-            .iter()
-            .find(|p| p.id == id && p.is_systematic)
-            .and_then(|p| p.payload_slice())
-    }
-
-    /// Whether any unsolved equation or buffered repair covers `sid`
-    /// (TODO-1018). A late systematic arrival is forwarded to the
-    /// sibling window's decoder only when something there can use it.
-    #[doc(hidden)]
-    pub fn pending_covers(&self, sid: u64) -> bool {
-        if self.inner.pending_covers(sid) {
-            return true;
-        }
-        self.pending_repairs.iter().any(|p| {
-            p.coefficients.as_ref().is_some_and(|coeffs| {
-                let len = p.coeff_len.min(coeffs.len());
-                crate::decoders::coeff_covers(self.k, self.depth, p.id, &coeffs[..len], sid)
-            })
-        })
+    pub fn forget_before(&mut self, horizon: u64) {
+        let first_block = self.source_block_seq(horizon);
+        self.seen_seqs.retain(|&seq| seq >= first_block);
+        self.seen_seq_min = self.seen_seqs.iter().min().copied();
+        self.seen_seq_max = self.seen_seq_min.and(self.seen_seq_max);
+        self.inner.forget_before(horizon);
     }
 
     /// Update the connection-local fountain seed when the active decoder is fountain-based.

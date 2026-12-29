@@ -2,11 +2,11 @@ use super::test_support::*;
 use super::{
     continuous_fec_target, fec_simd_level_for_features, gf16_mul_slice,
     gf16_vector_threshold_words_for_features, low_cost_block_uses_gf4, mode_for_target,
-    target_from_mode, target_rank, AdaptiveFec, CpuProfile, Decoder8, FecAmbientInputs,
+    repair_interval, target_from_mode, AdaptiveFec, CpuProfile, Decoder8, FecAmbientInputs,
     FecBackendFamily, FecComputeProfile, FecConfig, FecMode, FecObserverPlatformHints,
     FecObserverProfilePolicy, FecPacket, FecRuntimePlan, FecRuntimePolicy, FecTransportObserver,
-    SimdLevel, TransportProfile, GF16_AVX2_MIN_WORDS, GF16_AVX512_MIN_WORDS, GF16_NEON_MIN_WORDS,
-    GF16_SSE2_MIN_WORDS, GF16_SVE2_MIN_WORDS, GF16_VBMI2_MIN_WORDS,
+    SimdLevel, TransportProfile, ADAPTIVE_WINDOW, GF16_AVX2_MIN_WORDS, GF16_AVX512_MIN_WORDS,
+    GF16_NEON_MIN_WORDS, GF16_SSE2_MIN_WORDS, GF16_SVE2_MIN_WORDS, GF16_VBMI2_MIN_WORDS,
 };
 use crate::{fec::gf_tables, optimize::telemetry};
 use std::collections::{HashMap, VecDeque};
@@ -186,36 +186,72 @@ fn test_strong_receive_into_recovers_single_source_loss() {
 }
 
 #[test]
-fn test_continuous_target_keeps_clean_link_zero_family() {
-    let target = continuous_fec_target(0.0, true, false, 2048, 1024, 0, 0.0);
-    assert_eq!(target.family, FecBackendFamily::Zero);
-    assert_eq!(target.effective_window, 0);
-    assert_eq!(target.stream_every, None);
+fn adaptive_target_is_zero_or_one_sliding_window_for_every_loss() {
+    let clean = continuous_fec_target(0.0);
+    assert_eq!((clean.family, clean.effective_window), (FecBackendFamily::Zero, 0));
+    for loss in [0.001, 0.02, 0.10, 0.18, 0.24, 0.30, 0.60, 1.0] {
+        let target = continuous_fec_target(loss);
+        let (mode, k, _) = super::internal::ModeManager::params_for_target(target, 64, true);
+        assert_eq!((mode, k), (FecMode::Streaming, ADAPTIVE_WINDOW), "loss {loss}");
+    }
 }
 
 #[test]
-fn test_continuous_target_escalates_to_streaming_under_disturbance() {
-    let target = continuous_fec_target(0.16, true, true, 2048, 1024, 0, 0.0);
-    assert_eq!(target.family, FecBackendFamily::Streaming);
-    assert_eq!(target.effective_window, 1024);
-    assert!(target.stream_every.is_some());
+fn repair_cadence_follows_the_loss_and_never_slower_than_configured() {
+    assert_eq!(
+        [0.0, 0.02, 0.05, 0.10, 0.20, 0.35, 1.0].map(repair_interval),
+        [16, 16, 8, 4, 2, 1, 1]
+    );
+
+    let _env_lock = acquire_env_lock();
+    let mut fec = AdaptiveFec::new(FecConfig::product_default());
+    assert_eq!(fec.stream_every, 5);
+    fec.report_loss(2, 100);
+    assert_eq!(fec.stream_every, 5, "the configured value is the slowest cadence");
+    for _ in 0..10 {
+        fec.report_loss(20, 100);
+    }
+    assert_eq!(fec.stream_every, 2);
+}
+
+/// Feedback arrives with nearly every packet. It used to restart the packet
+/// counter, so a cadence above one hardly ever produced a repair.
+#[test]
+fn feedback_between_packets_does_not_postpone_repairs() {
+    let _env_lock = acquire_env_lock();
+    let pool = crate::optimize::global_pool();
+    let mut fec = AdaptiveFec::new(FecConfig {
+        initial_mode: FecMode::Streaming,
+        ..FecConfig::product_default()
+    });
+    let mut repairs = 0;
+    for id in 0..40 {
+        repairs +=
+            fec.on_send(mk_src_packet(id, 100, &pool)).iter().filter(|p| !p.is_systematic).count();
+        fec.report_transport_loss(10, 9, 1, 0.10);
+    }
+    assert!((8..=10).contains(&repairs), "{repairs} repairs for 40 sources at 10% loss");
 }
 
 #[test]
-fn test_continuous_target_escalates_to_fountain_under_extreme_loss() {
-    let target = continuous_fec_target(0.30, true, false, 2048, 1024, 0, 0.0);
-    assert_eq!(target.family, FecBackendFamily::Fountain);
-    assert_eq!(target.effective_window, 2048);
-    assert!(target.redundancy >= 5.0);
-}
-
-#[test]
-fn test_mode_manager_params_follow_controller_target() {
-    let target = continuous_fec_target(0.18, true, true, 2048, 1024, 0, 0.0);
-    let (mode, k, n) = super::internal::ModeManager::params_for_target(target, 64, true);
-    assert_eq!(mode, FecMode::Streaming);
-    assert_eq!(k, 1024);
-    assert!(n >= ((k as f32) * target.redundancy).ceil() as usize);
+fn repairs_beyond_the_limit_are_reported_instead_of_coded() {
+    let pool = crate::optimize::global_pool();
+    let mut output = Vec::new();
+    for (mode, sources, limit, sent, skipped) in [
+        (FecMode::Streaming, 5, 0, 0, 1),
+        (FecMode::Streaming, 5, 9, 1, 0),
+        (FecMode::Normal, 64, 3, 3, 13),
+    ] {
+        let mut fec = AdaptiveFec::new(FecConfig { initial_mode: mode, ..FecConfig::default() });
+        fec.set_stream_every(5);
+        let mut reported = 0;
+        let mut repairs = 0;
+        for id in 0..sources {
+            reported += fec.encode_into(mk_src_packet(id, 100, &pool), limit, &mut output);
+            repairs += output.iter().filter(|packet| !packet.is_systematic).count();
+        }
+        assert_eq!((repairs, reported), (sent, skipped), "{mode:?} with limit {limit}");
+    }
 }
 
 #[test]
@@ -224,23 +260,6 @@ fn test_mode_manager_overhead_matches_target_mapping() {
     let mode = mode_for_target(target, true);
     assert_eq!(mode, FecMode::Ultra);
     assert_eq!(super::internal::ModeManager::overhead_for(mode), target.redundancy);
-}
-
-#[test]
-fn test_stream_interval_target_tracks_controller_target() {
-    let _env_lock = acquire_env_lock();
-    let cfg = FecConfig { initial_mode: FecMode::Zero, ..Default::default() };
-    let mut fec = AdaptiveFec::new(cfg);
-
-    for _ in 0..5 {
-        fec.report_loss(0, 1000);
-    }
-    assert!(fec.stream_interval_target(0.0) >= 6);
-    assert_eq!(fec.stream_interval_target(0.30), 1);
-
-    fec.report_loss(160, 1000);
-    let target_every = fec.stream_interval_target(0.16);
-    assert!(target_every <= 3);
 }
 
 #[test]
@@ -301,65 +320,6 @@ fn test_gf16_encoder_uses_expected_cauchy_coefficients() {
             super::gf_tables::gf16_inv((j as u16) ^ ((4usize + 2usize) as u16)).to_be_bytes();
         assert_eq!(&coeffs[2 * j..2 * j + 2], &expected);
     }
-}
-
-#[test]
-fn test_target_rank_monotonic_from_clean_to_extreme() {
-    let clean = continuous_fec_target(0.0, true, false, 2048, 1024, 0, 0.0);
-    let low = target_from_mode(FecMode::Normal, 64);
-    let heavy = target_from_mode(FecMode::Strong, 128);
-    let fountain = continuous_fec_target(0.30, true, false, 2048, 1024, 0, 0.0);
-
-    assert!(target_rank(clean) < target_rank(low));
-    assert!(target_rank(low) < target_rank(heavy));
-    assert!(target_rank(heavy) < target_rank(fountain));
-}
-
-#[test]
-fn test_streaming_adaptive_selected_for_burst_loss_5_to_15_percent() {
-    // 10% loss with high burst variance -> StreamingAdaptive (Streaming family)
-    let target = continuous_fec_target(0.10, true, false, 2048, 1024, 0, 0.5);
-    assert_eq!(target.family, FecBackendFamily::Streaming);
-    assert!(target.stream_every.is_some());
-}
-
-#[test]
-fn test_streaming_adaptive_falls_back_to_lowcost_for_uniform_loss() {
-    // 8% loss with low burst variance (uniform) -> LowCostBlock, not Streaming
-    let target = continuous_fec_target(0.08, true, false, 2048, 1024, 0, 0.1);
-    assert_eq!(target.family, FecBackendFamily::LowCostBlock);
-}
-
-#[test]
-fn test_streaming_adaptive_escalates_to_heavyblock_above_15_percent() {
-    // 18% loss -> HeavyBlock (not Streaming, even with high burst variance)
-    let target = continuous_fec_target(0.18, true, false, 2048, 1024, 0, 0.5);
-    assert_eq!(target.family, FecBackendFamily::HeavyBlock);
-}
-
-#[test]
-fn test_stream_every_scales_with_rtt() {
-    // Low RTT (20ms) -> smaller stream_every (faster recovery)
-    let low_rtt = continuous_fec_target(0.16, true, true, 2048, 1024, 20, 0.0);
-    // High RTT (300ms) -> larger stream_every (less overhead)
-    let high_rtt = continuous_fec_target(0.16, true, true, 2048, 1024, 300, 0.0);
-    let low_interval = low_rtt.stream_every.unwrap();
-    let high_interval = high_rtt.stream_every.unwrap();
-    assert!(
-        high_interval > low_interval,
-        "high RTT should produce larger stream_every: {} > {}",
-        high_interval,
-        low_interval
-    );
-}
-
-#[test]
-fn test_stream_every_clamped_to_bounds() {
-    // Very high RTT -> stream_every should be clamped to max 18
-    let target = continuous_fec_target(0.16, true, true, 2048, 1024, 10000, 0.0);
-    let interval = target.stream_every.unwrap();
-    assert!(interval <= 18, "stream_every should be clamped to max 18, got {}", interval);
-    assert!(interval >= 1, "stream_every should be at least 1, got {}", interval);
 }
 
 #[test]
@@ -531,36 +491,17 @@ fn test_mode_boundaries_progress_deterministically() {
     for _ in 0..16 {
         fec.report_loss(15, 1000);
     }
-    assert_eq!(fec.current_mode(), FecMode::Light);
+    assert_eq!((fec.current_mode(), fec.stream_every), (FecMode::Streaming, 16));
 
     for _ in 0..16 {
         fec.report_loss(120, 1000);
     }
-    assert_eq!(fec.current_mode(), FecMode::Strong);
+    assert_eq!((fec.current_mode(), fec.stream_every), (FecMode::Streaming, 3));
 
     for _ in 0..20 {
         fec.report_loss(350, 1000);
     }
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
-}
-
-#[test]
-fn test_extreme_loss_switch_reason_telemetry_increments() {
-    let _env_lock = acquire_env_lock();
-    let _g_up = EnvGuard::set("QUICFUSCATE_FEC_SWITCH_MIN_UP_MS", "0");
-    let _g_down = EnvGuard::set("QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS", "0");
-    let mut fec = AdaptiveFec::new(FecConfig::default());
-    let before = telemetry::FEC_SWITCH_REASON_EXTREME.load(std::sync::atomic::Ordering::Relaxed);
-    for _ in 0..20 {
-        fec.report_loss(400, 1000);
-    }
-    let after = telemetry::FEC_SWITCH_REASON_EXTREME.load(std::sync::atomic::Ordering::Relaxed);
-    assert!(
-        after > before,
-        "extreme-loss reason counter did not increment (before={}, after={})",
-        before,
-        after
-    );
+    assert_eq!((fec.current_mode(), fec.stream_every), (FecMode::Streaming, 1));
 }
 
 #[test]
@@ -571,17 +512,17 @@ fn test_prolonged_extreme_loss_stays_in_high_resilience_mode() {
     let cfg = FecConfig { initial_mode: FecMode::Zero, ..Default::default() };
     let mut fec = AdaptiveFec::new(cfg);
 
-    // Prolonged very high loss should converge to fountain and remain there.
+    // Prolonged very high loss should converge to one repair per source.
     for _ in 0..120 {
         fec.report_loss(650, 1000);
     }
-    assert_eq!(fec.current_mode(), FecMode::Fountain);
+    assert_eq!((fec.current_mode(), fec.stream_every), (FecMode::Streaming, 1));
 
     for _ in 0..40 {
         fec.report_loss(620, 1000);
         assert_eq!(
-            fec.current_mode(),
-            FecMode::Fountain,
+            (fec.current_mode(), fec.stream_every),
+            (FecMode::Streaming, 1),
             "mode must remain in strongest resilience profile under sustained extreme loss"
         );
     }
@@ -660,30 +601,21 @@ fn test_replayed_loss_trace_drives_end_to_end_adaptation() {
     let cfg = FecConfig { initial_mode: FecMode::Zero, ..Default::default() };
     let mut fec = AdaptiveFec::new(cfg);
 
-    let mut visited = std::collections::HashSet::new();
-    visited.insert(fec.current_mode());
-
-    for _ in 0..16 {
-        fec.report_loss(15, 1000);
-        visited.insert(fec.current_mode());
-    }
-    for _ in 0..16 {
-        fec.report_loss(120, 1000);
-        visited.insert(fec.current_mode());
-    }
-    for _ in 0..20 {
-        fec.report_loss(350, 1000);
-        visited.insert(fec.current_mode());
-    }
-    for _ in 0..20 {
-        fec.report_loss(0, 1000);
-        visited.insert(fec.current_mode());
+    let mut visited = vec![(fec.current_mode(), None)];
+    for (lost, reports) in [(15, 16), (120, 16), (350, 20), (0, 20)] {
+        for _ in 0..reports {
+            fec.report_loss(lost, 1000);
+            let mode = fec.current_mode();
+            let state = (mode, (mode == FecMode::Streaming).then_some(fec.stream_every));
+            if visited.last() != Some(&state) {
+                visited.push(state);
+            }
+        }
     }
 
-    assert!(visited.contains(&FecMode::Zero), "trace must include Zero mode");
-    assert!(visited.contains(&FecMode::Light), "trace must include Light mode");
-    assert!(visited.contains(&FecMode::Strong), "trace must include Strong mode");
-    assert!(visited.contains(&FecMode::Fountain), "trace must include Fountain mode");
+    let cadence = |every| (FecMode::Streaming, Some(every));
+    let zero = (FecMode::Zero, None);
+    assert_eq!(visited, [zero, cadence(16), cadence(3), cadence(1), zero]);
 }
 
 #[test]
@@ -839,96 +771,6 @@ fn test_gf16_slice_dispatch_clamps_unequal_lengths_and_tails() {
         gf16_mul_slice(coefficient, &source, &mut actual);
         assert_eq!(actual, expected, "GF16 dispatch mismatch at source_len={source_len}");
     }
-}
-
-#[test]
-fn test_update_stream_interval_decreases_under_high_loss() {
-    let cfg = FecConfig::default();
-    let mut fec = AdaptiveFec::new(cfg);
-    fec.stream_every_override = None;
-    fec.stream_every = 8;
-    fec.stream_last_adjust =
-        crate::time_source::now_instant() - std::time::Duration::from_millis(1000);
-
-    fec.update_stream_interval(0.25);
-    assert!(
-        fec.stream_every <= 6,
-        "high loss should reduce stream interval aggressively (got {})",
-        fec.stream_every
-    );
-}
-
-#[test]
-fn test_update_stream_interval_relaxes_under_low_loss() {
-    let cfg = FecConfig::default();
-    let mut fec = AdaptiveFec::new(cfg);
-    fec.stream_every_override = None;
-    fec.stream_every = 2;
-    fec.stream_last_adjust =
-        crate::time_source::now_instant() - std::time::Duration::from_millis(1000);
-
-    fec.update_stream_interval(0.0);
-    assert!(
-        fec.stream_every >= 3,
-        "low loss should relax stream interval for efficiency (got {})",
-        fec.stream_every
-    );
-}
-
-#[test]
-fn test_update_stream_interval_respects_time_source_gate() {
-    use crate::time_source::TimeSource;
-    use std::sync::Arc;
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant, SystemTime};
-
-    struct ManualTimeSource {
-        instant_now: Mutex<Instant>,
-        system_now: Mutex<SystemTime>,
-    }
-
-    impl ManualTimeSource {
-        fn new(instant_now: Instant, system_now: SystemTime) -> Self {
-            Self { instant_now: Mutex::new(instant_now), system_now: Mutex::new(system_now) }
-        }
-
-        fn advance(&self, delta: Duration) {
-            if let Ok(mut instant_now) = self.instant_now.lock() {
-                *instant_now += delta;
-            }
-            if let Ok(mut system_now) = self.system_now.lock() {
-                *system_now += delta;
-            }
-        }
-    }
-
-    impl TimeSource for ManualTimeSource {
-        fn now_instant(&self) -> Instant {
-            *self.instant_now.lock().expect("manual instant poisoned")
-        }
-
-        fn now_system(&self) -> SystemTime {
-            *self.system_now.lock().expect("manual system poisoned")
-        }
-    }
-
-    let base_instant = Instant::now();
-    let base_system = std::time::UNIX_EPOCH + Duration::from_secs(1);
-    let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
-    let _time_guard = crate::time_source::install_for_test(manual.clone());
-
-    let cfg = FecConfig::default();
-    let mut fec = AdaptiveFec::new(cfg);
-    fec.stream_every_override = None;
-    fec.stream_every = 8;
-    fec.stream_last_adjust = base_instant;
-
-    fec.update_stream_interval(0.25);
-    assert_eq!(fec.stream_every, 8);
-
-    manual.advance(Duration::from_millis(super::STREAM_ADJUST_MIN_MS + 5));
-    fec.update_stream_interval(0.25);
-    assert!(fec.stream_every <= 6);
 }
 
 #[test]

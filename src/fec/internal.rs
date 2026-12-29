@@ -29,8 +29,6 @@ mod tests {
             switch_min_up_ms: 0,
             switch_min_down_ms: 0,
             auto_gf4_enabled: true,
-            fountain_window: 2048,
-            extreme_window: 1024,
             fountain_symbol_size: 1500,
             stream_every_override: None,
             interleave_depth_override: None,
@@ -549,7 +547,6 @@ mod tests {
             family: FecBackendFamily::HeavyBlock,
             redundancy: 1.5,
             effective_window: 16,
-            stream_every: None,
         };
 
         let (_, k, n) = ModeManager::params_for_target(base, 16, false);

@@ -49,7 +49,3 @@ impl FecGlobalResources {
         self.rayon.initialize();
     }
 }
-
-/// Minimum interval between adaptive streaming cadence adjustments.
-#[doc(hidden)]
-pub const STREAM_ADJUST_MIN_MS: u64 = 150;

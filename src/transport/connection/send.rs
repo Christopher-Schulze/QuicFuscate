@@ -1223,8 +1223,16 @@ impl Connection {
     /// (off/performance carry no stealth budget).
     pub(crate) fn try_spend_wire_repair(&mut self, bytes: u64) -> bool {
         match self.wire_ledger.as_mut() {
-            Some(ledger) => ledger.try_spend(bytes, self.clock.now()),
+            Some(ledger) => ledger.try_spend_repair(bytes, self.clock.now()),
             None => true,
+        }
+    }
+
+    /// How many repairs of `bytes` may be sent now. No limit without a ledger.
+    pub(crate) fn affordable_wire_repairs(&mut self, bytes: u64) -> usize {
+        match self.wire_ledger.as_mut() {
+            Some(ledger) => ledger.affordable_repairs(bytes, self.clock.now()),
+            None => usize::MAX,
         }
     }
 
@@ -1233,7 +1241,7 @@ impl Connection {
     /// [`Self::try_spend_wire_repair`].
     pub(crate) fn try_spend_wire_cover(&mut self, bytes: u64) -> bool {
         match self.wire_ledger.as_mut() {
-            Some(ledger) => ledger.try_spend(bytes, self.clock.now()),
+            Some(ledger) => ledger.try_spend_cover(bytes, self.clock.now()),
             None => true,
         }
     }

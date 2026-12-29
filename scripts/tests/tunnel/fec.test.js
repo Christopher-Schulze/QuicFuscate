@@ -29,7 +29,7 @@ async function repairState(node) {
   const active = (mode) => [...metrics].find(([series]) => series.startsWith(`quicfuscate_fec_active_connections{mode="${mode}"`))?.[1] ?? NaN;
   return {
     recovered: total("recovered_packets_total"), repairs: total("repair_packets_sent_total"), overhead: total("wire_overhead_sent_ppm"),
-    switches: total("mode_switches_total"), extreme: total("switch_reason_extreme_total"),
+    switches: total("mode_switches_total"),
     connections: total("active_connections_total"), idle: active("zero"), fountain: active("fountain"),
   };
 }
@@ -102,6 +102,5 @@ test("adapts to loss, avoids the rescue tier and stops when the path is clean ag
 
   await client.impair();
   const recovered = await until("no repair on the clean path", ({ idle, connections }) => idle === connections);
-  expect(recovered.extreme).toBe(0);
   expect((await client.udp(SERVER, { count: 500 })).loss).toBeLessThan(0.1);
 }));

@@ -25,12 +25,6 @@ impl AdaptiveFec {
 
     // Removed packet_to_fec_packet (unused).
 
-    /// Update RTT estimate for stream_every scaling.
-    /// Called by transport when a new RTT sample is available.
-    pub fn set_rtt_hint(&mut self, rtt_ms: u32) {
-        self.rtt_ms = rtt_ms;
-    }
-
     /// Bandwidth-aware overhead control (TODO-428).
     ///
     /// Adjusts FEC redundancy based on bandwidth scarcity signals. When bandwidth
@@ -126,7 +120,6 @@ impl AdaptiveFec {
         self.loss_estimator.report(lost, total);
         let estimated_loss = self.loss_estimator.smoothed_loss();
         self.update_mode(estimated_loss, false);
-        self.update_stream_interval(self.policy_loss_estimate(estimated_loss));
     }
 
     /// Consume transport-owned counters and its congestion controller's smoothed loss signal.
@@ -203,9 +196,6 @@ impl AdaptiveFec {
             });
         Self::run_feedback_phase(diagnostics_enabled, "mode-update-total", || {
             self.update_mode(estimated_loss, diagnostics_enabled);
-        });
-        Self::run_feedback_phase(diagnostics_enabled, "stream-interval-update", || {
-            self.update_stream_interval(self.policy_loss_estimate(estimated_loss));
         });
         if self.telemetry.enabled {
             qf_telemetry::fec_observe_adaptation_state(
@@ -462,7 +452,6 @@ impl AdaptiveFec {
     }
 
     fn update_mode(&mut self, estimated_loss: f32, diagnostics_enabled: bool) {
-        let estimated_loss = self.policy_loss_estimate(estimated_loss);
         let clean_proof = self.loss_estimator.clean_link_confirmed();
         let (prev, current_mode, current_window) =
             Self::run_feedback_phase(diagnostics_enabled, "mode-manager-update", || {
@@ -472,40 +461,13 @@ impl AdaptiveFec {
                 let cur_window = mode_mgr.current_window();
                 (prev, cur_mode, cur_window)
             });
-        // Derive target mode/window from mode manager and apply policy overrides.
         let mut switched = prev.is_some();
-        let (controller_target, reason) =
-            Self::run_feedback_phase(diagnostics_enabled, "mode-target", || {
-                let mut reason = FecSwitchReason::Adaptive;
-                let desired_target = continuous_fec_target(
-                    estimated_loss,
-                    self.runtime_policy.auto_gf4_enabled,
-                    self.loss_estimator.disturbance_detected(),
-                    self.fountain_window,
-                    self.extreme_window,
-                    self.rtt_ms,
-                    self.loss_estimator.burst_variance(),
-                );
-                let mut controller_target = if prev.is_some() {
-                    desired_target
-                } else {
-                    target_from_mode(current_mode, current_window)
-                };
-
-                if self.force_on && desired_target.family == FecBackendFamily::Zero {
-                    controller_target = target_from_mode(FecMode::Normal, 64);
-                    reason = FecSwitchReason::ForceOnPolicy;
-                }
-                if estimated_loss >= FOUNTAIN_LOSS_THRESHOLD {
-                    controller_target = target_from_mode(FecMode::Fountain, self.fountain_window);
-                    reason = FecSwitchReason::ExtremeLossPolicy;
-                } else if self.loss_estimator.disturbance_detected() && estimated_loss >= 0.15 {
-                    controller_target = target_from_mode(FecMode::Streaming, self.extreme_window)
-                        .with_window(self.extreme_window);
-                    reason = FecSwitchReason::DisturbancePolicy;
-                }
-                (controller_target, reason)
-            });
+        let (controller_target, reason) = if self.force_on && current_mode == FecMode::Zero {
+            let target = target_from_mode(FecMode::Streaming, ADAPTIVE_WINDOW);
+            (target, FecSwitchReason::ForceOnPolicy)
+        } else {
+            (target_from_mode(current_mode, current_window), FecSwitchReason::Adaptive)
+        };
         let (new_mode, new_window, _n) =
             Self::run_feedback_phase(diagnostics_enabled, "mode-parameters", || {
                 internal::ModeManager::params_for_target(
@@ -523,11 +485,8 @@ impl AdaptiveFec {
             });
         }
 
-        if let Some(stream_every) = controller_target.stream_every {
-            Self::run_feedback_phase(diagnostics_enabled, "mode-stream-cadence", || {
-                self.set_stream_every_internal(stream_every);
-            });
-        }
+        self.stream_every =
+            repair_interval(self.loss_estimator.repair_loss()).min(self.stream_every_limit);
 
         // Auto control tuning stays connection-local. Process-global environment
         // mutation here would serialize unrelated connections and race their policy.
@@ -545,14 +504,6 @@ impl AdaptiveFec {
                     diagnostics_enabled,
                 );
             });
-        }
-    }
-
-    fn policy_loss_estimate(&self, estimated_loss: f32) -> f32 {
-        if estimated_loss < FOUNTAIN_LOSS_THRESHOLD || self.loss_estimator.fountain_ready() {
-            estimated_loss
-        } else {
-            FOUNTAIN_LOSS_THRESHOLD - f32::EPSILON
         }
     }
 
@@ -638,25 +589,28 @@ impl AdaptiveFec {
     #[doc(hidden)]
     pub fn apply_auto_tuning(&mut self, k: usize, loss: f32, target: FecProtectionTarget) {
         let big_k = k > self.wiedemann_threshold;
-        let (decoder_policy, stream_every) = if target.family == FecBackendFamily::Zero {
-            ("gauss", 4)
+        let decoder_policy = if target.family == FecBackendFamily::Zero {
+            "gauss"
         } else if target.family == FecBackendFamily::LowCostBlock && loss < 0.01 {
-            (if big_k { "auto" } else { "gauss" }, 3)
+            if big_k {
+                "auto"
+            } else {
+                "gauss"
+            }
         } else if matches!(
             target.family,
             FecBackendFamily::LowCostBlock | FecBackendFamily::HeavyBlock
         ) && loss < 0.05
         {
-            ("auto", 2)
+            "auto"
         } else {
-            ("wiedemann", target.stream_every.unwrap_or(1))
+            "wiedemann"
         };
 
         if self.decoder_policy_tunable && self.runtime_policy.decoder_policy != decoder_policy {
             self.runtime_policy.decoder_policy.clear();
             self.runtime_policy.decoder_policy.push_str(decoder_policy);
         }
-        self.set_stream_every_internal(stream_every);
     }
 }
 

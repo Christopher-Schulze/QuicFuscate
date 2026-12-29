@@ -5,7 +5,6 @@ use qf_common::env_utils::EnvSnapshot;
 use qf_memory_pool::MemoryPool;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 // Forward declare types - will be defined in internal module below
 
@@ -28,13 +27,11 @@ pub struct AdaptiveFec {
     mem_pool: Arc<MemoryPool>,
     pending_transition: Option<PendingFecTransition>,
     window_complete: bool,
+    /// Sources per repair in Streaming mode.
     #[doc(hidden)]
     pub stream_every: usize,
-    _stream_every_base: usize,
-    #[doc(hidden)]
-    pub stream_every_override: Option<usize>,
-    #[doc(hidden)]
-    pub stream_last_adjust: Instant,
+    /// Slowest cadence the operator accepts. Loss only makes it faster.
+    stream_every_limit: usize,
     stream_ctr: usize,
     stream_idx: usize,
     streaming_mode: bool,
@@ -59,11 +56,6 @@ pub struct AdaptiveFec {
     red_ppm_hint: u32,
     /// Interleave depth (default 4 for burst protection)
     interleave_depth: usize,
-    fountain_window: usize,
-    extreme_window: usize,
-    /// Current RTT estimate in milliseconds (0 = unknown/unset).
-    /// Fed by transport via `set_rtt_hint()` and used to scale `stream_every`.
-    rtt_ms: u32,
     /// Connection-local seed shared by the sender and receiver fountain paths.
     fountain_seed: u64,
     #[doc(hidden)]
@@ -75,8 +67,6 @@ pub struct AdaptiveFec {
 pub enum FecSwitchReason {
     Adaptive,
     ForceOnPolicy,
-    ExtremeLossPolicy,
-    DisturbancePolicy,
     StreamingHint,
 }
 
@@ -89,12 +79,6 @@ impl FecSwitchReason {
             }
             FecSwitchReason::ForceOnPolicy => {
                 qf_telemetry::FEC_SWITCH_REASON_FORCE_ON.fetch_add(1, Ordering::Relaxed);
-            }
-            FecSwitchReason::ExtremeLossPolicy => {
-                qf_telemetry::FEC_SWITCH_REASON_EXTREME.fetch_add(1, Ordering::Relaxed);
-            }
-            FecSwitchReason::DisturbancePolicy => {
-                qf_telemetry::FEC_SWITCH_REASON_DISTURBANCE.fetch_add(1, Ordering::Relaxed);
             }
             FecSwitchReason::StreamingHint => {
                 qf_telemetry::FEC_SWITCH_REASON_STREAMING_HINT.fetch_add(1, Ordering::Relaxed);
@@ -147,15 +131,13 @@ impl AdaptiveFec {
             k,
             n,
             mem_pool,
-            base_stream_every,
+            base_stream_every: _,
             stream_every_override,
             stream_every,
             interleave_depth,
             partial_enabled,
             runtime_policy,
             loss_estimator,
-            fountain_window,
-            extreme_window,
         } = plan;
 
         let telemetry_enabled =
@@ -192,9 +174,7 @@ impl AdaptiveFec {
             pending_transition: None,
             window_complete: false,
             stream_every,
-            _stream_every_base: base_stream_every,
-            stream_every_override,
-            stream_last_adjust: qf_common::time_source::now_instant(),
+            stream_every_limit: stream_every_override.unwrap_or(MAX_REPAIR_INTERVAL).clamp(1, 32),
             stream_ctr: 0,
             stream_idx: 0,
             streaming_mode: fec_backend_family(mode) == FecBackendFamily::Streaming,
@@ -212,9 +192,6 @@ impl AdaptiveFec {
             stream_repair_scratch: VecDeque::with_capacity(16),
             red_ppm_hint: 0,
             interleave_depth,
-            fountain_window,
-            extreme_window,
-            rtt_ms: 0,
             fountain_seed: DEFAULT_FOUNTAIN_SEED,
             telemetry: FecTelemetrySnapshot::new(telemetry_enabled, control_policy, mode, k),
         };
@@ -243,22 +220,32 @@ impl AdaptiveFec {
     /// packet emission semantics of [`AdaptiveFec::on_send`].
     pub fn on_send_into(&mut self, packet: FecPacket, output: &mut Vec<FecPacket>) {
         self.commit_pending_target_if_ready();
-        self.encode_into(packet, output);
+        self.encode_into(packet, usize::MAX, output);
     }
 
     /// [`Self::on_send_into`] without committing a pending transition. The wire
     /// path commits in [`Self::wire_profile`] only, so every source of a sealed
     /// batch enters the encoder that its announced profile describes.
+    ///
+    /// At most `repair_limit` repairs are coded. The caller knows what it may
+    /// send, and computing a repair only to drop it can stall the data path.
+    /// Returns how many repairs were due beyond that limit.
     #[doc(hidden)]
-    pub fn encode_into(&mut self, packet: FecPacket, output: &mut Vec<FecPacket>) {
+    pub fn encode_into(
+        &mut self,
+        packet: FecPacket,
+        repair_limit: usize,
+        output: &mut Vec<FecPacket>,
+    ) -> usize {
         output.clear();
+        let mut skipped = 0;
 
         // **ZERO-CPU FAST PATH**: Ultra-optimized pass-through
         let mode = self.active_mode;
         if mode == FecMode::Zero {
             // Absolute zero overhead: direct return without any processing
             output.push(packet);
-            return;
+            return 0;
         }
 
         // Normal path: forward systematic and feed encoder
@@ -291,7 +278,9 @@ impl AdaptiveFec {
                     } else {
                         0
                     };
-                    let total = (base + extra.min(4)).min(base + 4);
+                    let due = base + extra.min(4);
+                    let total = due.min(repair_limit);
+                    skipped = due - total;
                     let free = output.capacity().saturating_sub(output.len());
                     if free < total {
                         output.reserve_exact(total - free);
@@ -310,18 +299,18 @@ impl AdaptiveFec {
         }
         drop(encoder);
 
-        // **ADAPTIVE STREAMING**: Dynamic stream_every based on loss rate
         if mode == FecMode::Streaming {
             self.stream_ctr += 1;
-            let effective_every = self.stream_every;
-            if self.stream_ctr >= effective_every {
+            if self.stream_ctr >= self.stream_every {
                 self.stream_ctr = 0;
-                let mut repair_queue = std::mem::take(&mut self.stream_repair_scratch);
-                self.emit_streaming_repair(&mut repair_queue);
-                if !repair_queue.is_empty() {
+                if repair_limit == 0 {
+                    skipped = 1;
+                } else {
+                    let mut repair_queue = std::mem::take(&mut self.stream_repair_scratch);
+                    self.emit_streaming_repair(&mut repair_queue);
                     output.extend(repair_queue.drain(..));
+                    self.stream_repair_scratch = repair_queue;
                 }
-                self.stream_repair_scratch = repair_queue;
             }
         }
 
@@ -343,6 +332,7 @@ impl AdaptiveFec {
             .store(self.emitted_order.len() as u64, std::sync::atomic::Ordering::Relaxed);
         qf_telemetry::FEC_EMITTED_UNIQUE
             .store(self.emitted_ids.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        skipped
     }
 
     /// Process incoming FEC packet through the decoder and return any recovered packets.
@@ -440,41 +430,6 @@ impl AdaptiveFec {
     pub fn stream_repair_scratch_len(&self) -> usize {
         self.stream_repair_scratch.len()
     }
-    #[doc(hidden)]
-    pub fn stream_interval_target(&self, estimated_loss: f32) -> usize {
-        let target = continuous_fec_target(
-            estimated_loss,
-            self.runtime_policy.auto_gf4_enabled,
-            self.loss_estimator.disturbance_detected(),
-            self.fountain_window,
-            self.extreme_window,
-            self.rtt_ms,
-            self.loss_estimator.burst_variance(),
-        );
-
-        match target.family {
-            FecBackendFamily::Zero => 8,
-            FecBackendFamily::LowCostBlock => {
-                if target.redundancy <= 1.10 {
-                    6
-                } else {
-                    4
-                }
-            }
-            FecBackendFamily::HeavyBlock => {
-                if target.redundancy >= 3.0 {
-                    1
-                } else if target.redundancy >= 2.0 {
-                    2
-                } else {
-                    3
-                }
-            }
-            FecBackendFamily::Streaming => target.stream_every.unwrap_or(2),
-            FecBackendFamily::Fountain => 1,
-        }
-    }
-
     /// Queue a target for a block boundary, except transport-confirmed clean Zero.
     #[doc(hidden)]
     pub fn transition_to_target(&mut self, target: FecProtectionTarget) {
@@ -613,15 +568,15 @@ impl AdaptiveFec {
         self.transition_to_target(target_from_mode(new_mode, 64));
     }
 
-    /// Adjust streaming repair emission interval (every N systematic packets). Clamped to [1, 32]
+    /// Set the slowest repair cadence, one repair for `every` sources, and use it
+    /// until loss asks for more. Clamped to [1, 32].
     #[doc(hidden)]
     pub fn set_stream_every(&mut self, every: usize) {
         if self.control_policy == FecControlPolicy::Off {
             return;
         }
-        let clamped = every.clamp(1, 32);
-        self.stream_every_override = Some(clamped);
-        self.set_stream_every_internal(clamped);
+        self.stream_every_limit = every.clamp(1, 32);
+        self.stream_every = self.stream_every_limit;
     }
     /// Set redundancy hint in parts-per-million (100_000 = 1.0x). Influences streaming burst.
     #[doc(hidden)]
@@ -635,35 +590,6 @@ impl AdaptiveFec {
     /// Get current redundancy hint in parts-per-million (TODO-428).
     pub fn redundancy_ppm(&self) -> u32 {
         self.red_ppm_hint
-    }
-    fn set_stream_every_internal(&mut self, val: usize) {
-        self.stream_every = val.clamp(1, 32);
-        self.stream_ctr = 0;
-        self.stream_last_adjust = qf_common::time_source::now_instant();
-    }
-
-    #[doc(hidden)]
-    pub fn update_stream_interval(&mut self, estimated_loss: f32) {
-        if self.stream_every_override.is_some() {
-            return;
-        }
-        if qf_common::time_source::now_instant()
-            .checked_duration_since(self.stream_last_adjust)
-            .unwrap_or_default()
-            < Duration::from_millis(STREAM_ADJUST_MIN_MS)
-        {
-            return;
-        }
-        let target_every = self.stream_interval_target(estimated_loss);
-        if target_every == self.stream_every {
-            return;
-        }
-        let delta = if target_every < self.stream_every { -2 } else { 1 };
-        let new_every = (self.stream_every as isize + delta).clamp(1, 8) as usize;
-        if new_every != self.stream_every {
-            self.set_stream_every_internal(new_every);
-            log::debug!("FEC: adjusted stream interval to every {} packets", new_every);
-        }
     }
 }
 

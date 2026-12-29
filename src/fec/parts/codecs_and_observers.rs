@@ -22,17 +22,6 @@ impl FecTransportObserver {
         self.inner.attach_brain_hints(hints);
     }
 
-    /// FEC streaming interval based on current network conditions.
-    pub(crate) fn compute_streaming_interval(&self) -> u32 {
-        self.inner.compute_streaming_interval()
-    }
-
-    /// Return the immutable base interval captured for this observer.
-    #[cfg(test)]
-    pub(crate) fn base_stream_interval(&self) -> u32 {
-        self.inner.base_stream_interval()
-    }
-
     /// Sync FEC-owned runtime hints into transport control deltas.
     pub(crate) fn sync_runtime_hints(&self, conn: &mut crate::transport::Connection) {
         if let Some(ppm) = self.inner.take_redundancy_hint() {

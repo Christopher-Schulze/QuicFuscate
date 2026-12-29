@@ -6,8 +6,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 #[derive(Debug, Clone, Copy, Default)]
 #[doc(hidden)]
 pub struct FecControlDelta {
-    /// Override for the streaming FEC emission interval.
-    pub stream_every: Option<usize>,
     /// Override for FEC redundancy in parts-per-million.
     pub redundancy_ppm: Option<u32>,
     /// Force FEC into streaming mode for minimal latency.
@@ -115,7 +113,6 @@ mod tests {
     #[test]
     fn default_fec_delta_is_inert() {
         let delta = FecControlDelta::default();
-        assert_eq!(delta.stream_every, None);
         assert_eq!(delta.redundancy_ppm, None);
         assert!(!delta.force_streaming);
     }

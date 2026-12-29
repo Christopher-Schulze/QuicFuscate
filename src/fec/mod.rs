@@ -13,17 +13,14 @@ use std::sync::Arc;
 pub(crate) use qf_fec::MAX_REPAIR_ORDINAL;
 
 #[cfg(test)]
-const MAX_FOUNTAIN_REPAIR_BURST: usize = qf_fec::MAX_FOUNTAIN_WINDOW * 4 + 4;
-#[cfg(test)]
 pub(crate) use qf_fec::gf16_mul_slice;
 #[cfg(test)]
+pub(crate) use qf_fec::target::low_cost_block_uses_gf4;
+#[cfg(test)]
 pub(crate) use qf_fec::target::{
-    continuous_fec_target, mode_for_target, target_from_mode, FecBackendFamily, FecProtectionTarget,
+    continuous_fec_target, mode_for_target, repair_interval, target_from_mode, FecBackendFamily,
+    FecProtectionTarget, ADAPTIVE_WINDOW,
 };
-#[cfg(test)]
-pub(crate) use qf_fec::target::{low_cost_block_uses_gf4, target_rank};
-#[cfg(test)]
-pub(crate) use qf_fec::target::{DEFAULT_FOUNTAIN_WINDOW, MAX_FOUNTAIN_WINDOW};
 pub use qf_fec::AdaptiveFec;
 pub(crate) use qf_fec::BrainFecHints;
 #[cfg(test)]
@@ -77,7 +74,6 @@ unsafe fn gf16_mul_slice_vbmi2(coeff: u16, src: &[u16], dst: &mut [u16], len: us
 #[cfg(test)]
 pub(crate) use crate::optimize::CpuProfile;
 #[cfg(test)]
-pub(crate) use qf_fec::runtime::STREAM_ADJUST_MIN_MS;
 #[cfg(test)]
 pub(crate) use qf_fec::runtime_plan::{FecAmbientInputs, FecRuntimePlan};
 #[cfg(test)]

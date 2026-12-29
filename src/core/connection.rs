@@ -1716,18 +1716,8 @@ impl QuicFuscateConnection {
             self.transport_observer.sync_runtime_hints(&mut self.conn);
         });
 
-        Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-observer-interval", || {
-            let interval = self.transport_observer.compute_streaming_interval() as usize;
-            if (1..=32).contains(&interval) {
-                self.conn.set_fec_stream_every(interval);
-            }
-        });
-
         Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-control-delta", || {
             let delta = self.conn.take_fec_control_delta();
-            if let Some(every) = delta.stream_every {
-                self.fec.set_stream_every(every);
-            }
             if delta.force_streaming {
                 self.fec.force_streaming_mode();
             }
@@ -1748,11 +1738,6 @@ impl QuicFuscateConnection {
                 diagnostics_enabled,
             );
         });
-        Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-rtt-hint", || {
-            let rtt_ms = self.stats.rtt.max(0.0) as u32;
-            self.fec.set_rtt_hint(rtt_ms);
-        });
-
         Self::run_update_state_phase(&clock, diagnostics_enabled, "stealth-intelligence", || {
             self.stealth_manager.sync_intelligent_level();
             // TODO-1059: no `apply_intelligent_traffic_analysis_level` call

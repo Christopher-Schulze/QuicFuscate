@@ -1,49 +1,48 @@
 //! Connection-local loss smoothing and burst classification.
 
 use crate::kalman::KalmanFilter;
-use crate::target::FOUNTAIN_LOSS_THRESHOLD;
 use std::collections::VecDeque;
 
-const FOUNTAIN_MIN_RECENT_OBSERVATIONS: u64 = 32;
-/// Consecutive qualifying reports required before the fountain rescue tier may
-/// engage. A single lossy batch (e.g. in-flight packets declared lost after a
-/// settle gap) must not escalate on its own.
-const FOUNTAIN_SUSTAINED_REPORTS: u32 = 3;
-/// Packets per block of the sustained loss measurement.
-const SUSTAINED_LOSS_BLOCK: u64 = 512;
-/// Fewest measured packets that can confirm the rescue tier.
-const SUSTAINED_LOSS_MIN_PACKETS: u64 = 64;
-/// Standard deviations by which measured loss must exceed the threshold.
-const SUSTAINED_LOSS_CONFIDENCE: f64 = 2.5;
+/// Packets per block of the recent loss measurement.
+const RECENT_LOSS_BLOCK: u64 = 512;
+/// Acknowledged packets without a loss that prove a clean link after heavy loss.
+const CLEAN_RUN_MIN: u64 = 32;
+/// Fewest measured packets that give a usable rate.
+const RECENT_LOSS_MIN_PACKETS: u64 = 64;
 
-/// Measured loss over at most the last two blocks of packets. The burst window is
-/// too short to confirm the rescue tier: with 16 slots, random 20% loss reads as
-/// 25% or more in four of ten windows.
+/// Loss counted over at most the last two blocks of packets. The burst window is
+/// too short to set a rate: with 16 slots, random 20% loss reads as 25% or more in
+/// four of ten windows.
 #[derive(Default)]
-struct SustainedLoss {
+struct RecentLoss {
     current: (u64, u64),
     previous: (u64, u64),
 }
 
-impl SustainedLoss {
+impl RecentLoss {
     fn record(&mut self, acknowledged: usize, lost: usize) {
         self.current.0 = self.current.0.saturating_add(acknowledged as u64 + lost as u64);
         self.current.1 = self.current.1.saturating_add(lost as u64);
-        if self.current.0 >= SUSTAINED_LOSS_BLOCK {
+        if self.current.0 >= RECENT_LOSS_BLOCK {
             self.previous = std::mem::take(&mut self.current);
         }
     }
 
-    /// Whether the loss exceeds `threshold` by more than chance explains. Heavy
-    /// loss proves itself within few packets, loss near the threshold never does.
-    fn exceeds(&self, threshold: f32) -> bool {
-        let seen = self.previous.0 + self.current.0;
-        let lost = self.previous.1 + self.current.1;
-        let threshold = f64::from(threshold);
-        let expected = seen as f64 * threshold;
-        let deviation = (expected * (1.0 - threshold)).sqrt();
-        seen >= SUSTAINED_LOSS_MIN_PACKETS
-            && lost as f64 >= expected + SUSTAINED_LOSS_CONFIDENCE * deviation
+    fn seen_and_lost(&self) -> (u64, u64) {
+        (self.previous.0 + self.current.0, self.previous.1 + self.current.1)
+    }
+
+    /// Clean run that this loss would produce by chance after less than one in a
+    /// thousand losses. A shorter one says nothing: at 5% loss, 32 packets in a
+    /// row arrive every hundred packets.
+    fn clean_run_proof(&self) -> u32 {
+        let (seen, lost) = self.seen_and_lost();
+        (7 * seen / lost.max(1)).clamp(CLEAN_RUN_MIN, RECENT_LOSS_BLOCK) as u32
+    }
+
+    fn rate(&self) -> Option<f32> {
+        let (seen, lost) = self.seen_and_lost();
+        (seen >= RECENT_LOSS_MIN_PACKETS).then(|| (lost as f64 / seen as f64) as f32)
     }
 }
 
@@ -67,9 +66,9 @@ pub struct LossEstimator {
     stable_ctr: u32,
     base_lambda: f32,
     clean_streak: u32,
-    fountain_streak: u32,
+    clean_proof: u32,
     projected_carry: f32,
-    sustained: SustainedLoss,
+    recent: RecentLoss,
 }
 
 impl LossEstimator {
@@ -107,9 +106,9 @@ impl LossEstimator {
             stable_ctr: 0,
             base_lambda: lambda,
             clean_streak: 0,
-            fountain_streak: 0,
+            clean_proof: CLEAN_RUN_MIN as u32,
             projected_carry: 0.0,
-            sustained: SustainedLoss::default(),
+            recent: RecentLoss::default(),
         }
     }
 
@@ -127,15 +126,16 @@ impl LossEstimator {
     /// Report actual ACK/loss evidence, preserving clean-link proof semantics.
     #[doc(hidden)]
     pub fn report_actual_observation(&mut self, acknowledged: usize, lost: usize) {
-        self.sustained.record(acknowledged, lost);
+        self.recent.record(acknowledged, lost);
         if lost > 0 {
             self.clean_streak = 0;
+            self.clean_proof = self.recent.clean_run_proof();
         } else if acknowledged > 0 {
             self.clean_streak =
                 self.clean_streak.saturating_add(acknowledged.min(u32::MAX as usize) as u32);
-            if self.clean_streak >= 32 {
+            if self.clean_link_confirmed() {
                 self.burst_window.clear();
-                self.sustained = SustainedLoss::default();
+                self.recent = RecentLoss::default();
             }
         }
     }
@@ -208,13 +208,6 @@ impl LossEstimator {
             }
             self.burst_window.push_back(index < projected_loss_slots);
         }
-        if self.ema_loss_rate >= FOUNTAIN_LOSS_THRESHOLD
-            && self.recent_loss_rate() >= FOUNTAIN_LOSS_THRESHOLD
-        {
-            self.fountain_streak = self.fountain_streak.saturating_add(1);
-        } else {
-            self.fountain_streak = 0;
-        }
     }
 
     /// Return the conservative smoothed point estimate.
@@ -234,63 +227,17 @@ impl LossEstimator {
         }
     }
 
-    /// Whether the estimator has enough sustained evidence for fountain recovery.
-    ///
-    /// Requires the qualification condition (EMA and recent loss at or above the
-    /// fountain threshold) to hold across several consecutive reports, the
-    /// recent window to be saturated and the measured loss to exceed the
-    /// threshold beyond chance. Neither a single lossy batch nor a random streak
-    /// may engage the rescue tier, which quintuples the traffic.
+    /// Loss that sets the repair rate: counted packets as soon as there are enough
+    /// of them, the smoothed estimate until then.
     #[doc(hidden)]
-    pub fn fountain_ready(&self) -> bool {
-        self.fountain_streak >= FOUNTAIN_SUSTAINED_REPORTS
-            && self.total_seen >= FOUNTAIN_MIN_RECENT_OBSERVATIONS
-            && self.burst_window.len() >= self.burst_capacity
-            && self.ema_loss_rate >= FOUNTAIN_LOSS_THRESHOLD
-            && self.recent_loss_rate() >= FOUNTAIN_LOSS_THRESHOLD
-            && self.sustained.exceeds(FOUNTAIN_LOSS_THRESHOLD)
-    }
-
-    /// Whether a significant change or burst was detected recently.
-    pub fn disturbance_detected(&self) -> bool {
-        if self.clean_link_confirmed() {
-            return false;
-        }
-        self.cusum_pos > self.cusum_thresh
-            || self.cusum_neg > self.cusum_thresh
-            || self.stable_ctr == 0
-    }
-
-    /// Return a normalized burst variance estimate in `[0.0, 1.0]`.
-    pub fn burst_variance(&self) -> f32 {
-        if self.burst_window.len() < 8 {
-            return 0.0;
-        }
-        let mut runs = Vec::new();
-        let mut current_run = 0u32;
-        for &lost in &self.burst_window {
-            if lost {
-                if current_run > 0 {
-                    runs.push(current_run);
-                }
-                current_run = 0;
-            } else {
-                current_run += 1;
-            }
-        }
-        if runs.is_empty() {
-            return 0.0;
-        }
-        let count = runs.len() as f32;
-        let mean = runs.iter().map(|&run| run as f32).sum::<f32>() / count;
-        let variance = runs.iter().map(|&run| (run as f32 - mean).powi(2)).sum::<f32>() / count;
-        (variance / (mean * mean + 1.0)).min(1.0)
+    pub fn repair_loss(&self) -> f32 {
+        self.recent.rate().unwrap_or_else(|| self.smoothed_loss())
     }
 
     /// Whether the clean-link proof has been reached.
     #[doc(hidden)]
     pub fn clean_link_confirmed(&self) -> bool {
-        self.clean_streak >= 32
+        self.clean_streak >= self.clean_proof
     }
 
     /// Current clean-link ACK streak for operator-facing adaptation diagnostics.
@@ -310,55 +257,17 @@ impl Default for LossEstimator {
 #[cfg(test)]
 mod tests {
     use super::LossEstimator;
-    use crate::target::FOUNTAIN_LOSS_THRESHOLD;
+    use crate::target::repair_interval;
 
     /// Production estimator parameters (`FecConfig::product_default`).
     fn prod_estimator() -> LossEstimator {
         LossEstimator::from_parameters(0.15, 16, true, 0.001, 0.01)
     }
 
-    /// A single lossy batch — e.g. in-flight packets declared lost after a
-    /// settle gap — must not qualify the fountain rescue tier on its own.
-    #[test]
-    fn single_loss_batch_does_not_arm_fountain() {
-        let mut est = prod_estimator();
-        for _ in 0..40 {
-            est.report_smoothed_rate(0.0, 4);
-            est.report_actual_observation(4, 0);
-        }
-        assert!(est.clean_link_confirmed());
-        // One large lossy batch and its spiked companion rate, then clean flow.
-        est.report_actual_observation(0, 8);
-        est.report_smoothed_rate(1.0, 8);
-        for _ in 0..16 {
-            est.report_smoothed_rate(0.0, 4);
-            est.report_actual_observation(4, 0);
-            assert!(!est.fountain_ready());
-        }
-    }
-
-    /// Sustained ≥25% loss across multiple reports must engage the rescue tier.
-    #[test]
-    fn sustained_loss_arms_fountain() {
-        let mut est = prod_estimator();
-        let mut armed = false;
-        for _ in 0..200 {
-            est.report_smoothed_rate(0.40, 4);
-            est.report_actual_observation(3, 2);
-            if est.fountain_ready() {
-                armed = true;
-                break;
-            }
-        }
-        assert!(armed, "sustained 40% loss must arm the fountain tier");
-    }
-
-    /// Feed independent random losses in reports of four packets and return how
-    /// many packets it took to arm the rescue tier.
-    fn packets_until_armed(seed: u64, loss_percent: u64, packets: usize) -> Option<usize> {
-        let mut est = prod_estimator();
+    /// Independent random losses in reports of four packets.
+    fn feed_random_loss(est: &mut LossEstimator, seed: u64, loss_percent: u64, packets: usize) {
         let mut state = seed;
-        for report in 1..=packets / 4 {
+        for _ in 0..packets / 4 {
             let lost = (0..4)
                 .filter(|_| {
                     // SplitMix64
@@ -371,29 +280,30 @@ mod tests {
                 .count();
             est.report_actual_observation(4 - lost, lost);
             est.report_smoothed_rate(lost as f32 / 4.0, 4);
-            if est.fountain_ready() {
-                return Some(report * 4);
-            }
         }
-        None
     }
 
-    /// The rescue tier separates 20% from 35% random loss and reacts in time.
+    /// The repair rate follows the real loss, not the last random streak, and
+    /// settles within a thousand packets after the loss changed.
     #[test]
-    fn random_moderate_loss_does_not_arm_fountain() {
-        let false_alarms =
-            (0..100).filter(|&seed| packets_until_armed(seed, 20, 3_000).is_some()).count();
-        assert!(false_alarms <= 1, "{false_alarms} of 100 paths with 20% loss armed the rescue");
-        for seed in 0..100 {
-            let armed = packets_until_armed(seed, 35, 3_000);
-            assert!(armed.is_some_and(|packets| packets <= 1_024), "seed {seed}: {armed:?}");
+    fn repair_rate_follows_random_loss_without_jumping() {
+        for seed in 0..50 {
+            let mut est = prod_estimator();
+            for (loss_percent, slowest, fastest) in [(5, 16, 5), (20, 3, 2), (35, 1, 1)] {
+                feed_random_loss(&mut est, seed, loss_percent, 1_024);
+                let every = repair_interval(est.repair_loss());
+                assert!(
+                    (fastest..=slowest).contains(&every),
+                    "seed {seed}, {loss_percent}% loss: one repair for {every} sources"
+                );
+            }
         }
     }
 
     /// A long stable era starves Kalman process noise to its floor; once the
     /// link turns clean the innovation path must restore responsiveness so the
-    /// estimate cannot stay pinned above the rescue threshold and re-emerge
-    /// after an isolated late loss resets the clean-link proof.
+    /// estimate cannot stay pinned high and re-emerge after an isolated late loss
+    /// resets the clean-link proof.
     #[test]
     fn frozen_kalman_does_not_reemerge_after_late_loss() {
         let mut est = prod_estimator();
@@ -409,11 +319,7 @@ mod tests {
         est.report_actual_observation(0, 1);
         for _ in 0..8 {
             est.report_smoothed_rate(0.0, 2);
-            assert!(
-                est.smoothed_loss() < FOUNTAIN_LOSS_THRESHOLD,
-                "stale estimate must not re-emerge above the rescue threshold"
-            );
-            assert!(!est.fountain_ready());
+            assert!(est.smoothed_loss() < 0.25, "stale estimate must not re-emerge");
         }
     }
 
@@ -431,6 +337,5 @@ mod tests {
             (0.15..=0.35).contains(&smoothed),
             "recent window should converge near 25% loss, got {smoothed}"
         );
-        assert!(!est.fountain_ready(), "25% boundary loss must not arm fountain");
     }
 }

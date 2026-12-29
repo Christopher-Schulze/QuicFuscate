@@ -333,22 +333,12 @@ impl DecoderVariant {
         }
     }
 
-    /// Borrow a known source symbol by id for cross-window seeding
-    /// (TODO-1018). Only the GF8 backend backs sliding equations.
+    /// Forget sources before `horizon`. Only GF8 decodes sliding equations; every
+    /// other backend lives as long as its block.
     #[doc(hidden)]
-    pub fn known_source(&self, id: u64) -> Option<&[u8]> {
-        match self {
-            Self::GF8(decoder) => decoder.known_source(id),
-            _ => None,
-        }
-    }
-
-    /// Whether any retained equation covers source `sid` (TODO-1018).
-    #[doc(hidden)]
-    pub fn pending_covers(&self, sid: u64) -> bool {
-        match self {
-            Self::GF8(decoder) => decoder.pending_covers(sid),
-            _ => false,
+    pub fn forget_before(&mut self, horizon: u64) {
+        if let Self::GF8(decoder) = self {
+            decoder.forget_before(horizon);
         }
     }
 

@@ -62,7 +62,7 @@ fn sealed_batches_keep_sequence_and_window_aligned() {
         for payload in batch {
             pair.client.conn.dgram_send(payload).expect("queue payload");
         }
-        let packets = FecPair::drain(&mut pair.client);
+        let packets = FecPair::drain(&pair.time, &mut pair.client);
         assert!(pair.client.conn.admitted_seal_batch_packets > 0, "sources must leave in a batch");
         // The first packet of the batch carries its first payload.
         pair.deliver(&packets[1..]);
@@ -80,7 +80,7 @@ fn loss_beyond_capability_stays_bounded_and_quic_retransmits() {
     let chunks = fec_payloads(4, 600);
     for (index, chunk) in chunks.iter().enumerate() {
         pair.client.conn.stream_send(0, chunk, false).expect("stream data");
-        let packets = FecPair::drain(&mut pair.client);
+        let packets = FecPair::drain(&pair.time, &mut pair.client);
         // One repair cannot replace three sources.
         pair.deliver(&packets[usize::from(index > 0)..]);
     }
@@ -200,7 +200,7 @@ fn invalid_and_finished_epochs_do_not_disturb_the_current_one() {
     let finished = header(4);
     for frame in [malformed, finished, finished] {
         assert!(pair.client.conn.queue_fec_frame(&frame, &[1; 64]));
-        let packets = FecPair::drain(&mut pair.client);
+        let packets = FecPair::drain(&pair.time, &mut pair.client);
         pair.deliver(&packets);
     }
     assert_eq!(pair.server.fec_epoch_rejects(), 2);
@@ -425,7 +425,6 @@ fn block_target(window: usize) -> crate::fec::FecProtectionTarget {
         family: FecBackendFamily::HeavyBlock,
         redundancy: 1.5,
         effective_window: window,
-        stream_every: None,
     }
 }
 
@@ -435,7 +434,7 @@ fn send_backlog_losing_first(pair: &mut FecPair, payloads: &[Vec<u8>]) {
     for payload in payloads {
         pair.client.conn.dgram_send(payload).expect("queue payload");
     }
-    let packets = FecPair::drain(&mut pair.client);
+    let packets = FecPair::drain(&pair.time, &mut pair.client);
     pair.deliver(&packets[1..]);
     pair.settle();
 }
@@ -504,7 +503,7 @@ fn an_inconsistent_encoder_costs_one_window_but_never_the_connection() {
         let payloads = fec_payloads(12, 200);
         // A foreign source closes the window early with an anchor outside it.
         let foreign = fec_packet(900, &[7; 64], None);
-        pair.client.fec.encode_into(foreign, &mut Vec::new());
+        pair.client.fec.encode_into(foreign, usize::MAX, &mut Vec::new());
         send_backlog_losing_first(&mut pair, &[vec![200; 90], vec![201; 90], vec![202; 90]]);
         send_backlog_losing_first(&mut pair, &[vec![203; 90], vec![204; 90], vec![205; 90]]);
         assert_eq!(pair.client.fec_coding_failures(), 1);
