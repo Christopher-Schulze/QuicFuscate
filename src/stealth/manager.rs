@@ -9,19 +9,12 @@ pub struct StealthManager {
     /// Immutable environment generation used by this runtime owner.
     env_snapshot: Arc<crate::env_utils::EnvSnapshot>,
     fingerprint: Arc<Mutex<FingerprintProfile>>,
-    /// Rotator over configured Reality cover targets (TODO-1048). Targets are
-    /// hosts whose certificate the hop legitimately presents or relays.
-    cover_targets: Option<CoverTargetRotator>,
     /// Cryptographic manager for key derivation.
     _crypto_manager: Arc<CryptoManager>,
     /// Active probe detector
     probe_detector: Option<ActiveProbeDetector>,
     /// Flow shaper for jitter and dummy retransmits
     flow_shaper: Option<FlowShaper>,
-    /// Cover traffic scheduler
-    cover_traffic: Option<CoverTrafficScheduler>,
-    /// Whether the one-shot WebTransport cover session plan was claimed.
-    webtransport_cover_claimed: AtomicBool,
     /// Escalation flag after probe detection
     escalated: AtomicBool,
     /// Escalation timeout
@@ -84,8 +77,6 @@ impl StealthManager {
             config.initial_os,
         )));
 
-        let cover_targets = Self::cover_targets_for_config(&config);
-
         let probe_detector = if config.dynamic_enabled
             || config.enable_traffic_padding
             || config.enable_timing_obfuscation
@@ -109,20 +100,6 @@ impl StealthManager {
             None
         };
 
-        // Initialize cover traffic scheduler only for modes that intentionally
-        // emit H3 cover requests. Performance keeps H3/QPACK persona active
-        // but must not generate extra cover traffic on the clean path.
-        let cover_traffic = if Self::cover_traffic_scheduler_allowed(&config) {
-            // Cover traffic names a configured cover target, never a fronted
-            // alias: the authority must match what the hop actually serves.
-            let target = cover_targets
-                .as_ref()
-                .map_or_else(|| "cdn.cloudflare.com".to_string(), |ct| ct.next_cover_target());
-            Some(CoverTrafficScheduler::new_with_clock(target, 5000, &clock)) // 5 second interval
-        } else {
-            None
-        };
-
         let intelligent_level_hints = Arc::new(qf_transport_types::IntelligentLevelHints::new());
 
         Self {
@@ -130,12 +107,9 @@ impl StealthManager {
             clock: clock.clone(),
             env_snapshot: Arc::clone(&env_snapshot),
             fingerprint,
-            cover_targets,
             _crypto_manager: crypto_manager,
             probe_detector,
             flow_shaper,
-            cover_traffic,
-            webtransport_cover_claimed: AtomicBool::new(false),
             escalated: AtomicBool::new(false),
             escalated_until: Arc::new(Mutex::new(None)),
             prefer_masque: AtomicBool::new(false),
@@ -148,16 +122,6 @@ impl StealthManager {
             _optimization_manager: optimization_manager,
             _background_owner: runtime_owner,
         }
-    }
-
-    /// Build the cover-target rotator from configuration. An explicit
-    /// `reality_cover_targets` list (including the StealthMax preset's broad
-    /// provider set) yields a rotator; an empty list means no cover targets.
-    fn cover_targets_for_config(config: &StealthConfig) -> Option<CoverTargetRotator> {
-        if config.reality_cover_targets.is_empty() {
-            return None;
-        }
-        Some(CoverTargetRotator::new(config.reality_cover_targets.clone()))
     }
 
     /// Builds the shared wire byte ledger for a new connection (TODO-1052).
@@ -232,11 +196,6 @@ impl StealthManager {
     }
 
     /// Returns QPACK (max_table_capacity, max_blocked_streams) tuned per browser profile.
-    /// Operating system of the persona that this connection shows.
-    pub fn persona_os(&self) -> OsProfile {
-        self.current_fingerprint().os
-    }
-
     pub(crate) fn qpack_runtime_profile(&self) -> (u64, u64) {
         let fingerprint = self.current_fingerprint();
         match fingerprint.browser {
@@ -271,6 +230,11 @@ impl StealthManager {
     pub(crate) fn current_persona_name(&self) -> String {
         let fingerprint = self.current_fingerprint();
         format!("{:?}/{:?}", fingerprint.browser, fingerprint.os)
+    }
+
+    /// Operating system of the persona that this connection shows.
+    pub fn persona_os(&self) -> OsProfile {
+        self.current_fingerprint().os
     }
 
     /// Applies the configured browser/OS persona's QUIC parameters to the
@@ -562,33 +526,6 @@ impl StealthManager {
         }
     }
 
-    /// Returns the next outer-hop cover request `(authority, path)` once the
-    /// weighted scheduler interval elapsed, otherwise `None`. The caller
-    /// encodes the headers through [`Self::get_http3_header_list`] — one
-    /// persona code path — and debits the wire ledger (TODO-1055).
-    pub(crate) fn cover_request_due(&self) -> Option<(String, String)> {
-        if !self.cover_header_emission_allowed() {
-            return None;
-        }
-        self.cover_traffic.as_ref().and_then(|sched| sched.next_cover_target())
-    }
-
-    fn cover_traffic_scheduler_allowed(config: &StealthConfig) -> bool {
-        config.enable_http3_masquerading
-            && !matches!(config.mode, StealthMode::Off | StealthMode::Performance)
-    }
-
-    pub(crate) fn cover_header_emission_allowed(&self) -> bool {
-        match self.config.mode {
-            StealthMode::Off | StealthMode::Performance => false,
-            // TODO-1059: the frozen image decides, never the escalation level.
-            StealthMode::Dynamic => {
-                self.config.dynamic_wire_image == qf_stealth::DynamicWireImage::Stealth
-            }
-            StealthMode::Stealth | StealthMode::StealthMax | StealthMode::Manual => true,
-        }
-    }
-
     /// Returns a vector of HTTP/3 headers for a request.
     pub(crate) fn get_http3_header_list(
         &self,
@@ -704,40 +641,10 @@ impl StealthManager {
         self.desired_masque_preference_with_hint(hint)
     }
 
-    /// Returns a bounded WebTransport-looking cover session plan.
-    ///
-    /// WebTransport cover is an H3 application-shape overlay only. It never
-    /// replaces the production Core/H3/MASQUE VPN carrier and is kept out of
-    /// the clean Performance/Intelligent level-0 path. The plan is claimed on
-    /// first read — at most one session is opened per connection.
-    pub(crate) fn webtransport_cover_plan(&self) -> Option<(String, String)> {
-        if !self.webtransport_cover_enabled() {
-            return None;
-        }
-        if self.webtransport_cover_claimed.swap(true, Ordering::Relaxed) {
-            return None;
-        }
-
-        let authority = self
-            .cover_targets
-            .as_ref()
-            .map_or_else(|| "cdn.cloudflare.com".to_string(), |ct| ct.next_cover_target());
-        Some((authority, "/wt/session".to_string()))
-    }
-
     /// Returns whether HTTP/3 requests may use the persona QPACK dynamic
     /// table and header-name index policy (outer-hop requests only).
     pub(crate) fn use_qpack_headers(&self) -> bool {
         self.config.use_qpack_headers
-    }
-
-    /// Returns whether this connection persona may negotiate WebTransport cover.
-    pub(crate) fn webtransport_cover_enabled(&self) -> bool {
-        // TODO-1059: the frozen image decides, never the escalation level.
-        let active = matches!(self.config.mode, StealthMode::StealthMax)
-            || (self.is_intelligent_runtime()
-                && self.config.dynamic_wire_image == qf_stealth::DynamicWireImage::Stealth);
-        active && self.config.enable_http3_masquerading
     }
 
     /// Escalate to a specific probe level (0 = quiet, 1 = probed, 2 = pressed).

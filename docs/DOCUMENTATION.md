@@ -1434,7 +1434,7 @@ For debug output on a server set `level = "debug"`, restart, and select mode `ve
 
 ## Stealth
 
-The stealth layer shapes what a network observer can see: persona, packet lengths, timing, cover traffic, probe handling and the outer IP header. It does not replace QUIC cryptography. Sealed QUIC datagrams are never changed after sealing.
+The stealth layer shapes what a network observer can see: persona, packet lengths, timing, probe handling and the outer IP header. It does not replace QUIC cryptography. Sealed QUIC datagrams are never changed after sealing.
 
 `crates/qf-stealth` owns configuration, personas, budgets and schedulers. `src/stealth/manager.rs` (`StealthManager`) applies them to one connection. `StealthRuntimeOwner` (`src/stealth/runtime.rs`) owns everything that outlives a connection.
 
@@ -1469,7 +1469,6 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 | Wire shape | none | none | `persona-trace` | `persona-trace` | `persona-trace` | `persona-trace` when padding is on |
 | Wire cap per second / per burst (bytes) | 0 / 0 | 0 / 0 | 65536 / 16384 | 65536 / 16384 | 65536 / 16384 | 0 / 0 |
 | Timing obfuscation | off | off | on, up to 750 us | on, up to 3000 us | on, up to 750 us | off |
-| Cover targets | none | none | none | built-in CDN list | none | none |
 | Persona rotation (next session) | off | off | off | all profiles, 120 s | off | off |
 | DoH | off | on | on | on | on | off |
 | Inner network fingerprint normalization | off | on | on | on | on | on |
@@ -1482,7 +1481,6 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 
 - `mode = "off"` alone is valid, and `mode = "stealth"` or `"Stealth MAX"` alone has padding and timing.
 - In `dynamic` the frozen image owns the packet shape. `enable_http3_masquerading`, `use_qpack_headers`, `enable_traffic_padding`, `enable_timing_obfuscation`, `enable_protocol_mimicry`, `padding_strategy` and `normalize_target_size` have no effect there. A warning names the written ones.
-- An empty list is a written value: `reality_cover_targets = []` turns the built-in targets of `Stealth MAX` off.
 - A key that contradicts the mode, such as `enable_traffic_padding = true` in `performance`, is an error.
 
 **Server per QKey.** A QKey that names another mode than the server file gets the full image of its own mode, as on the client. The shape keys listed above and `[fingerprint_rotation]` tune the mode of the file and do not carry over. DoH, cover targets, normalization, ICMP policy and wire caps of the file still apply. The persona stays the current one of the server.
@@ -1492,12 +1490,12 @@ These are the values of `StealthConfig::from_mode(..)`. They apply on every path
 | File names only | New behavior |
 |---|---|
 | `mode = "stealth"` | Padding and timing are now on |
-| `mode = "Stealth MAX"` | In addition the built-in cover targets and the rotation through all profiles every 120 s are on, and timing goes up to 3000 us |
+| `mode = "Stealth MAX"` | In addition the rotation through all profiles every 120 s is on, and timing goes up to 3000 us |
 | `mode = "performance"` | Protocol mimicry is off. The wire image is unchanged |
 | `mode = "manual"` | Masquerading, QPACK, mimicry and DoH are now off. Write the ones you need |
 | `mode = "off"` | Accepted, with everything off |
 
-To keep the old image, write the keys, for example `enable_traffic_padding = false` and `enable_timing_obfuscation = false`. Files copied from an older `config/quicfuscate.toml` contain all keys and therefore keep their image. Delete the keys to get the full mode. One exception: such a file has `reality_cover_targets = []`, so `Stealth MAX` on the CLI now runs without the built-in cover targets it had before. On the CLI, `initial_browser`, `initial_os`, `enable_doh`, `doh_provider`, `reality_cover_targets`, `use_utls`, `kill_switch` and `heartbeat_timeout_ms` of the file now take effect.
+To keep the old image, write the keys, for example `enable_traffic_padding = false` and `enable_timing_obfuscation = false`. Files copied from an older `config/quicfuscate.toml` contain all keys and therefore keep their image. Delete the keys to get the full mode. On the CLI, `initial_browser`, `initial_os`, `enable_doh`, `doh_provider`, `reality_cover_targets`, `use_utls`, `kill_switch` and `heartbeat_timeout_ms` of the file now take effect.
 
 ### Stealth Validation Rules
 
@@ -1516,7 +1514,7 @@ To keep the old image, write the keys, for example `enable_traffic_padding = fal
 
 | `dynamic_wire_image` | Effect |
 |---|---|
-| `stealth` (default) | Persona-trace padding, timing, cover requests and WebTransport cover from the first 1-RTT packet |
+| `stealth` (default) | Persona-trace padding and timing from the first 1-RTT packet |
 | `performance` | No padding, timing or cover. FEC stays inside QUIC packets. Payload stays on standard AES-GCM. A wire ledger with the default cap is still installed, so FEC repairs are capped |
 
 The thin image is not `mode = "performance"`. Only that mode uses the AEGIS payload.
@@ -1608,17 +1606,13 @@ This is a separate, stronger and costly defense in `[transport.traffic_analysis]
 - A machine may cause 10,000 steps per second by itself. One that triggers itself without end is turned off for that connection with a warning, and traffic goes on.
 - Packets that fail to decrypt are not reported to the machine. Received padding counts as a normal packet.
 
-### Stealth Cover Traffic
+### No Cover Traffic of Its Own
 
-| Layer | When | Details |
-|---|---|---|
-| Idle keepalive | All modes | One PING after half the idle timeout without peer activity. Counted in `quicfuscate_cover_ping_idle_keepalive_total`. It is not mimicry |
-| HTTP/3 cover request | Client, masquerade on, not in `off`, `performance` or the thin `dynamic` image | Every 5 s one weighted request such as `/`, `/favicon.ico` or `/css/main.css` with persona headers |
-| WebTransport cover | Client, `Stealth MAX` or `dynamic` stealth image | One session per connection. See [WebTransport Cover Session](#webtransport-cover-session) |
+The capture of a real browser shows no packet of its own after the handshake: it sends requests, answers server data with ACKs and is silent while idle. So an idle client is silent too. Releases up to 0.6.1 sent an HTTP/3 request every 5 seconds, handshake-sized PINGs and a WebTransport session; that regular beat was easier to recognize than silence.
 
-The authority of a cover request is a cover target, or `cdn.cloudflare.com` when none is set. The request still goes to the connected peer. It never opens a connection to that host.
-
-The capture of a real browser shows no packet of its own after the handshake: it sends requests, answers server data with ACKs and is silent while idle. So the client sends no cover PING. `circuit.hops.policy.enable_cover_ping` of older releases is ignored with a warning. HTTP/3 Server Push cover is removed. `enable_server_push_cover = true` is an error in the standalone parser, and the engine schema has no such key.
+- One PING after half the idle timeout without peer activity keeps the connection alive. It is not mimicry and counts in `quicfuscate_cover_ping_idle_keepalive_total`.
+- Padding, timing and the [traffic-analysis scheduler](#traffic-analysis-scheduler) remain. The scheduler is the way to hide idle phases, at the cost of bandwidth.
+- `circuit.hops.policy.enable_cover_ping` of older releases is ignored with a warning. `enable_server_push_cover = true` is an error in the standalone parser, and the engine schema has no such key.
 
 ### StealthBrain Runtime Control
 
@@ -1633,7 +1627,7 @@ It controls two things and nothing else:
 | ACK-eliciting threshold | 1 to 12, one step per change, at most one change per `policy_cooldown_ms` |
 | MASQUE preference | At most one change per 800 ms. Used only in `dynamic` |
 
-It does not control FEC, timing, padding, cover traffic, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the Brain.
+It does not control FEC, timing, padding, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the Brain.
 
 The `QUICFUSCATE_BRAIN_*` variables in [Configuration Reference (Full)](#configuration-reference-full) tune its limits.
 
@@ -1814,7 +1808,7 @@ A censor can send its own QUIC packets to a suspicious server and look at the an
 
 All of this must hold:
 
-1. `stealth.reality_cover_targets` is written in the server file, or `--cover-target` is given. The first entry is the cover host; without a port it is 443. The built-in list of `Stealth MAX` is not used, because the owners of those hosts did not agree.
+1. `stealth.reality_cover_targets` is written in the server file, or `--cover-target` is given. The first entry is the cover host; without a port it is 443.
 2. The sender belongs to no client connection, neither by address nor by connection ID.
 3. The packet is no Initial with the ID of a valid QKey. Unknown, expired and revoked keys count as invalid.
 
@@ -1847,7 +1841,7 @@ All VPN traffic runs through HTTP/3 with MASQUE. The parser and QPACK live in `s
 
 ### HTTP/3 Masquerade
 
-The persona adds browser headers to requests outside the `/tun` stream: MASQUE CONNECT, cover requests and ordinary client requests. The `/tun` stream carries only pseudo headers and `x-qf-*` headers.
+The persona adds browser headers to requests outside the `/tun` stream: MASQUE CONNECT and ordinary client requests. The `/tun` stream carries only pseudo headers and `x-qf-*` headers.
 
 | Persona | Header behavior |
 |---|---|
@@ -1858,7 +1852,7 @@ The persona adds browser headers to requests outside the `/tun` stream: MASQUE C
 - The order is `:method`, `:scheme`, `:authority`, `:path`, then the persona headers.
 - Persona headers are charged to the wire budget. If the budget is empty, the request is sent without them.
 - Known limit: Firefox header names keep capital letters. HTTP/3 requires lowercase names, so a strict peer can reject these requests, and the shape is not real Firefox.
-- In a circuit, inner hops use the same settings and can also send persona headers and cover requests. This costs bytes and hides nothing (TODO-1087).
+- In a circuit only the first hop sends persona headers, because nobody outside sees the others.
 
 ### Functional Request Headers
 
@@ -1902,7 +1896,7 @@ QPACK follows RFC 9204:
 - Unknown unidirectional stream types are ignored.
 - If the peer breaks HTTP/3 or QPACK rules, the connection closes once with the matching code of RFC 9114 or RFC 9204, for example `H3_FRAME_UNEXPECTED` (`0x105`) for DATA on the control stream.
 - Server Push does not exist. A push stream closes the connection with `H3_ID_ERROR` (`0x108`) on the client and `H3_STREAM_CREATION_ERROR` (`0x103`) on the server.
-- Known limit: `SETTINGS_ENABLE_CONNECT_PROTOCOL` and `SETTINGS_H3_DATAGRAM` are advertised only when WebTransport cover is on. MASQUE works between QuicFuscate peers without them. Interoperability with other MASQUE implementations is not claimed.
+- Both sides advertise `SETTINGS_H3_DATAGRAM`, and the server also `SETTINGS_ENABLE_CONNECT_PROTOCOL`. Interoperability with other MASQUE implementations is not claimed.
 
 ### CONNECT-UDP
 
@@ -1937,16 +1931,6 @@ The flow ID of a DATAGRAM is the stream ID divided by 4.
 - Counters exist for sent and received bytes and for the type `0x00`. `quicfuscate_masque_active` shows an open tunnel.
 - If a send queue is full, the packet is retried. It does not switch to another carrier.
 
-### WebTransport Cover Session
-
-WebTransport is only cover traffic. It never carries VPN data.
-
-- The client opens at most one session per connection with protocol `webtransport-h3` and path `/wt/session`. After the 2xx response both sides send a small unidirectional and a small bidirectional stream.
-- Limits: 4 sessions, 16 pending streams, 4 streams per direction, 1 MiB session data.
-- Unknown sessions, too many streams and streams after close are rejected.
-
-Known limits (TODO-1114): the session is planned before the peer settings are known, so the only attempt can be lost. It is not checked against the browser persona. The needed QUIC parameters are not negotiated, so draft-16 interoperability is not claimed.
-
 ## Bounded N-Hop MASQUE Circuits
 
 A circuit sends the tunnel through one or more relays to an exit. Every hop is a separate QUIC connection with its own TLS, QKey, packet numbers, timers and MTU. Inner connections travel through the CONNECT-UDP flow of the hop before them.
@@ -1973,7 +1957,7 @@ A circuit sends the tunnel through one or more relays to an exit. Every hop is a
 | `qkey_token_ref` | none | `env:NAME`, `file:PATH` or `keychain:service/account` (macOS) |
 | `role` | `exit` | `relay` for all hops except the last, which must be `exit` |
 | `connect_timeout_ms`, `idle_timeout_ms` | 10000, 30000 | Above 0 |
-| `policy.persona`, `policy.fec_mode`, `policy.enable_traffic_padding`, `policy.enable_timing_obfuscation` | inherit | Per-hop override. FEC is off on relay hops unless set. Browser headers and cover requests exist only on the first hop, the only one an observer of the client can see |
+| `policy.persona`, `policy.fec_mode`, `policy.enable_traffic_padding`, `policy.enable_timing_obfuscation` | inherit | Per-hop override. FEC is off on relay hops unless set. Browser headers exist only on the first hop, the only one an observer of the client can see |
 
 - Endpoints, QKey IDs and token references must be unique inside a circuit.
 - Tokens are resolved at runtime. They are never written to diagnostics or exports.

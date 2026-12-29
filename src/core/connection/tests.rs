@@ -659,18 +659,6 @@ fn outer_hop_persona_header_delta_debits_wire_budget() {
 }
 
 #[test]
-fn webtransport_cover_plan_is_a_one_shot() {
-    let manager = StealthManager::new(
-        StealthConfig::stealth_max(),
-        Arc::new(OptimizationManager::new()),
-        Arc::new(CryptoManager::new()),
-    );
-
-    assert!(manager.webtransport_cover_plan().is_some(), "first WT cover plan must be offered");
-    assert!(manager.webtransport_cover_plan().is_none(), "WT cover session is a one-shot emit");
-}
-
-#[test]
 fn circuit_headers_roundtrip_a_bounded_identity_without_path_disclosure() {
     let mut connection = test_connection();
     let circuit_id = [0xab; 16];

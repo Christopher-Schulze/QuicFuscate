@@ -1,7 +1,7 @@
 // --- 7. Stealth Manager and Configuration ---
 
 use crate::{
-    BrowserProfile, CoverTargetRotator, FingerprintProfile, OsProfile, RotationMode, StealthMode,
+    BrowserProfile, FingerprintProfile, OsProfile, RotationMode, StealthMode,
     TlsClientHelloProfileCatalog, WireShape,
 };
 use qf_common::env_utils::EnvSnapshot;
@@ -199,19 +199,14 @@ impl StealthConfig {
             enable_http3_masquerading: true,
             use_qpack_headers: true,
             normalize_target_size: 0,
-            // Cover PING: enabled in Stealth mode — the persona trace
-            // decides when a ping is due (TODO-1054), no fixed interval.
         }
     }
 
     /// Creates Anti-DPI mode - all features with aggressive settings.
     pub fn stealth_max() -> Self {
-        let targets = CoverTargetRotator::broad_providers();
         Self {
             mode: StealthMode::StealthMax,
-            // Reality cover targets replace the removed domain-fronting flag:
-            // probe traffic relays to hosts that present their own certificate.
-            reality_cover_targets: targets.targets().to_vec(),
+            reality_cover_targets: vec![],
             enable_http3_masquerading: true,
             use_qpack_headers: true,
             initial_browser: BrowserProfile::Chrome,

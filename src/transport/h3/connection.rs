@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use super as h3;
 
-mod masque_and_webtransport;
+mod masque;
 mod masque_classify;
 mod receive;
 
@@ -22,17 +22,6 @@ const MAX_H3_SETTING_VALUE: u64 = 16 * 1024 * 1024;
 const MAX_LOCAL_QPACK_BLOCKED_STREAMS: u64 = 64;
 const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 const SETTINGS_H3_DATAGRAM: u64 = 0x33;
-const SETTINGS_WT_ENABLED: u64 = 0x2c7c_f000;
-const SETTINGS_WT_INITIAL_MAX_DATA: u64 = 0x2b61;
-const SETTINGS_WT_INITIAL_MAX_STREAMS_UNI: u64 = 0x2b64;
-const SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI: u64 = 0x2b65;
-const WEBTRANSPORT_STREAM_SIGNAL: u64 = 0x41;
-const WEBTRANSPORT_UNI_STREAM_TYPE: u64 = 0x54;
-const MAX_WEBTRANSPORT_SESSIONS: usize = 4;
-const MAX_PENDING_WEBTRANSPORT_STREAMS: usize = 16;
-const WEBTRANSPORT_INITIAL_MAX_STREAMS_UNI: u64 = 4;
-const WEBTRANSPORT_INITIAL_MAX_STREAMS_BIDI: u64 = 4;
-const WEBTRANSPORT_INITIAL_MAX_DATA: u64 = 1024 * 1024;
 
 /// HTTP/3 connection with enhanced stream state management
 pub struct Connection {
@@ -53,9 +42,6 @@ pub struct Connection {
     peer_qpack_decoder_stream_id: Option<u64>,
     peer_request_stream_id: Option<u64>,
     peer_settings: Option<PeerSettings>,
-    webtransport_session_ids: HashMap<u64, u64>,
-    webtransport_sessions: HashMap<u64, WebTransportSession>,
-    pending_webtransport_streams: HashSet<u64>,
     goaway_sent: bool,
     goaway_received: bool,
     peer_goaway_id: Option<u64>,
@@ -106,50 +92,18 @@ enum StreamType {
     QpackEncoder,
     /// The peer's unframed QPACK decoder instruction stream.
     QpackDecoder,
-    /// A WebTransport unidirectional data stream after its session prefix.
-    WebTransportData,
     /// A peer-initiated bidirectional stream whose first varint is incomplete.
     Bidirectional,
     Request,
     Response,
     Control,
     Masque,
-    WebTransportCover,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct PeerSettings {
     maximum_table_capacity: u64,
     blocked_streams: u64,
-    enable_connect_protocol: bool,
-    h3_datagram: bool,
-    webtransport_enabled: bool,
-    webtransport_initial_max_data: u64,
-    webtransport_initial_max_streams_uni: u64,
-    webtransport_initial_max_streams_bidi: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WebTransportSessionState {
-    Pending,
-    Established,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum WebTransportStreamKind {
-    Unidirectional,
-    Bidirectional,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct WebTransportSession {
-    state: WebTransportSessionState,
-    local_unidirectional_streams: u64,
-    local_bidirectional_streams: u64,
-    peer_unidirectional_streams: u64,
-    peer_bidirectional_streams: u64,
-    local_data_bytes: u64,
-    peer_data_bytes: u64,
 }
 
 impl Connection {
@@ -199,9 +153,6 @@ impl Connection {
             peer_qpack_decoder_stream_id: None,
             peer_request_stream_id: None,
             peer_settings: None,
-            webtransport_session_ids: HashMap::new(),
-            webtransport_sessions: HashMap::new(),
-            pending_webtransport_streams: HashSet::new(),
             goaway_sent: false,
             goaway_received: false,
             peer_goaway_id: None,
@@ -214,12 +165,6 @@ impl Connection {
         // Try to emit the mandatory control-stream prologue immediately. A connection can be
         // constructed before peer flow-control limits are available, so a flow-control refusal
         // is deferred to the first operation that can make progress rather than failing setup.
-        if config.webtransport_enabled() {
-            conn.enable_datagrams(
-                WEBTRANSPORT_INITIAL_MAX_STREAMS_UNI as usize,
-                WEBTRANSPORT_INITIAL_MAX_STREAMS_UNI as usize,
-            );
-        }
         h3_conn.init_control_stream(conn)?;
         Ok(h3_conn)
     }
@@ -250,21 +195,12 @@ impl Connection {
             Self::encode_varint(setting, &mut settings_payload);
             Self::encode_varint(value, &mut settings_payload);
         }
-        if self.config.webtransport_enabled() {
-            if self.is_server {
-                Self::encode_varint(SETTINGS_ENABLE_CONNECT_PROTOCOL, &mut settings_payload);
-                Self::encode_varint(1, &mut settings_payload);
-            }
-            for (setting, value) in [
-                (SETTINGS_H3_DATAGRAM, 1),
-                (SETTINGS_WT_ENABLED, 1),
-                (SETTINGS_WT_INITIAL_MAX_STREAMS_UNI, WEBTRANSPORT_INITIAL_MAX_STREAMS_UNI),
-                (SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI, WEBTRANSPORT_INITIAL_MAX_STREAMS_BIDI),
-                (SETTINGS_WT_INITIAL_MAX_DATA, WEBTRANSPORT_INITIAL_MAX_DATA),
-            ] {
-                Self::encode_varint(setting, &mut settings_payload);
-                Self::encode_varint(value, &mut settings_payload);
-            }
+        // MASQUE needs both: RFC 9297 section 2.1.1 and RFC 9220 section 3.
+        Self::encode_varint(SETTINGS_H3_DATAGRAM, &mut settings_payload);
+        Self::encode_varint(1, &mut settings_payload);
+        if self.is_server {
+            Self::encode_varint(SETTINGS_ENABLE_CONNECT_PROTOCOL, &mut settings_payload);
+            Self::encode_varint(1, &mut settings_payload);
         }
 
         let mut prologue = Vec::with_capacity(settings_payload.len() + 4);
@@ -530,7 +466,7 @@ impl Connection {
                 return Err(Error::InternalError);
             }
         };
-        let webtransport_response = {
+        {
             let stream = self.streams.entry(stream_id).or_insert_with(|| StreamState {
                 _headers: Vec::new(),
                 body_buffer: Vec::new(),
@@ -545,25 +481,10 @@ impl Connection {
                 settings_received: false,
                 receive_message_state: ReceiveMessageState::AwaitingHeaders,
             });
-            let webtransport_response = stream._stream_type == StreamType::WebTransportCover;
             stream._headers = headers.to_vec();
-            stream._stream_type = if webtransport_response {
-                StreamType::WebTransportCover
-            } else {
-                StreamType::Response
-            };
+            stream._stream_type = StreamType::Response;
             stream.sent_bytes = stream.sent_bytes.saturating_add(sent);
             stream.fin_sent = fin;
-            webtransport_response
-        };
-        if webtransport_response {
-            match Self::masque_response_status(headers) {
-                Some(status) if (200..300).contains(&status) => {
-                    self.establish_webtransport_session(stream_id)?;
-                }
-                Some(status) if status >= 200 => self.remove_webtransport_session(stream_id),
-                _ => {}
-            }
         }
         crate::optimize::telemetry::H3_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::optimize::telemetry::H3_HEADERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -703,7 +624,6 @@ impl Connection {
             return Err(error);
         }
         self.flush_qpack_decoder_instructions(conn)?;
-        self.publish_ready_webtransport_streams();
 
         // Lightweight GC using fin_received.
         let done: Vec<u64> = self
@@ -711,11 +631,7 @@ impl Connection {
             .iter()
             .filter_map(|(id, st)| {
                 let pending_event = self.pending_events.iter().any(|(event_id, _)| event_id == id);
-                if st.fin_received
-                    && st.body_buffer.is_empty()
-                    && !pending_event
-                    && !self.pending_webtransport_streams.contains(id)
-                {
+                if st.fin_received && st.body_buffer.is_empty() && !pending_event {
                     Some(*id)
                 } else {
                     None
@@ -726,12 +642,6 @@ impl Connection {
             self.streams.remove(&id);
             self.finished_streams.remove(&id);
             self.masque_flow.remove(&id);
-            if self.webtransport_sessions.contains_key(&id) {
-                self.remove_webtransport_session(id);
-            } else {
-                self.webtransport_session_ids.remove(&id);
-                self.pending_webtransport_streams.remove(&id);
-            }
             if self.peer_request_stream_id == Some(id) {
                 self.peer_request_stream_id = None;
             }

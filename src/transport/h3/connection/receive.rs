@@ -39,7 +39,6 @@ impl Connection {
                 self.peer_qpack_decoder_stream_id = Some(stream_id);
                 Ok(StreamType::QpackDecoder)
             }
-            WEBTRANSPORT_UNI_STREAM_TYPE => Ok(StreamType::WebTransportData),
             _ => Ok(StreamType::UnknownUnidirectional),
         }
     }
@@ -68,32 +67,11 @@ impl Connection {
                 0x01 | 0x06 | 0x07 if value > MAX_H3_SETTING_VALUE => {
                     return Err(Error::ExcessiveLoad);
                 }
-                SETTINGS_ENABLE_CONNECT_PROTOCOL | SETTINGS_H3_DATAGRAM | SETTINGS_WT_ENABLED
-                    if value > 1 =>
-                {
-                    return Err(Error::SettingsError);
-                }
-                SETTINGS_WT_INITIAL_MAX_STREAMS_UNI | SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI
-                    if value > (1u64 << 60) =>
-                {
+                SETTINGS_ENABLE_CONNECT_PROTOCOL | SETTINGS_H3_DATAGRAM if value > 1 => {
                     return Err(Error::SettingsError);
                 }
                 0x01 => settings.maximum_table_capacity = value,
                 0x07 => settings.blocked_streams = value,
-                SETTINGS_ENABLE_CONNECT_PROTOCOL => {
-                    settings.enable_connect_protocol = value == 1;
-                }
-                SETTINGS_H3_DATAGRAM => settings.h3_datagram = value == 1,
-                SETTINGS_WT_ENABLED => settings.webtransport_enabled = value == 1,
-                SETTINGS_WT_INITIAL_MAX_STREAMS_UNI => {
-                    settings.webtransport_initial_max_streams_uni = value;
-                }
-                SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI => {
-                    settings.webtransport_initial_max_streams_bidi = value;
-                }
-                SETTINGS_WT_INITIAL_MAX_DATA => {
-                    settings.webtransport_initial_max_data = value;
-                }
                 _ => {}
             }
         }
@@ -101,20 +79,6 @@ impl Connection {
             return Err(Error::FrameError);
         }
         Ok(settings)
-    }
-
-    pub(super) fn peer_supports_webtransport(&self) -> bool {
-        if !self.config.webtransport_enabled() {
-            return false;
-        }
-        self.peer_settings.as_ref().is_some_and(|settings| {
-            settings.webtransport_enabled
-                && settings.h3_datagram
-                && (self.is_server || settings.enable_connect_protocol)
-                && settings.webtransport_initial_max_streams_uni > 0
-                && settings.webtransport_initial_max_streams_bidi > 0
-                && settings.webtransport_initial_max_data > 0
-        })
     }
 
     pub(super) fn decode_single_varint_payload(payload: &[u8]) -> Result<u64, Error> {
@@ -141,9 +105,6 @@ impl Connection {
         if matches!(frame_type, 0x02 | 0x06 | 0x08 | 0x09) {
             return Err(Error::FrameUnexpected);
         }
-        if frame_type == WEBTRANSPORT_STREAM_SIGNAL {
-            return Err(Error::FrameError);
-        }
 
         let known_frame = matches!(frame_type, 0x00 | 0x01 | 0x03 | 0x04 | 0x05 | 0x07 | 0x0d);
         match stream_type {
@@ -165,10 +126,7 @@ impl Connection {
                 }
                 Ok(())
             }
-            StreamType::Request
-            | StreamType::Response
-            | StreamType::Masque
-            | StreamType::WebTransportCover => {
+            StreamType::Request | StreamType::Response | StreamType::Masque => {
                 if known_frame && !matches!(frame_type, 0x00 | 0x01 | 0x05) {
                     return Err(Error::FrameUnexpected);
                 }
@@ -187,83 +145,7 @@ impl Connection {
             | StreamType::Bidirectional
             | StreamType::UnknownUnidirectional
             | StreamType::QpackEncoder
-            | StreamType::QpackDecoder
-            | StreamType::WebTransportData => Err(Error::InternalError),
-        }
-    }
-
-    pub(super) fn buffer_raw_stream_data(
-        &mut self,
-        stream_id: u64,
-        data: &[u8],
-        fin: bool,
-    ) -> Result<(), Error> {
-        let session_id =
-            self.webtransport_session_ids.get(&stream_id).copied().ok_or(Error::IdError)?;
-        let session = self.webtransport_sessions.get(&session_id).ok_or(Error::IdError)?;
-        let session_ready = session.state == WebTransportSessionState::Established;
-        let data_len = u64::try_from(data.len()).map_err(|_| Error::ExcessiveLoad)?;
-        let next_data_bytes =
-            session.peer_data_bytes.checked_add(data_len).ok_or(Error::ExcessiveLoad)?;
-        if next_data_bytes > WEBTRANSPORT_INITIAL_MAX_DATA {
-            return Err(Error::ExcessiveLoad);
-        }
-        let needs_pending_slot = !session_ready
-            && (!data.is_empty() || fin)
-            && !self.pending_webtransport_streams.contains(&stream_id);
-        if needs_pending_slot
-            && self.pending_webtransport_streams.len() >= MAX_PENDING_WEBTRANSPORT_STREAMS
-        {
-            return Err(Error::ExcessiveLoad);
-        }
-        if !data.is_empty() {
-            let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
-            let buffered_len =
-                stream.body_buffer.len().checked_add(data.len()).ok_or(Error::ExcessiveLoad)?;
-            if buffered_len > MAX_BUFFERED_H3_FRAME {
-                return Err(Error::ExcessiveLoad);
-            }
-            stream.body_buffer.extend_from_slice(data);
-            if session_ready {
-                self.pending_events.push_back((stream_id, Event::Data));
-            } else {
-                self.pending_webtransport_streams.insert(stream_id);
-            }
-        }
-        let session = self.webtransport_sessions.get_mut(&session_id).ok_or(Error::IdError)?;
-        session.peer_data_bytes = next_data_bytes;
-        if fin {
-            if let Some(stream) = self.streams.get_mut(&stream_id) {
-                stream.fin_received = true;
-            }
-            if session_ready {
-                self.pending_events.push_back((stream_id, Event::Finished));
-            } else {
-                self.pending_webtransport_streams.insert(stream_id);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn publish_ready_webtransport_streams(&mut self) {
-        let ready: Vec<u64> = self
-            .pending_webtransport_streams
-            .iter()
-            .copied()
-            .filter(|stream_id| {
-                self.webtransport_session_ids
-                    .get(stream_id)
-                    .is_some_and(|session_id| self.webtransport_session_is_established(*session_id))
-            })
-            .collect();
-        for stream_id in ready {
-            self.pending_webtransport_streams.remove(&stream_id);
-            if self.streams.get(&stream_id).is_some_and(|stream| !stream.body_buffer.is_empty()) {
-                self.pending_events.push_back((stream_id, Event::Data));
-            }
-            if self.streams.get(&stream_id).is_some_and(|stream| stream.fin_received) {
-                self.pending_events.push_back((stream_id, Event::Finished));
-            }
+            | StreamType::QpackDecoder => Err(Error::InternalError),
         }
     }
 
@@ -299,9 +181,6 @@ impl Connection {
             Some(StreamType::QpackDecoder) => {
                 self.encoder.process_decoder_stream(received)?;
                 return if fin { Err(Error::ClosedCriticalStream) } else { Ok(()) };
-            }
-            Some(StreamType::WebTransportData) => {
-                return self.buffer_raw_stream_data(stream_id, received, fin);
             }
             _ => {}
         }
@@ -360,42 +239,6 @@ impl Connection {
                 .get(&stream_id)
                 .is_some_and(|stream| stream._stream_type == StreamType::Bidirectional)
         {
-            let (signal, signal_len) = match Self::decode_varint(&buffered) {
-                Ok(decoded) => decoded,
-                Err(Error::BufferTooShort) => {
-                    let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
-                    stream.frame_buffer.extend_from_slice(&buffered);
-                    if fin {
-                        return Err(Error::FrameError);
-                    }
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            };
-            if signal == WEBTRANSPORT_STREAM_SIGNAL {
-                let (session_id, session_id_len) =
-                    match Self::decode_varint(&buffered[signal_len..]) {
-                        Ok(decoded) => decoded,
-                        Err(Error::BufferTooShort) => {
-                            let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
-                            stream.frame_buffer.extend_from_slice(&buffered);
-                            if fin {
-                                return Err(Error::FrameError);
-                            }
-                            return Ok(());
-                        }
-                        Err(error) => return Err(error),
-                    };
-                let prefix_len =
-                    signal_len.checked_add(session_id_len).ok_or(Error::ExcessiveLoad)?;
-                return self.bind_peer_webtransport_stream(
-                    stream_id,
-                    session_id,
-                    false,
-                    &buffered[prefix_len..],
-                    fin,
-                );
-            }
             if !conn.is_server() {
                 return Err(Error::StreamCreationError);
             }
@@ -424,34 +267,7 @@ impl Connection {
             };
             let classified =
                 self.classify_peer_unidirectional_stream(conn, stream_id, stream_type)?;
-            let mut prefix_len = type_len;
-            let mut webtransport_session_id = None;
-            if stream_type == WEBTRANSPORT_UNI_STREAM_TYPE {
-                let (session_id, session_id_len) = match Self::decode_varint(&buffered[type_len..])
-                {
-                    Ok(decoded) => decoded,
-                    Err(Error::BufferTooShort) => {
-                        let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
-                        stream.frame_buffer.extend_from_slice(&buffered);
-                        if fin {
-                            return Err(Error::FrameError);
-                        }
-                        return Ok(());
-                    }
-                    Err(error) => return Err(error),
-                };
-                if session_id & 0x03 != 0 {
-                    return Err(Error::IdError);
-                }
-                webtransport_session_id = Some(session_id);
-                prefix_len = prefix_len.checked_add(session_id_len).ok_or(Error::ExcessiveLoad)?;
-            }
-            buffered.drain(..prefix_len);
-            if classified == StreamType::WebTransportData {
-                let session_id = webtransport_session_id.ok_or(Error::IdError)?;
-                return self
-                    .bind_peer_webtransport_stream(stream_id, session_id, true, &buffered, fin);
-            }
+            buffered.drain(..type_len);
             if let Some(stream) = self.streams.get_mut(&stream_id) {
                 stream._stream_type = classified;
             }
@@ -582,36 +398,9 @@ impl Connection {
                         .is_some_and(|status| (200..300).contains(&status));
                     let masque_response_accepted =
                         current_stream_type == StreamType::Masque && success_response;
-                    let webtransport_request = conn.is_server()
-                        && current_stream_type == StreamType::Request
-                        && Self::is_webtransport_connect(&headers)?;
-                    let webtransport_response_status =
-                        if current_stream_type == StreamType::WebTransportCover {
-                            Self::masque_response_status(&headers)
-                        } else {
-                            None
-                        };
                     let informational_response = !conn.is_server()
                         && Self::masque_response_status(&headers)
                             .is_some_and(|status| (100..200).contains(&status));
-                    if webtransport_request {
-                        if !self.peer_supports_webtransport() {
-                            return Err(Error::SettingsError);
-                        }
-                        self.register_webtransport_session(stream_id)?;
-                        if let Some(stream) = self.streams.get_mut(&stream_id) {
-                            stream._stream_type = StreamType::WebTransportCover;
-                        }
-                    }
-                    match webtransport_response_status {
-                        Some(status) if (200..300).contains(&status) => {
-                            self.establish_webtransport_session(stream_id)?;
-                        }
-                        Some(status) if status >= 200 => {
-                            self.remove_webtransport_session(stream_id);
-                        }
-                        _ => {}
-                    }
                     if let Some(stream) = self.streams.get_mut(&stream_id) {
                         stream.receive_message_state = match stream.receive_message_state {
                             ReceiveMessageState::AwaitingHeaders if informational_response => {

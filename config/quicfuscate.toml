@@ -217,8 +217,8 @@ mode = "dynamic"
 # Cover targets, as host or host:port.
 # Server: senders without a QKey, for example the scanner of a censor, are relayed to
 # the first entry and get its genuine answers. Without an entry there is no relay.
-# Client: names used for cover requests inside the encrypted connection.
-# "Stealth MAX" brings a client list; an empty list here switches it off.
+# Client: authority of the MASQUE request inside the encrypted connection, normally
+# left empty.
 # --cover-target and --disable-cover override this key. List only hosts that you own
 # or may relay to.
 # The old enable_domain_fronting flag was removed in TODO-1048: setting it to

@@ -34,7 +34,7 @@ fn test_mode_feature_matrix_core_expectations() {
     assert!(stealth.enable_timing_obfuscation);
 
     assert!(anti.enable_http3_masquerading);
-    assert!(!anti.reality_cover_targets.is_empty());
+    assert!(anti.reality_cover_targets.is_empty());
     assert!(anti.enable_traffic_padding);
     assert!(anti.enable_timing_obfuscation);
     assert!(anti.use_qpack_headers);
@@ -94,8 +94,8 @@ fn test_no_mode_silently_disables_required_primitives() {
         "Intelligent mode starts from the clean Performance baseline"
     );
     assert!(
-        !StealthConfig::from_mode(StealthMode::StealthMax).reality_cover_targets.is_empty(),
-        "Anti-DPI mode is the only preset that populates Reality cover targets by default"
+        StealthConfig::from_mode(StealthMode::StealthMax).reality_cover_targets.is_empty(),
+        "no preset names hosts of others as cover targets"
     );
 }
 

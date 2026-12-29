@@ -6,9 +6,7 @@
 #[doc(hidden)]
 pub use config::{RotationMode, StealthMode};
 #[doc(hidden)]
-pub use cover_targets::{CdnProvider, CoverTargetRotator};
 #[doc(hidden)]
-pub use cover_traffic::CoverTrafficScheduler;
 #[doc(hidden)]
 pub use escalation::EscalationState;
 #[doc(hidden)]
@@ -52,7 +50,6 @@ pub mod chaff;
 #[doc(hidden)]
 pub mod config;
 #[doc(hidden)]
-pub mod cover_traffic;
 #[doc(hidden)]
 pub mod escalation;
 #[doc(hidden)]
@@ -82,148 +79,6 @@ pub mod traffic;
 pub mod transport_params;
 
 pub mod wire_budget;
-
-mod cover_targets {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    const DEFAULT_COVER_TARGET: &str = "cdn.cloudflare.com";
-
-    /// Supported CDN providers for cover-target rotation.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    #[doc(hidden)]
-    pub enum CdnProvider {
-        Cloudflare,
-        Fastly,
-        Akamai,
-        CloudFront,
-        GoogleCloud,
-        AzureCDN,
-        StackPath,
-        KeyCDN,
-        BunnyCDN,
-        Imperva,
-    }
-
-    impl CdnProvider {
-        fn domains(self) -> Vec<&'static str> {
-            match self {
-                Self::Cloudflare => vec![
-                    "cdn.cloudflare.com",
-                    "cloudflare-dns.com",
-                    "one.one.one.one",
-                    "warp.plus",
-                    "workers.dev",
-                ],
-                Self::Fastly => vec!["cdn.fastly.net", "fastly.com", "fastlylb.net", "fsly.net"],
-                Self::Akamai => vec![
-                    "akamaized.net",
-                    "akamai.net",
-                    "akamaihd.net",
-                    "akamaitechnologies.com",
-                    "edgesuite.net",
-                ],
-                Self::CloudFront => {
-                    vec!["cloudfront.net", "amazonaws.com", "aws.amazon.com", "awsstatic.com"]
-                }
-                Self::GoogleCloud => vec![
-                    "googleapis.com",
-                    "googleusercontent.com",
-                    "googlevideo.com",
-                    "gstatic.com",
-                    "google.com",
-                ],
-                Self::AzureCDN => {
-                    vec!["azureedge.net", "azure.microsoft.com", "windows.net", "msecnd.net"]
-                }
-                Self::StackPath => vec!["stackpathdns.com", "stackpathcdn.com", "bootstrapcdn.com"],
-                Self::KeyCDN => vec!["kxcdn.com", "keycdn.com"],
-                Self::BunnyCDN => vec!["b-cdn.net", "bunnycdn.com"],
-                Self::Imperva => vec!["incapdns.net", "imperva.com"],
-            }
-        }
-    }
-
-    /// Thread-safe rotation over cover-target hostnames.
-    ///
-    /// Cover targets are names whose certificate the selected hop legitimately
-    /// presents or relays (TODO-1048): they name real endpoints, never an SNI
-    /// that disagrees with the certificate of the connection it is sent on.
-    #[doc(hidden)]
-    pub struct CoverTargetRotator {
-        targets: Arc<[String]>,
-        index: AtomicUsize,
-    }
-
-    impl CoverTargetRotator {
-        /// Create a rotator from an explicit cover-target list.
-        #[inline]
-        #[doc(hidden)]
-        pub fn new(targets: Vec<String>) -> Self {
-            Self { targets: Arc::from(targets), index: AtomicUsize::new(0) }
-        }
-
-        /// Create a rotator from all targets exposed by the given providers.
-        #[inline]
-        #[doc(hidden)]
-        pub fn from_providers(providers: Vec<CdnProvider>) -> Self {
-            let targets = providers
-                .into_iter()
-                .flat_map(|provider| provider.domains().into_iter().map(str::to_owned))
-                .collect();
-            Self::new(targets)
-        }
-
-        /// Create the built-in broad provider rotation.
-        #[inline]
-        #[doc(hidden)]
-        pub fn broad_providers() -> Self {
-            Self::from_providers(vec![
-                CdnProvider::Cloudflare,
-                CdnProvider::Fastly,
-                CdnProvider::Akamai,
-                CdnProvider::CloudFront,
-                CdnProvider::GoogleCloud,
-                CdnProvider::AzureCDN,
-                CdnProvider::StackPath,
-                CdnProvider::KeyCDN,
-                CdnProvider::BunnyCDN,
-                CdnProvider::Imperva,
-            ])
-        }
-
-        /// Select the next configured cover target using strict round-robin order.
-        #[inline]
-        #[doc(hidden)]
-        pub fn next_cover_target(&self) -> String {
-            if self.targets.is_empty() {
-                return DEFAULT_COVER_TARGET.to_owned();
-            }
-            let current = self.index.fetch_add(1, Ordering::Relaxed);
-            self.targets[current % self.targets.len()].clone()
-        }
-
-        /// Return the configured cover targets for compatibility projections and tests.
-        #[inline]
-        #[doc(hidden)]
-        pub fn targets(&self) -> &[String] {
-            &self.targets
-        }
-
-        /// Select a random configured cover target, falling back to the default.
-        #[inline]
-        #[doc(hidden)]
-        pub fn random_cover_target(&self) -> String {
-            use rand::seq::IndexedRandom;
-            let mut rng = rand::rng();
-            self.targets
-                .as_ref()
-                .choose(&mut rng)
-                .cloned()
-                .unwrap_or_else(|| DEFAULT_COVER_TARGET.to_owned())
-        }
-    }
-}
 
 mod flow_shaping {
     use qf_common::time_source::ProtocolClock;
@@ -412,27 +267,9 @@ mod flow_shaping {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BrowserProfile, CdnProvider, CoverTargetRotator, FlowShaper, OsProfile, StealthPacketClass,
-    };
+    use super::{BrowserProfile, FlowShaper, OsProfile, StealthPacketClass};
     use qf_common::time_source::ProtocolClock;
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn cover_target_rotation_is_deterministic_and_empty_falls_back() {
-        let rotator = CoverTargetRotator::new(vec!["a.example".into(), "b.example".into()]);
-        assert_eq!(rotator.next_cover_target(), "a.example");
-        assert_eq!(rotator.next_cover_target(), "b.example");
-        assert_eq!(rotator.next_cover_target(), "a.example");
-        assert_eq!(CoverTargetRotator::new(Vec::new()).next_cover_target(), "cdn.cloudflare.com");
-    }
-
-    #[test]
-    fn provider_catalogs_have_expected_domains() {
-        let rotator = CoverTargetRotator::from_providers(vec![CdnProvider::Cloudflare]);
-        assert!(rotator.targets().iter().any(|target| target.contains("cloudflare")));
-        assert!(CoverTargetRotator::broad_providers().targets().len() >= 20);
-    }
 
     #[test]
     fn flow_shaper_clamps_jitter_and_paces_handshakes() {

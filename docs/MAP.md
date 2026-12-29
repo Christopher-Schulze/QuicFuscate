@@ -123,7 +123,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `src/transport.rs`, `src/transport/` | QUIC connection state machine, packets, configuration and HTTP/3; the rest projects transport crates |
 | `src/transport/connection/` | lifecycle, receive, send, PMTU and public connection API |
 | `src/transport/packet/` | headers, connection setup, key context, Retry, version negotiation, Initial secrets |
-| `src/transport/h3/` | H3 connection, QPACK, MASQUE and WebTransport |
+| `src/transport/h3/` | H3 connection, QPACK and MASQUE |
 | `src/qftls.rs`, `src/qftls/` | rustls provider, packet-owner snapshots, private cipher negotiation |
 | `src/stealth/` | stealth manager, shared runtime workers, outer IP/UDP header options |
 | `src/fec.rs` | public names of `qf-fec` |
@@ -158,7 +158,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-pki` | CA hierarchy, server certificate creation and reuse; library only, the server does not call it |
 | `qf-privilege` | privilege drop and verification |
 | `qf-simd` | architecture-specific SIMD kernels |
-| `qf-stealth` | personas, stealth configuration, wire budget, cover traffic, probe detection |
+| `qf-stealth` | personas, stealth configuration, wire budget, probe detection |
 | `qf-telemetry` | counters, gauges and text export |
 | `qf-transport-anti-replay` | 0-RTT strike register |
 | `qf-transport-cc` | Reno, CUBIC, BBR2 and BBR3 |

@@ -226,26 +226,6 @@ fn rate_choker_deficit_causes_positive_wait() {
     assert!(wait > std::time::Duration::ZERO, "wait after drain must be > 0");
 }
 
-// --- CoverTargetRotator Tests ---
-
-#[test]
-fn cover_target_result_always_in_list() {
-    let targets =
-        vec!["alpha.example".to_string(), "beta.example".to_string(), "gamma.example".to_string()];
-    let rotator = super::CoverTargetRotator::new(targets.clone());
-    for _ in 0..30 {
-        let t = rotator.next_cover_target();
-        assert!(targets.contains(&t), "returned target '{}' not in configured list", t);
-    }
-}
-
-#[test]
-fn cover_target_broad_providers_returns_non_empty() {
-    let rotator = super::CoverTargetRotator::broad_providers();
-    let t = rotator.next_cover_target();
-    assert!(!t.is_empty(), "broad providers must return a non-empty cover target");
-}
-
 // --- Http3Masquerade Tests ---
 
 #[test]
@@ -393,8 +373,6 @@ fn test_dynamic_wire_image_frozen_under_probe_escalation() {
     // Baseline: stealth image gates are already open at level 0; the Brain
     // holds no packet-shape actuator at all — the permission table only
     // carries the congestion-driven ACK threshold (TODO-1060).
-    assert!(mgr.cover_header_emission_allowed());
-    assert!(mgr.webtransport_cover_enabled());
     let perms = mgr.brain_runtime_permissions();
     assert!(perms.ack_threshold, "no operator override → ACK threshold unlocked");
     assert!(!mgr.masque_preferred());
@@ -416,8 +394,6 @@ fn test_dynamic_wire_image_frozen_under_probe_escalation() {
     assert!(mgr.masque_preferred(), "reality/masque armed may flip under pressure");
 
     // Frozen image: every wire-shape decision is identical to pre-escalation.
-    assert!(mgr.cover_header_emission_allowed(), "cover gate must not re-key on level");
-    assert!(mgr.webtransport_cover_enabled(), "WT gate must not re-key on level");
     // AEAD stays AES-GCM regardless of escalation.
     assert!(!crate::engine::runtime_mode_uses_libaegis(StealthMode::Dynamic, false));
 }
@@ -431,8 +407,6 @@ fn test_dynamic_performance_image_keeps_gates_closed_under_escalation() {
         Arc::new(OptimizationManager::new()),
         Arc::new(CryptoManager::new()),
     );
-    assert!(!mgr.cover_header_emission_allowed());
-    assert!(!mgr.webtransport_cover_enabled());
 
     for _ in 0..8 {
         mgr.record_probe_for_test();
@@ -440,24 +414,8 @@ fn test_dynamic_performance_image_keeps_gates_closed_under_escalation() {
     assert_eq!(mgr.escalation_level(), 2);
     mgr.escalate_to_level(2);
 
-    assert!(!mgr.cover_header_emission_allowed(), "image gates never re-open mid-connection");
-    assert!(!mgr.webtransport_cover_enabled());
     // The Brain still sees the probe level.
     assert_eq!(mgr.intelligent_level_hints().probe_level(), 2);
-}
-
-/// De-escalation returns the probe level to 0 — and nothing else changed.
-#[test]
-fn test_de_escalation_keeps_the_image_gates_open() {
-    let mgr = StealthManager::new(
-        StealthConfig::dynamic(),
-        Arc::new(OptimizationManager::new()),
-        Arc::new(CryptoManager::new()),
-    );
-    mgr.escalate_to_level(2);
-    mgr.de_escalate_to_level(0);
-    assert!(mgr.cover_header_emission_allowed());
-    assert!(mgr.webtransport_cover_enabled());
 }
 
 /// Single probe detection must NOT trigger escalation (stays at Level 0).

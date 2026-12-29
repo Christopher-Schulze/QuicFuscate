@@ -42,9 +42,6 @@ Rules-File Guard (Stealth Module)
 -------------------------------------------------------------------------------
 - No placeholders in production code. All public methods must be fully
   implemented and concurrency-safe.
-- CoverTargetRotator uses atomics for lock-free selection; changes must keep
-  thread-safety and deterministic semantics. Cover targets are hosts whose
-  certificate the hop legitimately presents or relays - never an SNI alias.
 - Stealth state transitions must remain concurrency-safe and free of dead
   compatibility paths; no stubs.
 - Deterministic ClientHello metadata must never be presented as a wire override;
@@ -82,8 +79,6 @@ pub use fingerprint::{
 // Legacy external TLS FFI removed: rustls owns the real handshake and the
 // deterministic profile catalog is retained only for compatibility/audit work.
 
-#[cfg(test)]
-pub(crate) use qf_stealth::CdnProvider;
 pub use qf_stealth::WireShape;
 pub use qf_stealth::{
     ActiveProbeDetector, ChaffGenerator, FecMode, Http3Masquerade, ProbeResponseMode, RotationMode,
@@ -92,9 +87,7 @@ pub use qf_stealth::{
 };
 pub use qf_stealth::{BrowserProfile, FingerprintProfile, OsProfile};
 pub(crate) use qf_stealth::{BudgetLedger, WireBudget};
-pub(crate) use qf_stealth::{
-    CoverTargetRotator, CoverTrafficScheduler, EscalationState, FlowShaper, StealthPacketClass,
-};
+pub(crate) use qf_stealth::{EscalationState, FlowShaper, StealthPacketClass};
 
 mod http3_masquerade;
 mod manager;

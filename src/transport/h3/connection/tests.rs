@@ -105,79 +105,6 @@ fn make_paired_h3_connections_with_configs(
     (client, server, recv_info, client_h3, server_h3)
 }
 
-fn make_established_webtransport_connections() -> (
-    super::super::super::Connection,
-    super::super::super::Connection,
-    crate::transport::RecvInfo,
-    Connection,
-    Connection,
-    u64,
-) {
-    let mut client_config = must_succeed(Config::new());
-    client_config.set_webtransport_enabled(true);
-    let mut server_config = must_succeed(Config::new());
-    server_config.set_webtransport_enabled(true);
-    let (mut client, mut server, recv_info, mut client_h3, mut server_h3) =
-        make_paired_h3_connections_with_configs(&client_config, &server_config);
-    assert!(client_h3.peer_supports_webtransport());
-    assert!(server_h3.peer_supports_webtransport());
-
-    let session_id = must_succeed(client_h3.open_webtransport_cover_session(
-        &mut client,
-        "cdn.example.com",
-        "/assets/wt/session",
-    ));
-    let mut packet = [0u8; 2048];
-    let mut request_seen = false;
-    for _ in 0..8 {
-        let _ = pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet);
-        loop {
-            match server_h3.poll(&mut server) {
-                Ok(Some((stream_id, Event::Headers { list, .. }))) if stream_id == session_id => {
-                    assert!(list.iter().any(|header| {
-                        header.name() == b":protocol" && header.value() == b"webtransport-h3"
-                    }));
-                    request_seen = true;
-                }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(Error::Done) => break,
-                Err(error) => panic!("server WebTransport setup failed: {error:?}"),
-            }
-        }
-        if request_seen {
-            break;
-        }
-    }
-    assert!(request_seen, "WebTransport CONNECT request must reach the server");
-    assert!(server_h3.webtransport_session_pending(session_id));
-    must_succeed(server_h3.accept_webtransport_cover_session(&mut server, session_id));
-
-    let mut response_seen = false;
-    for _ in 0..8 {
-        let _ = pump_paired_1rtt_once(&mut client, &mut server, &recv_info, &mut packet);
-        loop {
-            match client_h3.poll(&mut client) {
-                Ok(Some((stream_id, Event::Headers { list, .. }))) if stream_id == session_id => {
-                    assert!(list
-                        .iter()
-                        .any(|header| { header.name() == b":status" && header.value() == b"200" }));
-                    response_seen = true;
-                }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(Error::Done) => break,
-                Err(error) => panic!("client WebTransport setup failed: {error:?}"),
-            }
-        }
-        if response_seen {
-            break;
-        }
-    }
-    assert!(response_seen, "WebTransport response must reach the client");
-    assert!(client_h3.webtransport_session_established(session_id));
-    assert!(server_h3.webtransport_session_established(session_id));
-    (client, server, recv_info, client_h3, server_h3, session_id)
-}
-
 fn current_rss_bytes() -> Option<u64> {
     #[cfg(unix)]
     {
@@ -270,21 +197,6 @@ fn h3_receive_buffers_follow_transport_payload_limits() {
     assert_eq!(h3.masque_recv_capacity, MAX_PAYLOAD);
     assert!(h3.masque_recv_entry.is_none());
     assert_eq!(h3.stream_recv_buffer.len(), 64 * 1024);
-}
-
-#[test]
-fn webtransport_cover_session_requires_negotiated_peer_settings() {
-    let mut conn = make_conn();
-    let mut cfg = must_succeed(super::Config::new());
-    cfg.set_max_field_section_size(1024 * 1024);
-    cfg.set_webtransport_enabled(true);
-    let mut h3 = must_succeed(super::h3::Connection::with_transport(&mut conn, &cfg));
-
-    assert!(matches!(
-        h3.open_webtransport_cover_session(&mut conn, "cdn.example.com", "/assets/wt/session"),
-        Err(Error::SettingsError)
-    ));
-    assert!(h3.webtransport_sessions.is_empty());
 }
 
 mod masque;

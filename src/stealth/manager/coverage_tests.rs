@@ -24,8 +24,6 @@ mod stealth_coverage_tests {
         assert_eq!(m.mode(), StealthMode::Off);
         assert!(m.flow_shaper.is_none());
         assert!(m.probe_detector.is_none());
-        assert!(m.cover_traffic.is_none());
-        assert!(m.cover_targets.is_none());
     }
 
     #[test]
@@ -33,7 +31,6 @@ mod stealth_coverage_tests {
         let m = make_manager(StealthConfig::performance());
         assert_eq!(m.mode(), StealthMode::Performance);
         // Performance keeps H3/QPACK persona on but emits no synthetic cover traffic.
-        assert!(m.cover_traffic.is_none());
         // Performance: no timing obfuscation -> no FlowShaper
         assert!(m.flow_shaper.is_none());
         assert!(!m.escalated.load(std::sync::atomic::Ordering::Relaxed));
@@ -43,10 +40,8 @@ mod stealth_coverage_tests {
     fn manager_stealth_mode_has_flow_shaper_and_cover_traffic() {
         let m = make_manager(StealthConfig::stealth());
         assert_eq!(m.mode(), StealthMode::Stealth);
-        assert!(m.cover_traffic.is_some());
         // Stealth enables timing obfuscation -> FlowShaper present
         assert!(m.flow_shaper.is_some());
-        assert!(m.cover_targets.is_none());
     }
 
     #[test]
@@ -58,8 +53,6 @@ mod stealth_coverage_tests {
         // Stealth image: flow shaper and cover scheduler are wired from
         // connect — the frozen image already emits at level 0 (TODO-1059).
         assert!(m.flow_shaper.is_some());
-        assert!(m.cover_traffic.is_some());
-        assert!(m.cover_header_emission_allowed());
     }
 
     #[test]
@@ -77,8 +70,6 @@ mod stealth_coverage_tests {
         let m = make_manager(StealthConfig::stealth_max());
         assert_eq!(m.mode(), StealthMode::StealthMax);
         assert!(m.flow_shaper.is_some());
-        assert!(m.cover_traffic.is_some());
-        assert!(m.cover_targets.is_some());
     }
 
     #[test]
@@ -260,7 +251,7 @@ mod stealth_coverage_tests {
         assert!(StealthConfig::performance().reality_cover_targets.is_empty());
         assert!(StealthConfig::dynamic().reality_cover_targets.is_empty());
         assert!(StealthConfig::stealth().reality_cover_targets.is_empty());
-        assert!(!StealthConfig::stealth_max().reality_cover_targets.is_empty());
+        assert!(StealthConfig::stealth_max().reality_cover_targets.is_empty());
     }
 
     #[test]
@@ -274,23 +265,6 @@ mod stealth_coverage_tests {
 
         assert!(cfg.enable_http3_masquerading);
         assert!(cfg.use_qpack_headers);
-    }
-
-    #[test]
-    fn cover_targets_absent_when_no_targets_configured() {
-        let cfg = StealthConfig::stealth();
-        let m = make_manager(cfg);
-        assert!(m.cover_targets.is_none());
-    }
-
-    #[test]
-    fn cover_targets_rotator_from_explicit_list() {
-        let mut cfg = StealthConfig::stealth();
-        cfg.reality_cover_targets = vec!["cover-a.example".into(), "cover-b.example".into()];
-
-        let m = make_manager(cfg);
-        let rotator = m.cover_targets.as_ref().expect("cover target rotator");
-        assert_eq!(rotator.targets(), ["cover-a.example", "cover-b.example"]);
     }
 
     #[test]
@@ -319,72 +293,6 @@ mod stealth_coverage_tests {
         assert!(cfg.reality_cover_targets.is_empty());
         assert!(!cfg.enable_doh);
         assert!(!cfg.dynamic_enabled);
-    }
-
-    // =========================================================================
-    // 6. CoverTargetRotator
-    // =========================================================================
-
-    #[test]
-    fn cover_target_round_robin_is_exact_in_serial_calls() {
-        let rotator = CoverTargetRotator::new(vec![
-            "a.example".into(),
-            "b.example".into(),
-            "c.example".into(),
-        ]);
-        let expected =
-            ["a.example", "b.example", "c.example", "a.example", "b.example", "c.example"];
-        for target in expected {
-            assert_eq!(rotator.next_cover_target(), target);
-        }
-    }
-
-    #[test]
-    fn cover_target_round_robin_preserves_concurrent_coverage() {
-        let rotator = Arc::new(CoverTargetRotator::new(vec![
-            "a.example".into(),
-            "b.example".into(),
-            "c.example".into(),
-        ]));
-        let handles = (0..12)
-            .map(|_| {
-                let rotator = Arc::clone(&rotator);
-                std::thread::spawn(move || rotator.next_cover_target())
-            })
-            .collect::<Vec<_>>();
-        let results = handles
-            .into_iter()
-            .map(|handle| handle.join().expect("cover target selection thread must join"))
-            .collect::<Vec<_>>();
-
-        for target in ["a.example", "b.example", "c.example"] {
-            assert_eq!(results.iter().filter(|selected| selected.as_str() == target).count(), 4);
-        }
-    }
-
-    #[test]
-    fn cover_target_empty_list_falls_back_to_default() {
-        let rotator = CoverTargetRotator::new(Vec::new());
-        assert_eq!(rotator.next_cover_target(), "cdn.cloudflare.com");
-        assert_eq!(rotator.random_cover_target(), "cdn.cloudflare.com");
-    }
-
-    #[test]
-    fn cover_target_from_providers_populates() {
-        let rotator = CoverTargetRotator::from_providers(vec![CdnProvider::Cloudflare]);
-        assert!(!rotator.targets().is_empty());
-        // Should contain known Cloudflare cover names
-        assert!(rotator.targets().iter().any(|d| d.contains("cloudflare")));
-    }
-
-    #[test]
-    fn cover_target_broad_providers_has_many_targets() {
-        let rotator = CoverTargetRotator::broad_providers();
-        assert!(
-            rotator.targets().len() >= 20,
-            "broad providers should have 20+ cover targets, got {}",
-            rotator.targets().len()
-        );
     }
 
     // =========================================================================
@@ -445,56 +353,6 @@ mod stealth_coverage_tests {
         assert_eq!("ios".parse::<OsProfile>(), Ok(OsProfile::IOS));
         assert_eq!("android".parse::<OsProfile>(), Ok(OsProfile::Android));
         assert!("freebsd".parse::<OsProfile>().is_err());
-    }
-
-    // =========================================================================
-    // 9. Intelligent mode actuator derivation (TODO-1060)
-    // =========================================================================
-
-    // =========================================================================
-    // 10. Cover session policy
-    // =========================================================================
-
-    #[test]
-    fn webtransport_cover_policy_is_image_bound() {
-        // TODO-1059: the frozen image decides — never the escalation level.
-        let performance = make_manager(StealthConfig::performance());
-        assert!(performance.webtransport_cover_plan().is_none());
-
-        let thin_dynamic = make_manager(StealthConfig::dynamic_with_image(
-            qf_stealth::DynamicWireImage::Performance,
-        ));
-        assert!(thin_dynamic.webtransport_cover_plan().is_none());
-
-        // The stealth image offers the one-shot session plan from level 0.
-        let stealth_dynamic = make_manager(StealthConfig::dynamic());
-        let (authority, path) =
-            stealth_dynamic.webtransport_cover_plan().expect("stealth image cover plan");
-        assert!(!authority.is_empty());
-        assert!(path.ends_with("/wt/session"));
-
-        let anti_dpi = make_manager(StealthConfig::stealth_max());
-        assert!(anti_dpi.webtransport_cover_plan().is_some());
-    }
-
-    #[test]
-    fn h3_cover_header_emission_policy_matches_frozen_image() {
-        let performance = make_manager(StealthConfig::performance());
-        assert!(!performance.cover_header_emission_allowed());
-        assert!(performance.cover_request_due().is_none());
-
-        // Stealth image: cover emission is allowed from level 0 — the
-        // persona trace in the ledger owns the timing, not the level.
-        let stealth_dynamic = make_manager(StealthConfig::dynamic());
-        assert!(stealth_dynamic.cover_header_emission_allowed());
-
-        // Thin image: the gate stays shut even after probe escalation.
-        let thin_dynamic = make_manager(StealthConfig::dynamic_with_image(
-            qf_stealth::DynamicWireImage::Performance,
-        ));
-        assert!(!thin_dynamic.cover_header_emission_allowed());
-        thin_dynamic.set_brain_level_for_test(2);
-        assert!(!thin_dynamic.cover_header_emission_allowed());
     }
 
     // =========================================================================
@@ -654,27 +512,6 @@ mod stealth_coverage_tests {
         let resp = detector.generate_fake_response("GFW_TLS_Probe");
         // Should be a TLS alert
         assert_eq!(resp[0], 0x15);
-    }
-
-    // =========================================================================
-    // 14. CoverTrafficScheduler
-    // =========================================================================
-
-    #[test]
-    fn cover_traffic_scheduler_respects_interval() {
-        let sched = CoverTrafficScheduler::new("cdn.example.com".into(), 60_000);
-        // First call succeeds (initial last_request is "now")
-        // It should return Some on first eligible call after interval
-        let req = sched.next_cover_target();
-        // The initial last_request is Instant::now(), so 0ms elapsed < 60000ms interval => None
-        assert!(req.is_none());
-    }
-
-    #[test]
-    fn cover_traffic_scheduler_set_interval() {
-        let sched = CoverTrafficScheduler::new("cdn.example.com".into(), 5000);
-        sched.set_interval_ms(1000);
-        assert_eq!(sched.interval_ms(), 1000);
     }
 
     // =========================================================================
