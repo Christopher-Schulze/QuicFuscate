@@ -635,149 +635,13 @@ impl QuicFuscateEngine {
 
         self.set_state(EngineState::Connecting);
         self.notify_state_change(old_state, EngineState::Connecting);
-
-        let configured_tunnel_name = self.tunnel_name();
-        let runtime = self
-            .client_runtime
-            .as_mut()
-            .ok_or_else(|| EngineError::Internal("Client runtime not initialized".to_string()))?;
-        runtime.update_next_config(&self.config)?;
-
-        if runtime.is_connected()
-            && (runtime.connection_loss_reason().is_some() || runtime.data_plane_fault().is_some())
-        {
-            runtime.disconnect()?;
-        }
-
-        // TODO-1063: a configured outer hop arms exactly one retry after a
-        // hard UDP reachability failure. The plan is synthesized before the
-        // direct attempt so a mid-flight config mutation cannot arm a second
-        // fallback; the direct dial always runs first.
-        let mut outer_hop_plan = outer_hop_fallback_config(&self.config)?;
-        let mut remote = remote;
-        let mut connect_result = runtime.connect();
-        let fallback_attempt = match &connect_result {
-            Err(first_error) => {
-                outer_hop_plan.take().filter(|_| dial_failure_is_reachability(first_error))
+        let remote = match self.establish_tunnel(remote, prepared_dns) {
+            Ok(remote) => remote,
+            Err(error) => {
+                self.abandon_connect();
+                return Err(error);
             }
-            Ok(()) => None,
         };
-        if let Some(mut fallback_config) = fallback_attempt {
-            let first_error =
-                connect_result.as_ref().err().map(|error| error.to_string()).unwrap_or_default();
-            if runtime.is_connected() {
-                runtime.disconnect()?;
-            }
-            let relay_remote = resolve_and_pin_client_entry(&mut fallback_config)?;
-            runtime.update_next_config(&fallback_config)?;
-            if let Some(ref kill_switch) = self.kill_switch {
-                let relay_policy = VpnFirewallPolicy::new(
-                    configured_tunnel_name.as_str(),
-                    relay_remote,
-                    None,
-                    self.config.interface.dns_servers.iter().copied(),
-                )
-                .map_err(|error| EngineError::Config(error.to_string()))?;
-                kill_switch
-                    .on_vpn_connecting(&relay_policy)
-                    .map_err(|error| EngineError::Internal(error.to_string()))?;
-            }
-            log::warn!(
-                "direct UDP dial failed ({first_error}); retrying once via configured outer hop"
-            );
-            remote = relay_remote;
-            connect_result = runtime.connect();
-        }
-
-        match connect_result {
-            Ok(_) => {}
-            Err(err) => {
-                self.set_state(EngineState::Running);
-                self.notify_state_change(EngineState::Connecting, EngineState::Running);
-                return Err(err);
-            }
-        }
-
-        // The Condvar wait is an OS-runtime boundary. Its deadline must remain
-        // in the native Instant domain used by ClientRuntime::wait_handshake;
-        // TODO-822 owns injecting that runtime clock without mixing domains.
-        let deadline = Instant::now() + Self::CONNECT_HANDSHAKE_DEADLINE;
-        let handshake_ok = runtime.wait_handshake(deadline);
-
-        if !handshake_ok {
-            crate::telemetry::ENGINE_HANDSHAKE_TIMEOUT_TOTAL.inc();
-            if let Err(error) = runtime.disconnect() {
-                log::warn!("Client runtime cleanup after handshake timeout failed: {:?}", error);
-            }
-            self.set_state(EngineState::Running);
-            self.notify_state_change(EngineState::Connecting, EngineState::Running);
-            return Err(EngineError::Connection(
-                "Client runtime did not complete handshake in time".to_string(),
-            ));
-        }
-
-        if let Err(error) = runtime.wait_payload_ready() {
-            if let Err(disconnect_error) = runtime.disconnect() {
-                log::warn!("Client runtime cleanup after {error} failed: {disconnect_error}");
-            }
-            self.set_state(EngineState::Running);
-            self.notify_state_change(EngineState::Connecting, EngineState::Running);
-            return Err(error);
-        }
-
-        log::info!("Connecting to {} in client mode", remote);
-
-        let connected_firewall_policy = VpnFirewallPolicy::new(
-            // The kernel chooses the name on macOS, whatever was configured.
-            runtime.tun_name().unwrap_or(configured_tunnel_name),
-            remote,
-            None,
-            runtime.tunnel_dns_servers(),
-        )
-        .map_err(|error| EngineError::Config(error.to_string()))?;
-
-        // Notify kill switch that VPN is connected
-        if let Some(ref ks) = self.kill_switch {
-            if let Err(error) = ks.on_vpn_connected(&connected_firewall_policy) {
-                if let Err(disconnect_error) = runtime.disconnect() {
-                    log::warn!(
-                        "Client runtime cleanup after kill-switch policy failure failed: {}",
-                        disconnect_error
-                    );
-                }
-                self.set_state(EngineState::Running);
-                self.notify_state_change(EngineState::Connecting, EngineState::Running);
-                return Err(EngineError::Internal(format!(
-                    "Kill switch VPN-connected failed: {}",
-                    error
-                )));
-            }
-            log::info!("Kill switch: VPN traffic allowed, non-VPN traffic blocked");
-        }
-
-        let dns_activation = match prepared_dns {
-            Some(proxy_config) => runtime.activate_dns_with_config(proxy_config),
-            None => runtime.activate_tunnel_dns(),
-        };
-        if let Err(error) = dns_activation {
-            if let Err(disconnect_error) = runtime.disconnect() {
-                log::warn!(
-                    "Client runtime cleanup after DNS activation failure failed: {}",
-                    disconnect_error
-                );
-            }
-            if let Some(ref ks) = self.kill_switch {
-                if let Err(disconnect_error) = ks.on_vpn_disconnected() {
-                    log::error!(
-                        "Kill switch restore after DNS activation failure failed: {}",
-                        disconnect_error
-                    );
-                }
-            }
-            self.set_state(EngineState::Running);
-            self.notify_state_change(EngineState::Connecting, EngineState::Running);
-            return Err(error);
-        }
 
         self.set_state(EngineState::Connected);
         self.notify_state_change(EngineState::Connecting, EngineState::Connected);
@@ -815,6 +679,111 @@ impl QuicFuscateEngine {
         }
 
         Ok(())
+    }
+
+    /// Dial the server, with one retry through the configured outer hop, and make the
+    /// tunnel carry traffic. Returns the address that was dialed. After an error the
+    /// caller must undo what was started, see [`Self::abandon_connect`].
+    fn establish_tunnel(
+        &mut self,
+        mut remote: SocketAddr,
+        prepared_dns: Option<crate::dns::DnsProxyConfig>,
+    ) -> Result<SocketAddr, EngineError> {
+        let configured_tunnel_name = self.tunnel_name();
+        let runtime = self
+            .client_runtime
+            .as_mut()
+            .ok_or_else(|| EngineError::Internal("Client runtime not initialized".to_string()))?;
+        runtime.update_next_config(&self.config)?;
+
+        if runtime.is_connected()
+            && (runtime.connection_loss_reason().is_some() || runtime.data_plane_fault().is_some())
+        {
+            runtime.disconnect()?;
+        }
+
+        // The plan is made before the direct attempt, so a configuration change in
+        // between cannot arm a second one. The direct dial always runs first.
+        let outer_hop_plan = outer_hop_fallback_config(&self.config)?;
+        if let Err(first_error) = runtime.connect() {
+            let Some(mut fallback_config) =
+                outer_hop_plan.filter(|_| dial_failure_is_reachability(&first_error))
+            else {
+                return Err(first_error);
+            };
+            if runtime.is_connected() {
+                runtime.disconnect()?;
+            }
+            remote = resolve_and_pin_client_entry(&mut fallback_config)?;
+            runtime.update_next_config(&fallback_config)?;
+            if let Some(ref kill_switch) = self.kill_switch {
+                let relay_policy = VpnFirewallPolicy::new(
+                    configured_tunnel_name.as_str(),
+                    remote,
+                    None,
+                    self.config.interface.dns_servers.iter().copied(),
+                )
+                .map_err(|error| EngineError::Config(error.to_string()))?;
+                kill_switch
+                    .on_vpn_connecting(&relay_policy)
+                    .map_err(|error| EngineError::Internal(error.to_string()))?;
+            }
+            log::warn!(
+                "direct UDP dial failed ({first_error}); retrying once via configured outer hop"
+            );
+            runtime.connect()?;
+        }
+
+        // The Condvar wait is an OS-runtime boundary. Its deadline must remain
+        // in the native Instant domain used by ClientRuntime::wait_handshake;
+        // TODO-822 owns injecting that runtime clock without mixing domains.
+        if !runtime.wait_handshake(Instant::now() + Self::CONNECT_HANDSHAKE_DEADLINE) {
+            crate::telemetry::ENGINE_HANDSHAKE_TIMEOUT_TOTAL.inc();
+            return Err(EngineError::Connection(
+                "Client runtime did not complete handshake in time".to_string(),
+            ));
+        }
+        runtime.wait_payload_ready()?;
+        log::info!("Connecting to {} in client mode", remote);
+
+        if let Some(ref kill_switch) = self.kill_switch {
+            let connected_policy = VpnFirewallPolicy::new(
+                // The kernel chooses the name on macOS, whatever was configured.
+                runtime.tun_name().unwrap_or(configured_tunnel_name),
+                remote,
+                None,
+                runtime.tunnel_dns_servers(),
+            )
+            .map_err(|error| EngineError::Config(error.to_string()))?;
+            kill_switch.on_vpn_connected(&connected_policy).map_err(|error| {
+                EngineError::Internal(format!("Kill switch VPN-connected failed: {error}"))
+            })?;
+            log::info!("Kill switch: VPN traffic allowed, non-VPN traffic blocked");
+        }
+
+        match prepared_dns {
+            Some(proxy_config) => runtime.activate_dns_with_config(proxy_config)?,
+            None => runtime.activate_tunnel_dns()?,
+        }
+        Ok(remote)
+    }
+
+    /// Undo a failed connection attempt: end the tunnel, let the kill switch block
+    /// everything again and accept the next attempt.
+    fn abandon_connect(&mut self) {
+        if let Some(runtime) = self.client_runtime.as_mut().filter(|runtime| runtime.is_connected())
+        {
+            if let Err(error) = runtime.disconnect() {
+                log::warn!("Client runtime cleanup after a failed connection failed: {error}");
+            }
+        }
+        if let Some(ref kill_switch) = self.kill_switch {
+            if let Err(error) = kill_switch.on_vpn_disconnected() {
+                log::error!("Kill switch restore after a failed connection failed: {error}");
+            }
+        }
+        self.set_state(EngineState::Running);
+        self.notify_state_change(EngineState::Connecting, EngineState::Running);
     }
 
     /// Name of the live tunnel device, or the one that will be requested.
@@ -1430,25 +1399,10 @@ impl QuicFuscateEngine {
 /// Whether a failed client dial classifies as a hard UDP reachability
 /// failure that may arm the one-time outer-hop fallback (TODO-1063).
 ///
-/// Fail-safe direction: only positively identified reachability failures
-/// return true. A TLS alert, remote close, control-plane rejection, or a
-/// renamed diagnostic string degrades to `false` and never triggers the
-/// fallback - the asymmetry is deliberate, since a fallback after a
-/// peer-visible refusal only adds a second fingerprint.
+/// A refusal of the peer, such as a TLS alert, never counts: a second attempt would only
+/// add a second fingerprint.
 fn dial_failure_is_reachability(error: &EngineError) -> bool {
-    match error {
-        // Socket-level ICMP unreachable surfaced by the connected UDP socket.
-        // The "QUIC receive" and "H3 poll" components of the same fault
-        // variant are peer-visible protocol failures and do not match.
-        EngineError::DataPlane(qf_engine_types::DataPlaneFault::TransportReceive {
-            component,
-            ..
-        }) => component.contains("UDP receive"),
-        // The assignment dial exhausted its deadline without any response:
-        // the blackholed-UDP signature.
-        EngineError::Connection(message) => message.contains("timed out"),
-        _ => false,
-    }
+    matches!(error, EngineError::NoAnswer(_))
 }
 
 #[cfg(test)]

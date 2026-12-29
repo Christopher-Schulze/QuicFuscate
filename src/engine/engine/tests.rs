@@ -796,22 +796,18 @@ fn outer_hop_fallback_respects_mode_and_topology_gates() {
 #[test]
 fn dial_failure_classification_is_fail_safe() {
     // Blackholed UDP: the assignment dial exhausts its deadline.
-    assert!(dial_failure_is_reachability(&EngineError::Connection(
+    assert!(dial_failure_is_reachability(&EngineError::NoAnswer(
         "timed out waiting for authenticated server assignment".to_string()
-    )));
-
-    // ICMP unreachable surfaced through the connected UDP socket.
-    assert!(dial_failure_is_reachability(&EngineError::DataPlane(
-        qf_engine_types::DataPlaneFault::TransportReceive {
-            component: "client assignment UDP receive".to_string(),
-            error: "Connection refused (os error 111)".to_string(),
-        }
     )));
 
     // TLS alert / remote close / control-plane rejection: the path works,
     // the peer refused - no fallback.
     for error in [
         EngineError::Connection("client closed before receiving server assignment".to_string()),
+        // The server answered the handshake and then gave no address.
+        EngineError::Connection(
+            "timed out waiting for authenticated server assignment".to_string(),
+        ),
         EngineError::Connection("client assignment control plane rejected: bad token".to_string()),
         EngineError::DataPlane(qf_engine_types::DataPlaneFault::TransportReceive {
             component: "client assignment QUIC receive".to_string(),
@@ -828,6 +824,25 @@ fn dial_failure_classification_is_fail_safe() {
         EngineError::Io("UDP bind failed: address in use".to_string()),
     ] {
         assert!(!dial_failure_is_reachability(&error), "{error:?} must not arm the fallback");
+    }
+}
+
+/// Several errors used to leave the engine in `Connecting`, so that every later attempt
+/// was refused as an invalid state.
+#[test]
+fn a_failed_connection_attempt_can_be_repeated() {
+    let mut config = EngineConfig::default();
+    config.connection.remote = "127.0.0.1:9".to_string();
+    config.connection.sni = "vpn.example".to_string();
+    config.stealth.enable_doh = Some(false);
+    let mut engine = QuicFuscateEngine::new(config).expect("engine");
+    // Without `start` there is no client runtime, which is the first error after the
+    // engine began to connect.
+    engine.state = EngineState::Running;
+    for _ in 0..2 {
+        let error = engine.connect().expect_err("no runtime");
+        assert!(matches!(error, EngineError::Internal(_)), "{error}");
+        assert_eq!(engine.state(), EngineState::Running);
     }
 }
 

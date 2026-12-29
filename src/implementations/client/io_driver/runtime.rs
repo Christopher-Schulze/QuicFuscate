@@ -599,6 +599,10 @@ impl IoDriver {
                     }
                 }
                 Ok(Ok(_)) => {}
+                // Usually an ICMP message that nothing listens there.
+                Ok(Err(error)) if !conn.lock().physical().conn.is_established() => {
+                    return Err(EngineError::NoAnswer(error.to_string()));
+                }
                 Ok(Err(error)) => {
                     return Err(
                         self.transport_receive_error("client assignment UDP receive", error)
@@ -615,9 +619,12 @@ impl IoDriver {
                 }));
             }
         }
-        Err(EngineError::Connection(
-            "timed out waiting for authenticated server assignment".to_string(),
-        ))
+        let message = "timed out waiting for authenticated server assignment".to_string();
+        Err(if conn.lock().physical().conn.is_established() {
+            EngineError::Connection(message)
+        } else {
+            EngineError::NoAnswer(message)
+        })
     }
 
     /// Keep an authenticated replacement circuit live without attaching it to TUN.
