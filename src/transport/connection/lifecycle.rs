@@ -241,6 +241,7 @@ impl Connection {
             retry_source_cid: None,
             peer_initial_scid: None,
             peer_cids_validated: false,
+            handshake_settled: false,
             #[cfg(any(test, feature = "benches"))]
             test_only_transport_fixture: false,
             streams: HashMap::new(),
@@ -789,6 +790,8 @@ impl Connection {
         }
     }
 
+    /// Apply the early-data decision. TLS reports it together with completion,
+    /// before the first 1-RTT packet, so a rejection finds only 0-RTT packets.
     pub(super) fn finish_zero_rtt(&mut self, accepted: bool) {
         self.zero_rtt_streams.clear();
         let sent_packets = std::mem::take(&mut self.zero_rtt_sent_pns);

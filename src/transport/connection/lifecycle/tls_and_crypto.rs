@@ -191,17 +191,17 @@ impl Connection {
     pub(in crate::transport::connection) fn poll_tls_and_validate_versions(
         &mut self,
     ) -> Result<(), crate::error::ConnectionError> {
-        let (peer_parameters, tls_complete, early_data_accepted) = {
-            let Some(provider) = &mut self.tls_provider else {
-                return Ok(());
-            };
-            provider.poll_secrets_and_install(&*self.crypto)?;
-            (
-                provider.peer_quic_transport_params(),
-                provider.handshake_complete(),
-                provider.early_data_accepted(),
-            )
+        let Some(provider) = &mut self.tls_provider else {
+            return Ok(());
         };
+        provider.poll_secrets_and_install(&*self.crypto)?;
+        // Every send gets here, so the rest runs only until its result stands.
+        if self.handshake_settled {
+            return Ok(());
+        }
+        let peer_parameters = provider.peer_quic_transport_params();
+        let tls_complete = provider.handshake_complete();
+        let early_data_accepted = provider.early_data_accepted();
         if let Some(accepted) = early_data_accepted {
             self.finish_zero_rtt(accepted);
         }
@@ -216,6 +216,9 @@ impl Connection {
             self.validate_peer_version_information(peer_parameters)?;
         }
         self.maybe_queue_handshake_done();
+        self.handshake_settled = tls_complete
+            && self.peer_cids_validated
+            && self.version_negotiation.peer_information_validated;
         Ok(())
     }
 
@@ -506,6 +509,7 @@ impl Connection {
         self.retry_source_cid = None;
         self.peer_initial_scid = None;
         self.peer_cids_validated = false;
+        self.handshake_settled = false;
         self.local_error = None;
         self.remote_error = None;
         self.pkt_spaces = [

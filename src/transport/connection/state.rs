@@ -35,6 +35,9 @@ pub struct Connection {
     pub(super) peer_initial_scid: Option<ConnectionId>,
     /// Authenticated peer CID parameters match the observed Initial and Retry history.
     pub(super) peer_cids_validated: bool,
+    /// The TLS handshake is complete and everything derived from it is applied.
+    /// Later key changes update their own state.
+    pub(super) handshake_settled: bool,
     /// Explicitly unauthenticated transport-only test/benchmark fixture.
     #[cfg(any(test, feature = "benches"))]
     pub(super) test_only_transport_fixture: bool,

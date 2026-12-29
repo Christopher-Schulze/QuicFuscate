@@ -921,6 +921,22 @@ fn v1_fallback_accepts_legacy_server_without_version_information() {
     assert!(client.version_negotiation.peer_information_validated);
 }
 
+/// Polling a finished handshake keeps the packet keys that the hot path loads.
+/// Only a key update replaces them.
+fn assert_handshake_work_ends(endpoint: &mut Connection) {
+    assert!(endpoint.handshake_settled);
+    let keys = endpoint.crypto_1rtt.load_full().expect("1-RTT keys");
+    let payload_limit = endpoint.dgram_send_max_size;
+    assert_eq!(endpoint.post_handshake_datagram_ready().map(drop), Ok(()));
+    let polled = endpoint.crypto_1rtt.load_full().expect("1-RTT keys");
+    assert!(std::sync::Arc::ptr_eq(&keys, &polled));
+    assert_eq!(endpoint.dgram_send_max_size, payload_limit);
+
+    endpoint.key_update().expect("key update");
+    let updated = endpoint.crypto_1rtt.load_full().expect("1-RTT keys");
+    assert!(!std::sync::Arc::ptr_eq(&keys, &updated));
+}
+
 fn complete_live_version_handshake(
     mut client: Connection,
     server_scid: &[u8],
@@ -1040,6 +1056,9 @@ fn complete_live_version_handshake(
             assert!(client.version_negotiation.peer_information_validated);
             assert!(server.version_negotiation.peer_information_validated);
             assert!(server.handshake_done_queued);
+            for endpoint in [&mut client, &mut server] {
+                assert_handshake_work_ends(endpoint);
+            }
             return;
         }
         assert!(progressed, "v{version:x} handshake stalled");
