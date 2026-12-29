@@ -274,7 +274,7 @@ Development focuses on hardening and operational validation across all runtime s
 - Fuzzed:
   - crypto/runtime fuzz targets in `scripts/tests/fuzz/src/targets/`
 - Audited:
-  - `bun scripts/qf.js check source`, `check deps` and `check docs`
+  - `bun scripts/qf.js check` for all fast checks, `check deps` for advisories
 - Native end-to-end proven:
   - `bun scripts/qf.js test tunnel` (Linux network namespaces: dual stack, multihop, FEC, kill switch, DNS, several clients)
   - `scripts/tests/macos-utun-e2e.sh` (macOS utun client -> Linux exit, authenticated CONNECT-IP)

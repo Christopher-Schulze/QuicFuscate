@@ -28,13 +28,7 @@ jobs:
           bun-version: "1.5.0"
 
       - name: Check tooling, paths and documentation
-        run: |
-          bun scripts/qf.js check types
-          bun scripts/qf.js check versions
-          bun scripts/qf.js check paths
-          bun scripts/qf.js check source
-          bun scripts/qf.js check docs
-          bun test scripts/tooling
+        run: bun scripts/qf.js check
 
   rust:
     timeout-minutes: 30

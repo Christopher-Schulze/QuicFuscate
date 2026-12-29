@@ -101,6 +101,6 @@ test("adapts to loss, avoids the rescue tier and stops when the path is clean ag
   expect((await client.udp(SERVER, { count: 1000 })).loss).toBeLessThan(0.35);
 
   await client.impair();
-  const recovered = await until("no repair on the clean path", ({ idle, connections }) => idle === connections);
+  await until("no repair on the clean path", ({ idle, connections }) => idle === connections);
   expect((await client.udp(SERVER, { count: 500 })).loss).toBeLessThan(0.1);
 }));

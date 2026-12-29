@@ -18,6 +18,10 @@ const COMMANDS = {
     summary: "Check formatting and strict Clippy for the workspace, optionally with `all-features`",
     run: async (args) => (await import("./tooling/rust.js")).runRustLint(args),
   },
+  check: {
+    summary: "Run every fast check of the repository, exactly as the push workflow does",
+    run: runFastChecks,
+  },
   "check register": {
     summary: "Validate the private TODO register (skipped in a public clone without it)",
     run: async (args) => (await import("./tooling/register.js")).runRegisterCheck(args),
@@ -115,6 +119,14 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/types.js")).runTypeCheck(args),
   },
 };
+
+/** The checks that need neither a build nor the network. @param {string[]} args */
+async function runFastChecks(args) {
+  if (args.length > 0) throw new UsageError(`unknown check: ${args.join(" ")}\n\n${helpText()}`);
+  for (const name of ["types", "versions", "paths", "source", "docs", "register"]) await COMMANDS[`check ${name}`].run([]);
+  const tests = Bun.spawnSync([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..`, stdio: ["ignore", "inherit", "inherit"] });
+  if (!tests.success) throw new CheckFailure(["tooling tests failed"]);
+}
 
 function helpText() {
   const width = Math.max(...Object.keys(COMMANDS).map((name) => name.length));

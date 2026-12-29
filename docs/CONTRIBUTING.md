@@ -151,7 +151,7 @@ Please verify before opening a PR:
 - [ ] Code compiles on all targets supported by CI
 - [ ] `cargo test --features rust-tests` passes locally
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes locally
-- [ ] `bun scripts/qf.js check source`, `check docs`, `check deps` and `check versions` pass
+- [ ] `bun scripts/qf.js check` and `bun scripts/qf.js check deps` pass
   - [ ] `docs/DOCUMENTATION.md` updated (flags, env, config, behavior)
   - [ ] `docs/todo.md`, relevant TODO detail files, and `docs/MAP.md` updated when task status, release gates, architecture, or wiring truth changed
   - [ ] `config/quicfuscate.toml` updated if config changed
