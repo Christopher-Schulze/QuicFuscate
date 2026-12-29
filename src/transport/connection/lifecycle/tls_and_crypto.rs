@@ -1,3 +1,4 @@
+use super::super::streams::Grant;
 use super::*;
 
 const MAX_UDP_PAYLOAD_SIZE_PARAMETER_ID: u64 = 0x03;
@@ -61,11 +62,14 @@ fn parse_peer_connection_ids(
     Ok(ids)
 }
 
-fn peer_max_udp_payload_size(
+/// Read the UDP payload limit and the flow-control grant of one endpoint.
+fn parse_transport_limits(
     parameters: &[u8],
-) -> Result<Option<usize>, crate::error::ConnectionError> {
+) -> Result<(Option<usize>, Grant), crate::error::ConnectionError> {
     let mut offset = 0usize;
-    let mut found = None;
+    let mut max_udp_payload = None;
+    let mut grant = Grant::default();
+    let mut seen = 0u16;
     while offset < parameters.len() {
         let (parameter_id, id_len) = qf_transport_pn::varint::read_varint(&parameters[offset..])
             .map_err(|_| crate::error::ConnectionError::InvalidPacket)?;
@@ -80,25 +84,27 @@ fn peer_max_udp_payload_size(
         if end > parameters.len() {
             return Err(crate::error::ConnectionError::InvalidPacket);
         }
-        if parameter_id == MAX_UDP_PAYLOAD_SIZE_PARAMETER_ID {
-            if found.is_some() {
-                return Err(crate::error::ConnectionError::InvalidPacket);
-            }
+        if (MAX_UDP_PAYLOAD_SIZE_PARAMETER_ID..=0x09).contains(&parameter_id) {
             let (value, used) = qf_transport_pn::varint::read_varint(&parameters[offset..end])
                 .map_err(|_| crate::error::ConnectionError::InvalidPacket)?;
-            if used != value_len {
+            if used != value_len || seen & (1 << parameter_id) != 0 {
                 return Err(crate::error::ConnectionError::InvalidPacket);
             }
-            let value =
-                usize::try_from(value).map_err(|_| crate::error::ConnectionError::InvalidPacket)?;
-            if !(MIN_QUIC_UDP_PAYLOAD_SIZE..=MAX_QUIC_UDP_PAYLOAD_SIZE).contains(&value) {
-                return Err(crate::error::ConnectionError::InvalidPacket);
+            seen |= 1 << parameter_id;
+            if parameter_id == MAX_UDP_PAYLOAD_SIZE_PARAMETER_ID {
+                let value = usize::try_from(value)
+                    .map_err(|_| crate::error::ConnectionError::InvalidPacket)?;
+                if !(MIN_QUIC_UDP_PAYLOAD_SIZE..=MAX_QUIC_UDP_PAYLOAD_SIZE).contains(&value) {
+                    return Err(crate::error::ConnectionError::InvalidPacket);
+                }
+                max_udp_payload = Some(value);
+            } else {
+                grant.set(parameter_id, value)?;
             }
-            found = Some(value);
         }
         offset = end;
     }
-    Ok(found)
+    Ok((max_udp_payload, grant))
 }
 
 impl Connection {
@@ -262,7 +268,7 @@ impl Connection {
         parameters: &[u8],
         authenticated_current: bool,
     ) -> Result<(), crate::error::ConnectionError> {
-        let peer_max = peer_max_udp_payload_size(parameters)?;
+        let (peer_max, grant) = parse_transport_limits(parameters)?;
         let local_max = self.config.max_udp_payload_size as usize;
         let current_max =
             if authenticated_current { local_max } else { self.dgram_send_max_size.min(local_max) };
@@ -276,6 +282,20 @@ impl Connection {
             );
         }
         self.dgram_send_max_size = effective_max;
+        if authenticated_current {
+            self.apply_peer_grant(grant);
+        }
+        Ok(())
+    }
+
+    /// Enforce the limits that our own transport parameters advertise.
+    pub(in crate::transport::connection) fn adopt_advertised_limits(
+        &mut self,
+    ) -> Result<(), crate::error::ConnectionError> {
+        if let Some(provider) = &self.tls_provider {
+            let (_, grant) = parse_transport_limits(&provider.get_quic_transport_params())?;
+            self.adopt_own_grant(grant);
+        }
         Ok(())
     }
 

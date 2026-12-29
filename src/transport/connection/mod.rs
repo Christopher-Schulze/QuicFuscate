@@ -34,6 +34,7 @@ mod pmtu;
 mod recv;
 mod send;
 mod state;
+mod streams;
 #[cfg(feature = "wire-proof")]
 mod wire_proof;
 

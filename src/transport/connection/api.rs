@@ -138,6 +138,9 @@ impl Connection {
         let fin = stream.recv_fin && stream.recv_buf.is_empty();
         #[cfg(feature = "stream_ring_buffer")]
         let fin = stream.recv_fin && stream.recv_ring.is_empty();
+        if fin {
+            self.finish_receiving(stream_id);
+        }
         Ok((len, fin))
     }
 
@@ -225,7 +228,7 @@ impl Connection {
             || stream_id & 0x3 != 0
             || buf.is_empty()
             || !fin
-            || self.streams.contains_key(&stream_id)
+            || self.streams.get(&stream_id).is_some_and(Stream::is_used)
         {
             return Err(crate::error::ConnectionError::InvalidState);
         }
@@ -323,28 +326,11 @@ impl Connection {
             return Err(crate::error::ConnectionError::FlowControl);
         }
 
-        let stream = self.streams.entry(stream_id).or_insert_with(|| Stream {
-            #[cfg(not(feature = "stream_ring_buffer"))]
-            send_buf: Vec::new(),
-            #[cfg(not(feature = "stream_ring_buffer"))]
-            recv_buf: Vec::new(),
-            #[cfg(feature = "stream_ring_buffer")]
-            send_ring: StreamRingBuffer::new(),
-            #[cfg(feature = "stream_ring_buffer")]
-            recv_ring: StreamRingBuffer::new(),
-            send_fin: false,
-            recv_fin: false,
-            send_off: 0,
-            recv_off: 0,
-            recv_next: 0,
-            recv_final_size: None,
-            recv_frags: std::collections::BTreeMap::new(),
-            priority_urgency: 3,
-            #[cfg(any(test, feature = "rust-tests"))]
-            priority_incremental: false,
-            max_stream_data_rx: self.config.initial_max_stream_data_bidi_local,
-            max_stream_data_tx: self.config.initial_max_stream_data_bidi_remote,
-        });
+        self.open_for_sending(stream_id)?;
+        let stream = self
+            .streams
+            .get_mut(&stream_id)
+            .ok_or(crate::error::ConnectionError::InvalidStreamState(stream_id))?;
 
         // Sender-side flow control checks (per-stream)
         let pending_stream_after = {
@@ -1299,12 +1285,12 @@ impl Connection {
     /// Peer streams left (bidi)
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn peer_streams_left_bidi(&self) -> u64 {
-        self.config.initial_max_streams_bidi
+        self.own_streams_left(false)
     }
     /// Peer streams left (uni)
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn peer_streams_left_uni(&self) -> u64 {
-        self.config.initial_max_streams_uni
+        self.own_streams_left(true)
     }
 
     /// Closes the connection with an application or transport close frame.

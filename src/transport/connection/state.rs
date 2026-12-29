@@ -112,6 +112,7 @@ pub struct Connection {
     pub(super) conn_bytes_recvd: u64,
     // Send-side connection window (what peer allows us to send)
     pub(super) peer_max_data: u64,
+    pub(super) stream_limits: super::streams::StreamLimits,
     /// Running total of bytes buffered across all stream send buffers.
     /// Maintained at the push/drain sites so `total_send_buffered_bytes` is
     /// O(1) instead of scanning `self.streams` on every `stream_send`.

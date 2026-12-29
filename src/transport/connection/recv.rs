@@ -474,40 +474,18 @@ impl Connection {
                             if pkt_ty == PacketType::ZeroRTT {
                                 self.record_zero_rtt_stream(stream_id);
                             }
+                            // Flow-control credit represents newly received data. A
+                            // retransmitted or reordered range must not consume it again.
+                            let Some(newly_covered) =
+                                self.admit_stream_data(stream_id, offset, data.len(), fin)?
+                            else {
+                                continue;
+                            };
                             if self.readable_stream_ids.insert(stream_id) {
                                 self.readable_streams.push_back(stream_id);
                             }
-                            // Flow-control tracking
-                            let s = self.streams.entry(stream_id).or_insert_with(|| Stream {
-                                #[cfg(not(feature = "stream_ring_buffer"))]
-                                send_buf: Vec::new(),
-                                #[cfg(not(feature = "stream_ring_buffer"))]
-                                recv_buf: Vec::new(),
-                                #[cfg(feature = "stream_ring_buffer")]
-                                send_ring: StreamRingBuffer::new(),
-                                #[cfg(feature = "stream_ring_buffer")]
-                                recv_ring: StreamRingBuffer::new(),
-                                send_fin: false,
-                                recv_fin: false,
-                                send_off: 0,
-                                recv_off: 0,
-                                recv_next: 0,
-                                recv_final_size: None,
-                                recv_frags: std::collections::BTreeMap::new(),
-                                priority_urgency: 3,
-                                #[cfg(any(test, feature = "rust-tests"))]
-                                priority_incremental: false,
-                                max_stream_data_rx: self.config.initial_max_stream_data_bidi_local,
-                                max_stream_data_tx: self.config.initial_max_stream_data_bidi_remote,
-                            });
+                            let Some(s) = self.streams.get_mut(&stream_id) else { continue };
                             let end = offset.saturating_add(data.len() as u64);
-                            // Flow-control credit represents newly received data. Counting the
-                            // whole payload here let a reordered or retransmitted range consume
-                            // credit again for bytes the stream already holds, which could
-                            // exhaust the connection window and trip MAX_DATA without a single
-                            // new byte being delivered.
-                            let newly_covered =
-                                Self::newly_covered_bytes(s.recv_next, &s.recv_frags, offset, end);
                             // Track highest received offset for flow control accounting.
                             s.recv_off = s.recv_off.max(end);
                             self.stats.stream_recv_bytes += newly_covered;
@@ -541,16 +519,7 @@ impl Connection {
 
                             // FIN denotes the final size of the stream (offset + data_len).
                             if fin {
-                                match s.recv_final_size {
-                                    None => s.recv_final_size = Some(end),
-                                    Some(prev) if prev == end => {}
-                                    Some(_) => {
-                                        Self::retain_first_error(
-                                            &mut self.local_error,
-                                            crate::error::ConnectionError::FinalSize,
-                                        );
-                                    }
-                                }
+                                s.recv_final_size = Some(end);
                             }
 
                             // Drain contiguous fragments into the receive buffer/ring.
@@ -598,13 +567,7 @@ impl Connection {
                                     s.recv_fin = true;
                                 }
                             }
-                            // If exceeding current stream window, flag flow control (minimal handling)
-                            if s.recv_off > s.max_stream_data_rx {
-                                Self::retain_first_error(
-                                    &mut self.local_error,
-                                    crate::error::ConnectionError::FlowControl,
-                                );
-                            } else if s.recv_off * 4 >= s.max_stream_data_rx * 3 {
+                            if s.recv_off * 4 >= s.max_stream_data_rx * 3 {
                                 // Grow stream window and queue MAX_STREAM_DATA
                                 let new_max =
                                     (s.max_stream_data_rx.saturating_mul(2)).min(MAX_STREAM_SIZE);
@@ -626,6 +589,7 @@ impl Connection {
                             }
                         }
                         Frame::MaxData { max } => {
+                            ack_eliciting = true;
                             // Peer increased our send window - validate and clamp
                             let clamped = if max > MAX_PEER_MAX_DATA {
                                 log::warn!(
@@ -643,30 +607,8 @@ impl Connection {
                             }
                         }
                         Frame::MaxStreamData { stream_id, max } => {
-                            // Peer increased per-stream send window
-                            let s = self.streams.entry(stream_id).or_insert_with(|| Stream {
-                                #[cfg(not(feature = "stream_ring_buffer"))]
-                                send_buf: Vec::new(),
-                                #[cfg(not(feature = "stream_ring_buffer"))]
-                                recv_buf: Vec::new(),
-                                #[cfg(feature = "stream_ring_buffer")]
-                                send_ring: StreamRingBuffer::new(),
-                                #[cfg(feature = "stream_ring_buffer")]
-                                recv_ring: StreamRingBuffer::new(),
-                                send_fin: false,
-                                recv_fin: false,
-                                send_off: 0,
-                                recv_off: 0,
-                                recv_next: 0,
-                                recv_final_size: None,
-                                recv_frags: std::collections::BTreeMap::new(),
-                                priority_urgency: 3,
-                                #[cfg(any(test, feature = "rust-tests"))]
-                                priority_incremental: false,
-                                max_stream_data_rx: self.config.initial_max_stream_data_bidi_local,
-                                max_stream_data_tx: self.config.initial_max_stream_data_bidi_remote,
-                            });
-                            s.max_stream_data_tx = max;
+                            ack_eliciting = true;
+                            self.on_max_stream_data(stream_id, max)?;
                         }
                         Frame::ConnectionClose { error_code, frame_type, reason } => {
                             self.record_remote_error(
@@ -749,14 +691,15 @@ impl Connection {
                             self.confirm_client_handshake();
                             ack_eliciting = true;
                         }
-                        Frame::ResetStream { stream_id, error_code, .. } => {
-                            self.enqueue_peer_stream_reset(stream_id, error_code)?;
+                        Frame::ResetStream { stream_id, error_code, final_size } => {
+                            self.on_reset_stream(stream_id, error_code, final_size)?;
                             // Transport-level RST indicator
                             crate::optimize::telemetry::STEALTH_SIGNAL_RST
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             ack_eliciting = true;
                         }
-                        Frame::StopSending { .. } => {
+                        Frame::StopSending { stream_id, error_code } => {
+                            self.on_stop_sending(stream_id, error_code)?;
                             // Transport-level stop-sending treated as soft RST indicator
                             crate::optimize::telemetry::STEALTH_SIGNAL_RST
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -766,9 +709,15 @@ impl Connection {
                             ack_eliciting = true;
                             self.handle_path_response_frame(info.to, info.from, data);
                         }
+                        Frame::MaxStreamsBidi { max } => {
+                            ack_eliciting = true;
+                            self.on_max_streams(false, max)?;
+                        }
+                        Frame::MaxStreamsUni { max } => {
+                            ack_eliciting = true;
+                            self.on_max_streams(true, max)?;
+                        }
                         Frame::NewToken { .. }
-                        | Frame::MaxStreamsBidi { .. }
-                        | Frame::MaxStreamsUni { .. }
                         | Frame::DataBlocked { .. }
                         | Frame::StreamDataBlocked { .. }
                         | Frame::StreamsBlockedBidi { .. }

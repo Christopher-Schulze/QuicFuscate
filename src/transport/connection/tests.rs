@@ -3006,3 +3006,4 @@ fn private_owner_is_fresh_per_connection() {
 
 mod flow_and_packet;
 mod recovery_and_scheduling;
+mod stream_limits;

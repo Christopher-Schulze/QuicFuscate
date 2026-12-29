@@ -118,6 +118,80 @@ pub struct Stream {
     max_stream_data_rx: u64,
     // Send-side flow control (what peer allows us to send to them)
     max_stream_data_tx: u64,
+    /// Sent pieces that are not acknowledged yet.
+    unacknowledged: u32,
+    /// Everything up to our FIN is acknowledged, or the peer stopped us.
+    send_done: bool,
+    /// The application read everything up to the FIN, or the peer reset it.
+    recv_done: bool,
+}
+
+impl Stream {
+    fn new(max_stream_data_rx: u64, max_stream_data_tx: u64) -> Self {
+        Self {
+            #[cfg(not(feature = "stream_ring_buffer"))]
+            send_buf: Vec::new(),
+            #[cfg(not(feature = "stream_ring_buffer"))]
+            recv_buf: Vec::new(),
+            #[cfg(feature = "stream_ring_buffer")]
+            send_ring: StreamRingBuffer::new(),
+            #[cfg(feature = "stream_ring_buffer")]
+            recv_ring: StreamRingBuffer::new(),
+            send_fin: false,
+            recv_fin: false,
+            send_off: 0,
+            recv_off: 0,
+            recv_next: 0,
+            recv_final_size: None,
+            recv_frags: BTreeMap::new(),
+            priority_urgency: 3,
+            #[cfg(any(test, feature = "rust-tests"))]
+            priority_incremental: false,
+            max_stream_data_rx,
+            max_stream_data_tx,
+            unacknowledged: 0,
+            send_done: false,
+            recv_done: false,
+        }
+    }
+
+    fn unsent_len(&self) -> usize {
+        #[cfg(not(feature = "stream_ring_buffer"))]
+        return self.send_buf.len();
+        #[cfg(feature = "stream_ring_buffer")]
+        return self.send_ring.len();
+    }
+
+    /// Whether either side has used the stream. A higher stream opens all lower ones.
+    fn is_used(&self) -> bool {
+        self.send_off > 0 || self.recv_off > 0 || self.send_fin || self.unsent_len() > 0
+    }
+
+    /// End the send half and return the number of dropped bytes.
+    fn discard_unsent(&mut self) -> usize {
+        let discarded = self.unsent_len();
+        #[cfg(not(feature = "stream_ring_buffer"))]
+        self.send_buf.clear();
+        #[cfg(feature = "stream_ring_buffer")]
+        {
+            self.send_ring = StreamRingBuffer::new();
+        }
+        self.send_fin = true;
+        self.send_done = true;
+        discarded
+    }
+
+    /// End the receive half and drop everything that was not read.
+    fn discard_received(&mut self) {
+        #[cfg(not(feature = "stream_ring_buffer"))]
+        self.recv_buf.clear();
+        #[cfg(feature = "stream_ring_buffer")]
+        {
+            self.recv_ring = StreamRingBuffer::new();
+        }
+        self.recv_frags.clear();
+        self.recv_done = true;
+    }
 }
 
 /// Maximum wire overhead for a CRYPTO frame header (type + offset + length varints).
@@ -400,8 +474,8 @@ mod core_extra_tests {
         let scid = ConnectionId::from_ref(&[1; MAX_CONN_ID_LEN]);
         let mut conn =
             packet::connect(Some("sni"), scid.as_ref(), local, peer, &mut cfg).expect("connect");
-        let s1 = 1u64;
-        let s2 = 3u64;
+        let s1 = 0u64;
+        let s2 = 2u64;
         let n1 = conn.stream_send(s1, b"hello", false).expect("stream1 send");
         let n2 = conn.stream_send(s2, b"world", true).expect("stream2 send");
         assert!(n1 > 0 && n2 > 0);
@@ -416,7 +490,7 @@ mod core_extra_tests {
         let scid = ConnectionId::from_ref(&[2; MAX_CONN_ID_LEN]);
         let mut conn =
             packet::connect(None, scid.as_ref(), local, peer, &mut cfg).expect("connect");
-        let s = 7u64;
+        let s = 4u64;
         let data = vec![0u8; 256];
         let n = conn.stream_send(s, &data, false).expect("send within window");
         assert!(n > 0);

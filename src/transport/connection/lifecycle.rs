@@ -213,6 +213,7 @@ impl Connection {
     ) -> Result<Self, crate::error::ConnectionError> {
         let dgram_send_max_size = config.max_udp_payload_size as usize;
         let initial_max_data = config.initial_max_data;
+        let stream_limits = super::streams::StreamLimits::new(&config);
         let pmtu_enabled = config.pmtu_discovery_enabled();
         let pmtu_policy = config.pmtu_policy();
         let traffic_analysis_base_policy = config.traffic_analysis_policy();
@@ -296,6 +297,7 @@ impl Connection {
             conn_max_data: initial_max_data,
             conn_bytes_recvd: 0,
             peer_max_data: initial_max_data,
+            stream_limits,
             tls_provider: None,
             tls_profile: None,
             environment,
@@ -463,8 +465,15 @@ impl Connection {
                 lost_packets: VecDeque::new(),
             },
         );
+        self.count_unacknowledged(stream_id);
         self.stream_retransmit_queue.push_back(transmission_id);
         Ok(transmission_id)
+    }
+
+    fn count_unacknowledged(&mut self, stream_id: u64) {
+        if let Some(stream) = self.streams.get_mut(&stream_id) {
+            stream.unacknowledged = stream.unacknowledged.saturating_add(1);
+        }
     }
 
     fn allocate_stream_transmission_id(&mut self) -> Result<u64, crate::error::ConnectionError> {
@@ -522,6 +531,7 @@ impl Connection {
                 lost_packets: lost_packets.clone(),
             },
         );
+        self.count_unacknowledged(stream_id);
         let tail_position = self
             .stream_retransmit_queue
             .iter()
@@ -712,7 +722,7 @@ impl Connection {
         self.stream_transmission_by_pn.insert(packet_number, transmission_id);
     }
 
-    fn retire_stream_transmission(&mut self, transmission_id: u64) {
+    pub(super) fn retire_stream_transmission(&mut self, transmission_id: u64) {
         let Some(transmission) = self.stream_transmissions.remove(&transmission_id) else {
             return;
         };
@@ -737,6 +747,7 @@ impl Connection {
         if transmission.queued {
             self.remove_stream_retransmit_queue_entry(transmission_id);
         }
+        self.on_stream_acknowledged(transmission.stream_id);
     }
 
     fn acknowledge_stream_transmission_packet(&mut self, packet_number: u64) {
@@ -1413,6 +1424,7 @@ impl Connection {
 
         // Store provider
         self.tls_provider = Some(provider);
+        self.adopt_advertised_limits()?;
 
         if let Some(provider_ref) = self.tls_provider.as_ref() {
             log::info!("TLS provider enabled: {}", provider_ref.provider_name());
@@ -1465,7 +1477,7 @@ impl Connection {
         }
         provider.configure(&effective)?;
         self.tls_profile = Some(effective);
-        Ok(())
+        self.adopt_advertised_limits()
     }
 
     /// Process TLS handshake with optional cover CH override.
