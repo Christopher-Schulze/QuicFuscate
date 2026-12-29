@@ -447,7 +447,8 @@ impl StealthManager {
         }
     }
 
-    /// Returns a human-readable "Browser/OS" label for the active fingerprint.
+    /// "Browser/OS" label, to prove that the persona stays the same.
+    #[cfg(test)]
     pub(crate) fn current_persona_name(&self) -> String {
         let fingerprint = self.current_fingerprint();
         format!("{:?}/{:?}", fingerprint.browser, fingerprint.os)

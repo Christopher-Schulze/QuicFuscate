@@ -15,7 +15,7 @@ Current task status and evidence ownership are canonical only in `docs/todo.md`,
 
 ## System Overview
 
-QuicFuscate is a Cargo workspace with one product package, 34 leaf crates, two Svelte applications and a Tauri host.
+QuicFuscate is a Cargo workspace with one product package, 33 leaf crates, two Svelte applications and a Tauri host.
 
 ```text
  quicfuscate CLI      desktop app (Tauri)      embedded engine user
@@ -141,7 +141,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `src/implementations/server/` | server runtime, sessions, admission, routing, admin, metrics, QKey registry |
 | `src/interface.rs`, `src/interface/` | TUN contract, Linux, macOS and Windows devices |
 | `src/optimize/` | io_uring, optimization manager, Brain histogram kernels, telemetry projection |
-| `src/compress.rs`, `crypto/`, `env_utils.rs`, `logging.rs`, `memory_lock.rs`, `metrics.rs`, `rng.rs`, `secret.rs`, `simd.rs`, `time_source.rs` | thin projections of leaf crates that keep old import paths valid |
+| `src/crypto/`, `env_utils.rs`, `logging.rs`, `memory_lock.rs`, `metrics.rs`, `rng.rs`, `secret.rs`, `simd.rs`, `time_source.rs` | thin projections of leaf crates that keep old import paths valid |
 
 ## Workspace Crates
 
@@ -149,7 +149,6 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 |---|---|
 | `qf-audit` | hash-chained audit log with rotation, checkpoints and verification |
 | `qf-common` | environment snapshot, protocol time, secure randomness, zeroizing secrets |
-| `qf-compress` | zstd compression policy, dictionaries, body pool |
 | `qf-control-plane` | versioned control capsules, such as the client assignment |
 | `qf-cpu` | CPU feature detection, dispatch policy, byte and packet-number helpers |
 | `qf-crypto` | payload AEAD, QUIC key derivation, header protection, HKDF |
@@ -192,7 +191,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-logging-probe`, `qf-privilege-probe` | feature `rust-tests` | process tests |
 | `qf-aead-wire-proof` | feature `wire-proof` | packet-capture proof that can export keys; never packaged |
 | `benches/`, `scripts/benchmarks/` | feature `benches` | Criterion benchmarks, run with `bun scripts/qf.js bench` |
-| `examples/` | see `Cargo.toml` | engine embedding, TUN factory and the compression benchmark |
+| `examples/` | see `Cargo.toml` | engine embedding and TUN factory |
 
 ## Applications and Shared Frontend Packages
 

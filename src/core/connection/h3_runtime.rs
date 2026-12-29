@@ -553,31 +553,6 @@ impl QuicFuscateConnection {
         }
     }
 
-    fn dispatch_masque_compressed_datagram(
-        masque_datagram_cb: &Option<DatagramHandler>,
-        masque_cb: &Option<CapsuleHandler>,
-        pool: &Arc<crate::optimize::MemoryPool>,
-        payload: &[u8],
-        dict: Option<&[u8]>,
-        normalizer: &PacketNormalizer,
-    ) {
-        let decoded = match dict {
-            Some(dict_bytes) => crate::compress::decompress_with_dict(pool, payload, dict_bytes),
-            None => crate::compress::CompressionManager::new(Default::default())
-                .decompress_to_pool(pool, payload),
-        };
-        if let Some((mut blk, used)) = decoded {
-            let outcome = normalizer.normalize_tunnel_ingress_with_capacity(&mut blk, used);
-            if outcome.result != NormalizeResult::Dropped {
-                Self::dispatch_masque_datagram_payload(
-                    masque_datagram_cb,
-                    masque_cb,
-                    &blk[..outcome.packet_len],
-                );
-            }
-        }
-    }
-
     fn handle_masque_capsule_event(
         capsule_type: u64,
         payload: &mut Vec<u8>,
@@ -603,41 +578,6 @@ impl QuicFuscateConnection {
                     context.bindings.masque_relay_cb,
                     context.normalizer,
                 );
-            }
-            0x21 => {
-                if binding.is_some_and(|flow| flow.purpose == MasqueFlowPurpose::TunIp) {
-                    Self::dispatch_masque_compressed_datagram(
-                        context.bindings.masque_datagram_cb,
-                        context.bindings.masque_cb,
-                        context.bindings.memory_pool,
-                        payload,
-                        None,
-                        context.normalizer,
-                    );
-                }
-            }
-            0x22 => {
-                if binding.is_some_and(|flow| flow.purpose == MasqueFlowPurpose::TunIp)
-                    && payload.len() >= 9
-                    && payload[0] == 0x5D
-                {
-                    let mut hb = [0u8; 2];
-                    hb.copy_from_slice(&payload[1..3]);
-                    let hash = u16::from_be_bytes(hb);
-                    let mut vb = [0u8; 2];
-                    vb.copy_from_slice(&payload[3..5]);
-                    let ver = u16::from_be_bytes(vb);
-                    if let Some(dict) = crate::compress::get_dict_by_id(hash, ver) {
-                        Self::dispatch_masque_compressed_datagram(
-                            context.bindings.masque_datagram_cb,
-                            context.bindings.masque_cb,
-                            context.bindings.memory_pool,
-                            payload,
-                            Some(&dict),
-                            context.normalizer,
-                        );
-                    }
-                }
             }
             _ => {
                 if capsule_type == crate::qftls::PRIVATE_PACKET_PROTECTION_CAPSULE_TYPE
@@ -879,9 +819,6 @@ impl QuicFuscateConnection {
                 h3.set_qpack_index_policy(self.stealth_manager.qpack_index_policy());
             }
             self.h3_conn = Some(h3);
-            // Notify the compression layer about the persona (dictionary selection).
-            let persona = self.stealth_manager.current_persona_name();
-            crate::compress::set_current_persona(&persona);
         }
         Ok(())
     }

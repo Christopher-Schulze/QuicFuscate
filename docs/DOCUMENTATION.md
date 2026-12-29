@@ -411,7 +411,7 @@ sudo quicfuscate client \
 - An address family without a tunnel address is rejected locally. IPv6 traffic therefore fails at once on an IPv4-only tunnel instead of leaving outside.
 - The local network stays directly reachable, because its routes are more specific.
 - "Connected" is reported only after all routes exist. If one fails, for example because another VPN owns `0.0.0.0/1`, everything is rolled back and the connect fails.
-- Host routes follow gateway changes and standby circuits. A lost tunnel route is restored. If that is not possible, the session ends.
+- Host routes follow gateway changes and standby circuits. On Linux the kernel swaps the route in one step. A datagram that the socket refuses during a network change counts as lost and does not end the session. A lost tunnel route is restored. If that is not possible, the session ends.
 - Changes are recorded before they are made. After a crash the next start, the desktop launch or `--cleanup-firewall` undoes them.
 - Only one full-tunnel client can run per host or network namespace.
 - To route only the tunnel subnet, use `--split-tunnel` or `[interface] split_tunnel = true`. Routes and DNS of the host then stay unchanged.
@@ -847,19 +847,6 @@ Each pool reads these values once, when it is created. In these names `TLS` mean
 | `QUICFUSCATE_NUMA_POLICY` | `local` | No effect today |
 | `QUICFUSCATE_POOL_DEBUG_SLACK` / `_GRACE` | `256` / `64` | Tolerance of a warning in debug builds |
 
-#### Compression Variables
-
-| Variable | Default | Effect |
-|---|---|---|
-| `QUICFUSCATE_COMPRESS` | on | HTTP/3 body compression |
-| `QUICFUSCATE_COMPRESS_MIN` | 256 | Minimum body size in bytes |
-| `QUICFUSCATE_COMPRESS_LEVEL` | 5 | zstd level 1 to 22 |
-| `QUICFUSCATE_COMPRESS_ALLOW` | `text/*,application/json` | Content types to compress |
-| `QUICFUSCATE_COMPRESS_DENY` | `image/*,video/*,audio/*,application/zip` | Content types to skip |
-| `QUICFUSCATE_BODYPOOL_CAP` | 256 | Blocks of the body pool |
-| `QUICFUSCATE_BODYPOOL_BLOCK` | 65536 | Body block size, at least 2048 |
-| `QUICFUSCATE_DICT_DIR` | `dict_cache` | Directory of the dictionary cache, relative to the working directory |
-
 #### Server Admission Variables
 
 The rate, load, GeoIP and blacklist rows need the `rate_limiter` feature, which is on by default.
@@ -1027,7 +1014,7 @@ Served by `/telemetry`. TLS Cover also exports `quicfuscate_tls-cover_chacha_ops
 
 | Family | Names | Gate |
 |---|---|---|
-| Memory pool | `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes`, `quicfuscate_mem_pool_allocations_total{source}`, `quicfuscate_body_pool_allocations_total` | always |
+| Memory pool | `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes`, `quicfuscate_mem_pool_allocations_total{source}` | always |
 | CPU dispatch | `quicfuscate_simd_usage_*`, `quicfuscate_simd_active`, `quicfuscate_cpu_feature_mask`, `quicfuscate_congestion_*_batches` | always |
 | TLS and keys | `quicfuscate_tls_provider_kind` (0 rustls only, 1 with TLS Cover), `quicfuscate_quic_packet_key_installs_total{level,owner,suite}`, `quicfuscate_aegis_plan` (1 after an AEGIS payload key is installed) | always |
 | MASQUE | `quicfuscate_masque_active`, `quicfuscate_masque_hint` | always |
@@ -1038,7 +1025,6 @@ Served by `/telemetry`. TLS Cover also exports `quicfuscate_tls-cover_chacha_ops
 | FEC traffic | `quicfuscate_fec_source_*`, `quicfuscate_fec_repair_*`, `quicfuscate_fec_wire_overhead_sent_ppm`, `quicfuscate_fec_wire_overhead_received_ppm`, `quicfuscate_fec_decoded_packets_total`, `quicfuscate_fec_recovered_packets_total`, `quicfuscate_fec_recovered_payload_bytes_total` | FEC |
 | FEC decoder | `quicfuscate_fec_decoder_*`, `quicfuscate_fec_fountain_decoder_*`, `quicfuscate_fec_symbol_*_total`, `quicfuscate_fec_coding_failures_total`, `quicfuscate_fec_wrapper_drops_total`, `quicfuscate_datagram_path_mtu_drops_total` | FEC |
 | Wire budget | `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`, `quicfuscate_cover_ping_idle_keepalive_total`, `quicfuscate_maybenot_padding_budget_dropped_total`, `quicfuscate_disguise_migration_failures_total` | FEC |
-| Compression | `quicfuscate_compress_decisions_*` | congestion |
 | Data AEAD | `quicfuscate_data_aead_backend_aegis_l_total` | congestion |
 | HTTP/3 and TUN | `quicfuscate_h3_*`, `quicfuscate_ip_*`, `quicfuscate_tun_*_rejects_total` | packets |
 | I/O | `quicfuscate_io_driver_*`, `quicfuscate_io_uring_*` | packets |
@@ -1063,7 +1049,7 @@ Served by `/metrics` on the server.
 | Admission | `quicfuscate_rate_limited_total`, `quicfuscate_ddos_active`, `quicfuscate_ddos_current_pps`, `quicfuscate_ddos_transitions_total{transition}`, `quicfuscate_ddos_retry_total{outcome}`, `quicfuscate_ddos_drops_total{reason}` |
 | GeoIP and blacklist | `quicfuscate_geoip_activation{state}`, `quicfuscate_geoip_lookups_total`, `quicfuscate_geoip_blocked_total`, `quicfuscate_geoip_lookup_errors_total`, `quicfuscate_blacklist_sync_*` |
 | Audit | `quicfuscate_audit_dropped_events_total`, `quicfuscate_audit_persistence_errors_total`, `quicfuscate_audit_slow_flushes_total` and related failure counters |
-| FEC and memory | `quicfuscate_fec_packets_encoded`, `quicfuscate_fec_packets_decoded`, `quicfuscate_fec_packets_recovered`, `quicfuscate_mem_pool_*`, `quicfuscate_body_pool_allocations_total` |
+| FEC and memory | `quicfuscate_fec_packets_encoded`, `quicfuscate_fec_packets_decoded`, `quicfuscate_fec_packets_recovered`, `quicfuscate_mem_pool_*` |
 
 Health status: `ok`, `degraded` (memory lock incomplete), `not_ready` (GeoIP failed, TUN not available or a required memory lock missing), otherwise the phase `starting`, `draining`, `stopping` or `stopped`. `failed` means a stop that left cleanup work behind. `quicfuscate_up` is 1 only while the server is running.
 
@@ -2048,14 +2034,12 @@ The flow ID of a DATAGRAM is the stream ID divided by 4.
 | Capsule type | Use |
 |---|---|
 | `0x00` | DATAGRAM payload over the stream |
-| `0x21` | Compressed IP packet (private) |
-| `0x22` | Compressed IP packet with a known dictionary (private) |
 | `0x30` | Context registration (private) |
 | `0x41` | Private packet-protection negotiation, on accepted flows only |
 | Others | Passed to the control handler |
 
 - Capsules may be split over DATA frames. A bad or cut capsule rejects the whole batch.
-- Counters exist for sent and received bytes and for the types `0x00`, `0x21` and `0x22`. `quicfuscate_masque_active` shows an open tunnel.
+- Counters exist for sent and received bytes and for the type `0x00`. `quicfuscate_masque_active` shows an open tunnel.
 - If a send queue is full, the packet is retried. It does not switch to another carrier.
 
 ### WebTransport Cover Session
@@ -3141,8 +3125,7 @@ These accelerated helpers are used by the product:
 | `decode_packet_number` | Packet open | Accepts lengths 1 to 4. Other lengths return the expected number unchanged. |
 | `aggregate_congestion` | Congestion statistics | AVX-512 VNNI, AVX2, NEON |
 | Histogram decay and Jensen-Shannon divergence | StealthBrain | AVX-512, AVX2, SSE4.1, SVE2, NEON |
-| `string_contains`, `AsciiSimdBackend` | HTTP/3 request headers | AVX-512 (search only), AVX2, SSE2 (formatting only), NEON |
-| Byte classes and byte histogram | Compression heuristics | Architecture dependent |
+| `AsciiSimdBackend` | HTTP/3 request headers | AVX2, SSE2, NEON |
 
 QPACK Huffman decoding uses the table codec in `crates/qf-simd/src/qpack.rs`. Berlekamp-Massey for the FEC solver is scalar on every platform.
 
@@ -3179,45 +3162,6 @@ SIMD usage is visible in the telemetry export as `quicfuscate_simd_usage_*`, `qu
 
 The fast functions are not cryptographic. They are seeded once per thread from secure entropy, so per-packet decisions need no system call.
 
-### Payload Compression
-
-Compression is zstd only and lives in `crates/qf-compress`. It applies to HTTP/3 DATA bodies. MASQUE datagrams, which carry normal tunnel traffic, are not compressed.
-
-A body is compressed when all of these are true:
-
-1. Compression is enabled and the body has at least `min_len` bytes.
-2. The content type matches the allow list and not the deny list. Deny wins. MIME parameters are ignored. Without a content type, the body must look like text.
-3. The link is slow (delivery rate below 10 Mbit/s) or the RTT is above 80 ms.
-
-The manager also has a gate at 15 percent loss, but the HTTP/3 callers always pass a loss of zero, so it never triggers.
-
-Text detection samples the first 1024 bytes. It uses the share of printable ASCII, the share of high bytes, line breaks and byte entropy.
-
-The switches and their defaults are listed under [Compression Variables](#compression-variables). The default allow list is `text/*,application/json`, the default minimum size 256 bytes.
-
-The policy is read once per process. The unified configuration file has no `[compression]` section and rejects one. The compression values inside the stealth mode presets do not reach this policy.
-
-The encoder tunes itself: up to 8 threads from 64 KiB input, long-distance matching from 128 KiB or for repetitive input, and level 6 or higher for text with almost no zero bytes.
-
-**Known limitation.** The receiver has no decoder for a compressed DATA body. Only the private MASQUE capsules `0x21` and `0x22` are decompressed on receipt, and the product does not send them. Compression can therefore break the framed HTTP/3 fallback that carries packets too large for a datagram, when a packet looks like text on a slow or distant link. Set `QUICFUSCATE_COMPRESS=0` on both sides to rule this out.
-
-#### Compression Frames and Dictionaries
-
-| Frame | Header |
-| --- | --- |
-| Plain | `0x5A`, original length (4 bytes, big endian) |
-| Dictionary | `0x5D`, dictionary hash (2), version (2), original length (4) |
-
-Decompression fails when the pool block is smaller than the declared length or when the result has a different length. The pool block returns to its pool on every error path.
-
-Dictionaries are trained per browser persona and content class (JSON, HTML, CSS, JavaScript, text). Training starts at 40 samples of at most 4096 bytes and produces a dictionary of up to 32 KiB. Peers do not exchange dictionaries.
-
-Dictionary files are written unencrypted and are built from payload samples. Treat the directory as sensitive. With the default allow list no tunnel stream carries a matching content type, so no dictionary is trained.
-
-The variables `QUICFUSCATE_ZSTD_*` are read only by unit-test code. They have no effect on a product build.
-
-The export contains `quicfuscate_compress_decisions_total`, `_allow`, `_skip_len`, `_skip_loss` and `_skip_profile`.
-
 ## Memory Management
 
 ### MemoryPool Contract
@@ -3253,7 +3197,6 @@ block[..4].copy_from_slice(b"data");
 | --- | --- | --- |
 | Global pool, `global_pool()` | 512 blocks, 4096 bytes each at MTU 1500 | FEC and DATAGRAM buffers of all connections |
 | Packet pool | From `[optimization]` or the `--pool-*` flags | Packet and HTTP/3 buffers of all connections, TUN reads |
-| Body pool | 256 blocks of 64 KiB | Compression |
 
 The server runtime or client runtime creates the packet pool once and passes it to every connection, circuit hop and the TUN device. See [Pool Sizing](#pool-sizing).
 
@@ -3268,7 +3211,7 @@ The auto-tuner is one process-wide thread and tunes only the global pool. High u
 
 The tuning variables are listed under [Memory Pool Variables](#memory-pool-variables).
 
-Metrics: `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes` and `quicfuscate_mem_pool_allocations_total{source="thread_local|shared_queue|grow|ephemeral"}`, plus `quicfuscate_body_pool_allocations_total`. The gauges have no pool label. They show the pool that reported last.
+Metrics: `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes` and `quicfuscate_mem_pool_allocations_total{source="thread_local|shared_queue|grow|ephemeral"}`. The gauges have no pool label. They show the pool that reported last.
 
 ### Memory Locking Against Swap
 

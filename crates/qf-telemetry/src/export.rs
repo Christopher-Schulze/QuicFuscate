@@ -43,7 +43,6 @@ pub fn export_telemetry_text() -> String {
         "quicfuscate_mem_pool_allocations_total{{source=\"ephemeral\"}} {}",
         MEM_POOL_ALLOC_EPHEMERAL.get()
     );
-    let _ = writeln!(out, "quicfuscate_body_pool_allocations_total {}", BODY_POOL_ALLOCS.get());
 
     // SIMD usage summary
     let _ = writeln!(out, "quicfuscate_simd_usage_avx512 {}", get(&SIMD_USAGE_AVX512));
@@ -394,35 +393,6 @@ pub fn export_telemetry_text() -> String {
             DATA_AEAD_BACKEND_AEGIS_L_TOTAL.get()
         );
     }
-
-    if congestion {
-        // Compression decision metrics
-        let _ = writeln!(
-            out,
-            "quicfuscate_compress_decisions_total {}",
-            COMPRESS_DECISIONS_TOTAL.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_compress_decisions_allow {}",
-            COMPRESS_DECISIONS_ALLOW.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_compress_decisions_skip_len {}",
-            COMPRESS_DECISIONS_SKIP_LEN.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_compress_decisions_skip_loss {}",
-            COMPRESS_DECISIONS_SKIP_LOSS.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_compress_decisions_skip_profile {}",
-            COMPRESS_DECISIONS_SKIP_PROFILE.get()
-        );
-    } // end congestion (compression)
 
     if packets {
         // H3

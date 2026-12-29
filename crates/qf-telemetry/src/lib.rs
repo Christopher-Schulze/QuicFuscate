@@ -188,11 +188,6 @@ pub static SIMD_XOR_OPS: Counter = Counter::new();
 /// SIMD prefetch operations issued.
 pub static SIMD_PREFETCH_OPS: Counter = Counter::new();
 
-/// Total entropy calculations performed.
-pub static ENTROPY_CALCULATIONS: Counter = Counter::new();
-/// Entropy calculations accelerated via SIMD.
-pub static ENTROPY_SIMD_USED: Counter = Counter::new();
-
 /// IoSlice scatter/gather operations performed.
 pub static IOSLICE_OPERATIONS: Counter = Counter::new();
 
@@ -225,17 +220,6 @@ pub static ZERO_RTT_REPLAY_REJECT_TOTAL: Counter = Counter::new();
 /// Rejected 0-RTT packets due to missing protection or a connection byte limit.
 pub static ZERO_RTT_POLICY_REJECT_TOTAL: Counter = Counter::new();
 
-/// Total compression eligibility decisions.
-pub static COMPRESS_DECISIONS_TOTAL: Counter = Counter::new();
-/// Compression decisions that allowed compression.
-pub static COMPRESS_DECISIONS_ALLOW: Counter = Counter::new();
-/// Compression skipped due to payload length threshold.
-pub static COMPRESS_DECISIONS_SKIP_LEN: Counter = Counter::new();
-/// Compression skipped due to high loss rate.
-pub static COMPRESS_DECISIONS_SKIP_LOSS: Counter = Counter::new();
-/// Compression skipped due to incompatible stealth profile.
-pub static COMPRESS_DECISIONS_SKIP_PROFILE: Counter = Counter::new();
-
 /// FEC operations using AVX-512 backend.
 pub static FEC_AVX512_OPS: Counter = Counter::new();
 /// FEC GF(2^16) operations using VBMI2 instructions.
@@ -261,19 +245,6 @@ pub static SCALAR_OPS: Counter = Counter::new();
 pub static FEC_AVX2_GF_OPS: Counter = Counter::new();
 /// FEC operations via SSSE3 path.
 pub static FEC_SSSE3_OPS: Counter = Counter::new();
-
-/// Pattern matching operations via AVX-512 VBMI2.
-pub static PATTERN_AVX512_VBMI2_OPS: Counter = Counter::new();
-/// Pattern matching operations via AVX-512.
-pub static PATTERN_AVX512_OPS: Counter = Counter::new();
-/// Pattern matching operations via AVX2.
-pub static PATTERN_AVX2_OPS: Counter = Counter::new();
-/// Pattern matching operations via NEON.
-pub static PATTERN_NEON_OPS: Counter = Counter::new();
-/// Pattern matching operations via SVE2.
-pub static PATTERN_SVE2_OPS: Counter = Counter::new();
-/// Pattern matching operations via scalar fallback.
-pub static PATTERN_SCALAR_OPS: Counter = Counter::new();
 
 /// Active crypto profile identifier (maps to CpuProfile enum).
 pub static CRYPTO_PROFILE: AtomicU64 = AtomicU64::new(0);
@@ -681,16 +652,8 @@ pub static MASQUE_BYTES_SENT: Counter = Counter::new();
 pub static MASQUE_BYTES_RECEIVED: Counter = Counter::new();
 /// MASQUE capsule type 0x00 (DATAGRAM) messages processed.
 pub static MASQUE_CAPSULE_00: Counter = Counter::new();
-/// MASQUE capsule type 0x21 (REGISTER_DATA_CONTEXT) messages processed.
-pub static MASQUE_CAPSULE_21: Counter = Counter::new();
-/// MASQUE capsule type 0x22 (CLOSE_DATA_CONTEXT) messages processed.
-pub static MASQUE_CAPSULE_22: Counter = Counter::new();
 /// Total bytes in MASQUE capsule type 0x00 messages.
 pub static MASQUE_CAPSULE_00_BYTES: Counter = Counter::new();
-/// Total bytes in MASQUE capsule type 0x21 messages.
-pub static MASQUE_CAPSULE_21_BYTES: Counter = Counter::new();
-/// Total bytes in MASQUE capsule type 0x22 messages.
-pub static MASQUE_CAPSULE_22_BYTES: Counter = Counter::new();
 
 /// Active stealth browser fingerprint profile identifier.
 pub static STEALTH_BROWSER_PROFILE: SafeGauge = SafeGauge::new();
@@ -719,47 +682,8 @@ pub static CHOKE_DELAY_CLAMPED_TOTAL: Counter = Counter::new();
 /// Total bytes delayed by stealth choke/pacing.
 pub static CHOKED_BYTES: Counter = Counter::new();
 
-/// Total compression attempts.
-pub static COMPRESS_ATTEMPTS: Counter = Counter::new();
-/// Successful compression operations.
-pub static COMPRESS_SUCCESS: Counter = Counter::new();
 /// Compressed outputs that were truncated to fit buffer.
 pub static COMPRESS_TRUNCATIONS: Counter = Counter::new();
-/// Compression operations that used a shared dictionary.
-pub static COMPRESS_DICT_USED: Counter = Counter::new();
-/// Total bytes output from compression.
-pub static COMPRESS_BYTES_OUT: Counter = Counter::new();
-/// Total bytes input to compression.
-pub static COMPRESS_BYTES_IN: Counter = Counter::new();
-/// Payloads classified as textual by entropy analysis.
-pub static ENTROPY_TEXTUAL_SEEN: Counter = Counter::new();
-/// Compression skipped due to high entropy (incompressible).
-pub static ENTROPY_SKIP: Counter = Counter::new();
-/// Compression preprocessor invocations.
-pub static COMPRESS_PREPROC_CALLS: Counter = Counter::new();
-/// Preprocessor payloads classified as textual.
-pub static COMPRESS_PREPROC_TEXTUAL: Counter = Counter::new();
-/// Preprocessor payloads classified as binary.
-pub static COMPRESS_PREPROC_BINARY: Counter = Counter::new();
-/// ASCII bytes seen by compression preprocessor.
-pub static COMPRESS_PREPROC_ASCII_BYTES: Counter = Counter::new();
-/// High-byte (non-ASCII) bytes seen by preprocessor.
-pub static COMPRESS_PREPROC_HIGH_BYTES: Counter = Counter::new();
-/// Newline characters seen by preprocessor.
-pub static COMPRESS_PREPROC_NEWLINES: Counter = Counter::new();
-/// Null bytes seen by preprocessor.
-pub static COMPRESS_PREPROC_NULLS: Counter = Counter::new();
-/// Chunks emitted by preprocessor.
-pub static COMPRESS_PREPROC_CHUNKS: Counter = Counter::new();
-/// Repeated chunks detected by preprocessor.
-pub static COMPRESS_PREPROC_CHUNK_REPEATS: Counter = Counter::new();
-
-/// HTTP body pool block size in bytes.
-pub static BODY_POOL_BLOCK_SIZE: AtomicU64 = AtomicU64::new(0);
-/// HTTP body pool total capacity in blocks.
-pub static BODY_POOL_CAPACITY: AtomicU64 = AtomicU64::new(0);
-/// Total allocations from the HTTP body pool.
-pub static BODY_POOL_ALLOCS: Counter = Counter::new();
 
 /// Last Reed-Solomon encoding time in nanoseconds.
 pub static RS_ENC_TIME_NS: AtomicU64 = AtomicU64::new(0);

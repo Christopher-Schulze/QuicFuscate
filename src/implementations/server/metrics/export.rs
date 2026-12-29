@@ -537,14 +537,6 @@ impl Metrics {
         }
         out.push('\n');
         out.push_str(
-            "# HELP quicfuscate_body_pool_allocations_total Process-wide HTTP body-pool allocations\n",
-        );
-        out.push_str("# TYPE quicfuscate_body_pool_allocations_total counter\n");
-        write_metric!(
-            "quicfuscate_body_pool_allocations_total {}\n\n",
-            crate::telemetry::BODY_POOL_ALLOCS.get()
-        );
-        out.push_str(
             "# HELP quicfuscate_mem_pool_in_use Current process-wide memory-pool blocks in use\n",
         );
         out.push_str("# TYPE quicfuscate_mem_pool_in_use gauge\n");

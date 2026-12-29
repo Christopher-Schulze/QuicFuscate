@@ -468,7 +468,7 @@ impl Http3Masquerade {
     #[doc(hidden)]
     pub fn get_sec_fetch_site(&self, host: &str) -> &'static str {
         // Check if this looks like a CDN/fronting domain
-        if host_contains(host, "cloudflare") || host_contains(host, "cdn") {
+        if host.contains("cloudflare") || host.contains("cdn") {
             "cross-site"
         } else {
             "none"
@@ -479,12 +479,12 @@ impl Http3Masquerade {
     fn should_include_cookies(&self, host: &str) -> bool {
         // Include cookies for major sites and CDNs (more realistic)
         matches!(self.profile.browser, BrowserProfile::Chrome | BrowserProfile::Edge)
-            && (host_contains(host, "google")
-                || host_contains(host, "cloudflare")
-                || host_contains(host, "amazon")
-                || host_contains(host, "microsoft")
-                || host_contains(host, "cdn")
-                || host_contains(host, ".com"))
+            && (host.contains("google")
+                || host.contains("cloudflare")
+                || host.contains("amazon")
+                || host.contains("microsoft")
+                || host.contains("cdn")
+                || host.contains(".com"))
     }
 
     /// Generates realistic cookies from the canonical wall clock.
@@ -549,7 +549,7 @@ impl Http3Masquerade {
     fn generate_realistic_referer(&self, host: &str) -> String {
         let simd = AsciiSimdBackend::detect();
 
-        if host_contains(host, "cloudflare") || host_contains(host, "cdn") {
+        if host.contains("cloudflare") || host.contains("cdn") {
             let literal: &[u8] = match self.profile.browser {
                 BrowserProfile::Chrome | BrowserProfile::Edge => b"https://www.google.com/",
                 BrowserProfile::Firefox => b"https://duckduckgo.com/",
@@ -586,17 +586,6 @@ impl Http3Masquerade {
     pub fn generate_realistic_referer_for(&self, host: &str) -> String {
         self.generate_realistic_referer(host)
     }
-}
-
-#[inline(always)]
-fn host_contains(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if haystack.len() < needle.len() {
-        return false;
-    }
-    qf_cpu::string::string_contains(haystack, needle)
 }
 
 #[cfg(test)]

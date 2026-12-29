@@ -3,7 +3,6 @@ members = [
     ".",
     "crates/qf-audit",
     "crates/qf-common",
-    "crates/qf-compress",
     "crates/qf-cpu",
     "crates/qf-crypto",
     "crates/qf-control-plane",
@@ -58,7 +57,6 @@ license.workspace = true
 [dependencies]
 qf-audit = { path = "crates/qf-audit" }
 qf-common = { path = "crates/qf-common" }
-qf-compress = { path = "crates/qf-compress" }
 qf-cpu = { path = "crates/qf-cpu" }
 qf-crypto = { path = "crates/qf-crypto" }
 qf-control-plane = { path = "crates/qf-control-plane" }
@@ -120,7 +118,6 @@ argon2 = "0.5"
 password-hash = "0.5"
 smallvec = "1.13"
 zeroize = "1.8"
-zstd = "0.13"
 hex = "0.4"
 maxminddb = { version = "0.35", optional = true }
 maybenot = "2.2.2"
@@ -195,7 +192,7 @@ internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 # pq = ["dep:pqcrypto-mlkem", "dep:pqcrypto-mldsa"]
 
 # --- Test-only features ---
-rust-tests = ["qf-compress/rust-tests", "qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-reality/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-nat/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-path/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
+rust-tests = ["qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-reality/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-nat/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-path/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
 process-probes = ["client", "server", "rate_limiter", "rust-tests"]
 benches = ["qf-crypto/benches", "qf-fec/benches", "dep:maybenot-simulator"]
 masque-tests = []
@@ -284,10 +281,6 @@ path = "examples/tun_factory_example.rs"
 required-features = ["tun-tests"]
 
 [[example]]
-name = "compress_bench"
-path = "examples/compress_bench.rs"
-
-[[example]]
 name = "engine_basic"
 path = "examples/engine_basic.rs"
 
@@ -321,11 +314,6 @@ path = "scripts/tests/rust/rt-cli-help.rs"
 required-features = ["rust-tests"]
 
 [[test]]
-name = "rt-compress-preprocessor"
-path = "scripts/tests/rust/rt-compress-preprocessor.rs"
-required-features = ["rust-tests"]
-
-[[test]]
 name = "rt-core-connection-basics"
 path = "scripts/tests/rust/rt-core-connection-basics.rs"
 required-features = ["rust-tests"]
@@ -353,16 +341,6 @@ required-features = ["rust-tests"]
 [[test]]
 name = "rt-probe-detection"
 path = "scripts/tests/rust/rt-probe-detection.rs"
-required-features = ["rust-tests"]
-
-[[test]]
-name = "rt-profile-fuzz-parity"
-path = "scripts/tests/rust/rt-profile-fuzz-parity.rs"
-required-features = ["rust-tests"]
-
-[[test]]
-name = "rt-profile-overrides"
-path = "scripts/tests/rust/rt-profile-overrides.rs"
 required-features = ["rust-tests"]
 
 [[test]]
@@ -398,11 +376,6 @@ required-features = ["rust-tests"]
 [[test]]
 name = "rt-stealth-persona-headers"
 path = "scripts/tests/rust/rt-stealth-persona-headers.rs"
-required-features = ["rust-tests"]
-
-[[test]]
-name = "rt-telemetry-counters"
-path = "scripts/tests/rust/rt-telemetry-counters.rs"
 required-features = ["rust-tests"]
 
 [[test]]

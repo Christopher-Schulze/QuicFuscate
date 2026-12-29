@@ -158,22 +158,6 @@ fn gf16_slice_dispatch_handles_unequal_lengths_and_tails() {
     }
 }
 
-#[test]
-fn string_contains_neon_matches_reference() {
-    let hay = "The quick brown fox jumps over the lazy dog";
-    let needles =
-        ["The", "quick", "brown", "lazy", "dog", "jumps over", "ox jumps", "notfound", ""];
-    for needle in needles {
-        let accel = qf_cpu::string::string_contains(hay, needle);
-        let reference = hay.contains(needle);
-        assert_eq!(accel, reference, "contains mismatch for '{needle}'");
-    }
-
-    let long_hay = "A".repeat(128) + "needle" + &"B".repeat(64);
-    assert!(qf_cpu::string::string_contains(&long_hay, "needle"));
-    assert!(!qf_cpu::string::string_contains(&long_hay, "needleC"));
-}
-
 fn reference_congestion_summary(
     samples: &[quicfuscate::optimize::transport::CongestionSample],
 ) -> (u64, u64, u64, u64, u64) {

@@ -392,11 +392,9 @@ fn allocation_metrics_project_real_process_producers() {
     let metrics = Metrics::new();
     let tls_before = crate::telemetry::MEM_POOL_HITS_TLS.get();
     let ephemeral_before = crate::telemetry::MEM_POOL_ALLOC_EPHEMERAL.get();
-    let body_before = crate::telemetry::BODY_POOL_ALLOCS.get();
 
     crate::telemetry::MEM_POOL_HITS_TLS.inc();
     crate::telemetry::MEM_POOL_ALLOC_EPHEMERAL.inc();
-    crate::telemetry::BODY_POOL_ALLOCS.inc();
 
     let output = metrics.export();
     let exported_value = |metric: &str| {
@@ -414,7 +412,6 @@ fn allocation_metrics_project_real_process_producers() {
         exported_value("quicfuscate_mem_pool_allocations_total{source=\"ephemeral\"}")
             > ephemeral_before
     );
-    assert!(exported_value("quicfuscate_body_pool_allocations_total") > body_before);
     assert!(output.contains("quicfuscate_mem_pool_in_use "));
     assert!(output.contains("quicfuscate_mem_pool_usage_bytes "));
 }

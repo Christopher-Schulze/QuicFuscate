@@ -40,7 +40,6 @@ const REGRESSION = { kind: "bench", name: "ci_regression", features: "benches" }
 /** @type {Target} */
 const FEC = { kind: "bench", name: "fec_pipeline", features: "benches" };
 const POOL_ITERATIONS = 5_000_000;
-const COMPRESSIONS = 2_000;
 
 /** @type {Record<string, Benchmark>} */
 export const BENCHMARKS = {
@@ -117,16 +116,6 @@ export const BENCHMARKS = {
       const report = lastJsonLine(output);
       requireWork("pool-bench iterations", report.items, POOL_ITERATIONS);
       return { "pool/alloc_touch_free_1400B": metric(report.duration_ms / report.items, "ms") };
-    },
-  },
-  compression: {
-    summary: "Pooled zstd compression of 256 KiB text",
-    target: { kind: "example", name: "compress_bench" },
-    args: ["--dataset", "text", "--size", "262144", "--iterations", `${COMPRESSIONS}`, "--json"],
-    parse: (output) => {
-      const report = lastJsonLine(output);
-      requireWork("compressed payloads", report.successes, COMPRESSIONS);
-      return { "compression/text_256KiB": metric(report.throughput_mib_s, "MiB/s") };
     },
   },
 };

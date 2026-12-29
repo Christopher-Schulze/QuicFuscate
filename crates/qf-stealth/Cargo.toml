@@ -8,12 +8,11 @@ publish = false
 
 [features]
 default = []
-rust-tests = ["qf-common/rust-tests", "qf-compress/rust-tests", "qf-crypto/rust-tests"]
+rust-tests = ["qf-common/rust-tests", "qf-crypto/rust-tests"]
 specta = ["dep:specta"]
 
 [dependencies]
 qf-common = { path = "../qf-common", features = ["rust-tests"] }
-qf-compress = { path = "../qf-compress" }
 qf-cpu = { path = "../qf-cpu" }
 qf-crypto = { path = "../qf-crypto" }
 qf-transport-types = { path = "../qf-transport-types" }

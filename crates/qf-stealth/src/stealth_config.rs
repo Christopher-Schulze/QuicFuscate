@@ -133,16 +133,6 @@ pub struct StealthConfig {
     /// static-index subset) when outer-hop headers are encoded. When false,
     /// the H3 layer runs with a minimal QPACK profile (TODO-1055).
     pub use_qpack_headers: bool,
-    /// Enable payload compression before encryption.
-    pub compress_enabled: bool,
-    /// Minimum payload length in bytes before compression is attempted.
-    pub compress_min_len: usize,
-    /// Compression level (higher = better ratio, more CPU).
-    pub compress_level: i32,
-    /// MIME patterns allowed for compression (e.g. "text/*").
-    pub compress_allow: Vec<String>,
-    /// MIME patterns excluded from compression (e.g. "image/*").
-    pub compress_deny: Vec<String>,
     /// Target packet size in bytes for PacketNormalize padding strategy (0 = disabled).
     pub normalize_target_size: usize,
     /// Emit cover PING frames post-handshake (TODO-1054). When set, the
@@ -192,27 +182,6 @@ impl StealthConfig {
                 .filter(|entry| !entry.is_empty())
                 .collect()
         })
-    }
-
-    fn apply_compression_env_overrides(
-        policy: &mut qf_compress::CompressionPolicy,
-        environment: &EnvSnapshot,
-    ) {
-        if let Some(enabled) = Self::env_bool_first(environment, ["QUICFUSCATE_COMPRESS"]) {
-            policy.enabled = enabled;
-        }
-        if let Some(min_len) = Self::env_parse_first(environment, ["QUICFUSCATE_COMPRESS_MIN"]) {
-            policy.min_len = min_len;
-        }
-        if let Some(level) = Self::env_parse_first(environment, ["QUICFUSCATE_COMPRESS_LEVEL"]) {
-            policy.level = level;
-        }
-        if let Some(allow) = Self::env_csv_first(environment, ["QUICFUSCATE_COMPRESS_ALLOW"]) {
-            policy.allow = allow;
-        }
-        if let Some(deny) = Self::env_csv_first(environment, ["QUICFUSCATE_COMPRESS_DENY"]) {
-            policy.deny = deny;
-        }
     }
 
     #[doc(hidden)]
@@ -309,16 +278,6 @@ impl StealthConfig {
             enable_http3_masquerading: true,
             use_tls_cover: true,
             use_qpack_headers: true,
-            compress_enabled: true,
-            compress_min_len: 256,
-            compress_level: 5,
-            compress_allow: vec!["text/*".into(), "application/json".into()],
-            compress_deny: vec![
-                "image/*".into(),
-                "video/*".into(),
-                "audio/*".into(),
-                "application/zip".into(),
-            ],
             normalize_target_size: 0,
             // Cover PING: enabled in Stealth mode — the persona trace
             // decides when a ping is due (TODO-1054), no fixed interval.
@@ -361,17 +320,6 @@ impl StealthConfig {
             dynamic_enabled: false,
             dynamic_wire_image: DynamicWireImage::Stealth,
             maybenot_machine: None,
-            // Aggressive compression defaults for Anti-DPI traffic (textual payloads)
-            compress_enabled: true,
-            compress_min_len: 128,
-            compress_level: 7,
-            compress_allow: vec!["text/*".into(), "application/json".into()],
-            compress_deny: vec![
-                "image/*".into(),
-                "video/*".into(),
-                "audio/*".into(),
-                "application/zip".into(),
-            ],
             // PacketNormalize: normalize to 1200 bytes in Anti-DPI (maximum size uniformity)
             normalize_target_size: 1200,
             // Cover PING: enabled — the persona trace decides when a ping
@@ -459,11 +407,6 @@ impl StealthConfig {
             enable_http3_masquerading: false,
             use_tls_cover: false,
             use_qpack_headers: false,
-            compress_enabled: false,
-            compress_min_len: 1024,
-            compress_level: 3,
-            compress_allow: Vec::new(),
-            compress_deny: Vec::new(),
             normalize_target_size: 0,
             enable_cover_ping: false,
             cover_ping_interval_ms: 0,
@@ -502,11 +445,6 @@ impl StealthConfig {
             enable_http3_masquerading: false,
             use_tls_cover: false,
             use_qpack_headers: false,
-            compress_enabled: false,
-            compress_min_len: 256,
-            compress_level: 5,
-            compress_allow: Vec::new(),
-            compress_deny: Vec::new(),
             normalize_target_size: 0,
             enable_cover_ping: false,
             cover_ping_interval_ms: 0,
@@ -555,11 +493,6 @@ impl StealthConfig {
             dynamic_enabled: false,
             dynamic_wire_image: DynamicWireImage::Stealth,
             maybenot_machine: None,
-            compress_enabled: false,
-            compress_min_len: 512,
-            compress_level: 3,
-            compress_allow: Vec::new(),
-            compress_deny: vec!["*/*".into()],
             normalize_target_size: 0,
             enable_cover_ping: false,
             cover_ping_interval_ms: 0,
@@ -630,7 +563,6 @@ impl StealthConfig {
         #[derive(serde::Deserialize)]
         struct Root {
             stealth: Option<Section>,
-            compression: Option<CompSection>,
         }
 
         #[derive(serde::Deserialize)]
@@ -675,15 +607,6 @@ impl StealthConfig {
             enable_cover_ping: Option<bool>,
             cover_ping_interval_ms: Option<u64>,
         }
-        #[derive(serde::Deserialize)]
-        struct CompSection {
-            enabled: Option<bool>,
-            min_len: Option<usize>,
-            level: Option<i32>,
-            allow: Option<Vec<String>>,
-            deny: Option<Vec<String>>,
-        }
-
         fn parse_padding_strategy(value: &str) -> Option<WireShape> {
             parse_wire_shape_value(value)
         }
@@ -838,31 +761,6 @@ impl StealthConfig {
             if let Some(v) = sec.cover_ping_interval_ms {
                 cfg.cover_ping_interval_ms = v;
             }
-        }
-        if let Some(c) = root.compression {
-            if let Some(v) = c.enabled {
-                cfg.compress_enabled = v;
-            }
-            if let Some(v) = c.min_len {
-                cfg.compress_min_len = v;
-            }
-            if let Some(v) = c.level {
-                cfg.compress_level = v;
-            }
-            if let Some(v) = c.allow {
-                cfg.compress_allow = v;
-            }
-            if let Some(v) = c.deny {
-                cfg.compress_deny = v;
-            }
-            // Push to global compression policy
-            qf_compress::set_global_policy(qf_compress::CompressionPolicy {
-                enabled: cfg.compress_enabled,
-                min_len: cfg.compress_min_len,
-                level: cfg.compress_level,
-                allow: cfg.compress_allow.clone(),
-                deny: cfg.compress_deny.clone(),
-            });
         }
         cfg.normalize_protocol_mimicry_bundle();
         Ok(cfg)
@@ -1057,11 +955,6 @@ impl StealthConfig {
         {
             self.fingerprint_rotation_interval = n;
         }
-
-        // Compression policy overrides
-        let mut pol = qf_compress::global_policy_with_snapshot(environment);
-        Self::apply_compression_env_overrides(&mut pol, environment);
-        qf_compress::set_global_policy(pol);
 
         // Optional fine-grained overrides
         if let Some(b) = Self::env_bool_first(environment, ["QUICFUSCATE_CHOKE_ENABLE"]) {

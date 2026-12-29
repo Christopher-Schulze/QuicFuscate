@@ -37,12 +37,6 @@ impl OptimizeConfig {
 
 /// Runtime-dispatched ASCII append and integer formatting.
 pub mod ascii;
-/// SIMD byte classification for compression preprocessing.
-pub mod compression;
-/// SIMD histograms and pattern search for compression heuristics.
-pub mod simd_compress;
-/// Runtime-accelerated substring search.
-pub mod string;
 /// SIMD-accelerated transport aggregation and packet-number helpers.
 pub mod transport;
 

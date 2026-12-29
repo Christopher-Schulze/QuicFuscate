@@ -1,32 +1,9 @@
 #![cfg(feature = "rust-tests")]
 
-use quicfuscate::compress;
 use quicfuscate::stealth::{BrowserProfile, OsProfile, StealthConfig, WireShape};
-use std::sync::Mutex;
-
-// These tests mutate one process-global compression policy. Keep the capture,
-// mutation, and restoration transaction together when the test binary runs in
-// parallel with another policy-guarded test.
-static POLICY_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-struct PolicyGuard(compress::CompressionPolicy);
-
-impl PolicyGuard {
-    fn capture() -> Self {
-        Self(compress::global_policy())
-    }
-}
-
-impl Drop for PolicyGuard {
-    fn drop(&mut self) {
-        compress::set_global_policy(self.0.clone());
-    }
-}
 
 #[test]
-fn stealth_config_from_toml_overrides_fields_and_updates_policy() {
-    let _policy_lock = POLICY_TEST_LOCK.lock().expect("policy test lock");
-    let _guard = PolicyGuard::capture();
+fn stealth_config_from_toml_overrides_fields() {
     let toml = r#"
 [stealth]
 initial_browser = "Firefox"
@@ -44,13 +21,6 @@ enable_timing_obfuscation = true
 enable_protocol_mimicry = false
 padding_strategy = "fixed"
 max_padding_size = 512
-
-[compression]
-enabled = false
-min_len = 512
-level = 7
-allow = ["text/plain"]
-deny = ["image/*"]
 "#;
 
     let cfg = StealthConfig::from_toml(toml).expect("parse stealth toml");
@@ -72,19 +42,10 @@ deny = ["image/*"]
     assert!(!cfg.enable_protocol_mimicry);
     assert_eq!(cfg.wire_shape, WireShape::FixedCell);
     assert_eq!(cfg.max_padding_size, 512);
-
-    let policy = compress::global_policy();
-    assert!(!policy.enabled);
-    assert_eq!(policy.min_len, 512);
-    assert_eq!(policy.level, 7);
-    assert_eq!(policy.allow, vec!["text/plain".to_string()]);
-    assert_eq!(policy.deny, vec!["image/*".to_string()]);
 }
 
 #[test]
 fn stealth_config_from_toml_ignores_unknown_keys() {
-    let _policy_lock = POLICY_TEST_LOCK.lock().expect("policy test lock");
-    let _guard = PolicyGuard::capture();
     let toml = r#"
 [stealth]
 initial_browser = "Chrome"

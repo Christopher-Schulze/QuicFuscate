@@ -172,8 +172,7 @@ fn masque_capsule_encode_decode_roundtrip() {
     // Test capsule encoding and decoding for various types
     let test_cases = vec![
         (0x00u64, b"datagram payload".to_vec()), // DATAGRAM
-        (0x21u64, b"compressed data".to_vec()),  // Compressed
-        (0x22u64, b"dict compressed".to_vec()),  // Dict compressed
+        (0x21u64, b"unknown type".to_vec()),     // Not assigned
         (0x30u64, vec![0, 1, 2, 3, 4, 5, 6, 7]), // Register context
     ];
 
@@ -270,66 +269,6 @@ fn masque_capsule_loopback_roundtrip() {
     assert_eq!(pl, payload);
 }
 
-#[cfg(feature = "masque-tests")]
-#[test]
-fn masque_dict_capsule_roundtrip() {
-    use crate::compress;
-    compress::set_current_persona("test/dict");
-    // Train a small dict from samples.
-    let base_samples: [&[u8]; 3] = [
-        br#"{"a":1,"b":2,"c":3}"#.as_ref(),
-        br#"{"foo":"bar","x":4}"#.as_ref(),
-        br#"{"long":"somewhat longer json payload to help training"}"#.as_ref(),
-    ];
-    // Repeat small JSON samples to provide enough corpus for a stable test dictionary.
-    let refs: Vec<&[u8]> = (0..96).map(|i| base_samples[i % base_samples.len()]).collect();
-    // simulate training outcome by building dict from samples
-    let dict_bytes = zstd::dict::from_samples(&refs, 8 * 1024).expect("dict");
-    let pool = compress::body_pool();
-    let payload = br#"{"msg":"hello json world","n":12345}"#;
-    let (blk, used) =
-        compress::compress_with_dict(&pool, payload, 5, &dict_bytes, 1).expect("compress");
-    // Build a 0x22 capsule.
-    let cap = super::h3::Connection::encode_capsule(0x22, &blk[..used]);
-    // Parse the header inside the payload and decompress.
-    assert!(cap.len() > 3);
-    // Skip varints: 0x22 (type) + len -> payload starts at the end.
-    // Here we directly test decompress_with_dict.
-    let (_ctype, off) = {
-        // grob varint decoding
-        let mut off = 0usize;
-        let first = cap[off];
-        off += 1;
-        let _ = first; // type
-                       // len varint grob
-        let mut used = 1;
-        if cap[off] & 0x40 != 0 {
-            used = 2;
-        }
-        off += used;
-        (0x22u64, off)
-    };
-    let payload2 = &cap[off..];
-    let (_out, n) =
-        compress::decompress_with_dict(&pool, payload2, &dict_bytes).expect("decompress");
-    assert_eq!(&payload[..], &_out[..n]);
-}
-
-#[cfg(feature = "masque-tests")]
-#[test]
-fn masque_capsule_rx_counters() {
-    use crate::optimize::telemetry;
-    let before21 = telemetry::MASQUE_CAPSULE_21.get();
-    let before22 = telemetry::MASQUE_CAPSULE_22.get();
-    // Build two capsules and pass to decode_capsule (RX counters are incremented there)
-    let cap21 = super::h3::Connection::encode_capsule(0x21, b"abcd");
-    let _ = Connection::decode_capsule(&cap21).expect("capsule21");
-    let cap22 = super::h3::Connection::encode_capsule(0x22, b"efgh");
-    let _ = Connection::decode_capsule(&cap22).expect("capsule22");
-    assert!(telemetry::MASQUE_CAPSULE_21.get() > before21);
-    assert!(telemetry::MASQUE_CAPSULE_22.get() > before22);
-}
-
 #[test]
 fn test_header_new_accessors() {
     let h = Header::new(b"content-type", b"text/html");
@@ -385,22 +324,4 @@ fn masque_response_status_accepts_only_valid_status_headers() {
         Connection::masque_response_status(&[Header::new(b"content-type", b"text/plain")]),
         None
     );
-}
-
-#[test]
-fn test_encode_udp_compress_capsule_contains_flow_id() {
-    // encode_capsule with type 0x21 should start with varint 0x21
-    let payload = b"some compressed data";
-    let capsule = Connection::encode_capsule(0x21, payload);
-
-    // First byte(s) encode the capsule type as varint.
-    // 0x21 = 33 fits in a single-byte varint (< 64).
-    assert!(!capsule.is_empty());
-    let (decoded_type, _) = Connection::decode_varint(&capsule).expect("varint decode");
-    assert_eq!(decoded_type, 0x21);
-
-    // Full roundtrip confirms payload integrity
-    let (ctype, _, decoded_payload) = Connection::decode_capsule(&capsule).expect("decode capsule");
-    assert_eq!(ctype, 0x21);
-    assert_eq!(decoded_payload, payload);
 }

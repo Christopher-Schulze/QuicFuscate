@@ -50,8 +50,7 @@ fn h3_masque_connect_udp_and_datagram() {
 fn h3_capsule_encode_produces_valid_output() {
     let types_and_payloads: Vec<(u64, Vec<u8>)> = vec![
         (0x00, b"datagram".to_vec()),
-        (0x21, b"compressed".to_vec()),
-        (0x22, b"dict_compressed".to_vec()),
+        (0x21, b"unknown".to_vec()),
         (0x30, vec![0, 1, 2, 3]),
         (0xFF, vec![]),
     ];

@@ -212,20 +212,9 @@ impl Connection {
         payload.extend_from_slice(payload_bytes);
         // MASQUE capsule telemetry (receive).
         crate::optimize::telemetry::MASQUE_BYTES_RECEIVED.inc_by(payload.len() as u64);
-        match ctype {
-            0x00 => {
-                crate::optimize::telemetry::MASQUE_CAPSULE_00.inc();
-                crate::optimize::telemetry::MASQUE_CAPSULE_00_BYTES.inc_by(payload.len() as u64);
-            }
-            0x21 => {
-                crate::optimize::telemetry::MASQUE_CAPSULE_21.inc();
-                crate::optimize::telemetry::MASQUE_CAPSULE_21_BYTES.inc_by(payload.len() as u64);
-            }
-            0x22 => {
-                crate::optimize::telemetry::MASQUE_CAPSULE_22.inc();
-                crate::optimize::telemetry::MASQUE_CAPSULE_22_BYTES.inc_by(payload.len() as u64);
-            }
-            _ => {}
+        if ctype == 0x00 {
+            crate::optimize::telemetry::MASQUE_CAPSULE_00.inc();
+            crate::optimize::telemetry::MASQUE_CAPSULE_00_BYTES.inc_by(payload.len() as u64);
         }
         Ok((ctype, need, payload))
     }
@@ -768,28 +757,12 @@ impl Connection {
         capsule: &[u8],
         fin: bool,
     ) -> Result<(), Error> {
-        // Telemetry: decode capsule type and payload length.
-        if !capsule.is_empty() {
-            if let Ok((ctype, _need, payload)) = Self::decode_capsule(capsule) {
-                crate::optimize::telemetry::MASQUE_BYTES_SENT.inc_by(payload.len() as u64);
-                match ctype {
-                    0x00 => {
-                        crate::optimize::telemetry::MASQUE_CAPSULE_00.inc();
-                        crate::optimize::telemetry::MASQUE_CAPSULE_00_BYTES
-                            .inc_by(payload.len() as u64);
-                    }
-                    0x21 => {
-                        crate::optimize::telemetry::MASQUE_CAPSULE_21.inc();
-                        crate::optimize::telemetry::MASQUE_CAPSULE_21_BYTES
-                            .inc_by(payload.len() as u64);
-                    }
-                    0x22 => {
-                        crate::optimize::telemetry::MASQUE_CAPSULE_22.inc();
-                        crate::optimize::telemetry::MASQUE_CAPSULE_22_BYTES
-                            .inc_by(payload.len() as u64);
-                    }
-                    _ => {}
-                }
+        if let Ok((capsule_type, _, header_len)) = Self::parse_frame_header(capsule) {
+            let payload_len = capsule.len().saturating_sub(header_len) as u64;
+            crate::optimize::telemetry::MASQUE_BYTES_SENT.inc_by(payload_len);
+            if capsule_type == 0x00 {
+                crate::optimize::telemetry::MASQUE_CAPSULE_00.inc();
+                crate::optimize::telemetry::MASQUE_CAPSULE_00_BYTES.inc_by(payload_len);
             }
         }
         self.send_body(conn, stream_id, capsule, fin).map(|_| ())

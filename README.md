@@ -75,7 +75,6 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
 - Optional NAT traversal path discovery is default-off and reason-gated for connectivity fallback, roaming, or explicit mesh experiments; it is not a baseline stealth layer
 - Active-probe mitigation with detector-driven escalation and Reality fallback proxying to avoid protocol disclosure under active scans
 - Adaptive StealthBrain control loop for the ACK policy, FEC hints and the MASQUE and Reality preference
-- Adaptive payload compression (zstd policy engine) with optional dictionary paths and telemetry-backed decisioning
 - Server-authoritative control plane: Admin Web/API issues and revokes QKeys; server-side enforcement applies embedded stealth/FEC policy at runtime
 - Modular script suite: build/utils, test runners (incl. fuzz), benchmarks (Criterion, FEC CSV),
   TLS fingerprint verification, and in-tree tooling (no external quiche dependency)
@@ -180,7 +179,6 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 - **Bit-Sliced GF Multiplication**: Faster FEC arithmetic via dedicated AVX2/AVX512/NEON kernels
   - Field ops implemented with bit-slicing and tableless strategies to minimize cache pressure<br>
 - **Batched Processing**: QUIC I/O and FEC arithmetic are processed in cache-hot batches to maximize throughput<br>
-- **Adaptive Compression (zstd Policy)**: Runtime compression decisions use payload size and link signals (RTT/loss/bandwidth), with optional dictionary-based paths and telemetry counters<br>
 - **Zero-Copy Architecture**: Minimizes memory allocations for maximum throughput
   - Lock-free buffer pool with tunables `--pool-capacity` and `--pool-block`<br>
 - **UDP Fast Path**: Portable batching (sendmmsg/recvmmsg), GSO/GRO (Linux), and optional io_uring path for reduced syscall overhead<br>
@@ -311,7 +309,6 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 | Stealth/Obfuscation | rustls-backed RealTLS, optional TLS Cover, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
 | Adaptive Intelligence | StealthBrain policy engine (ACK threshold, FEC hints, MASQUE and Reality preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
-| Compression         | Adaptive zstd policy (signal-aware compression decisions, optional dictionary path) |
 | NAT Traversal       | Optional STUN/TURN/ICE path discovery, default-off and policy-gated                 |
 | Platforms           | Linux, macOS, Windows                                                      |
 | Architecture        | x86_64, ARM64                                                              |

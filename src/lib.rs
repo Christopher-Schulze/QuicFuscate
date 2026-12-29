@@ -46,8 +46,6 @@ pub mod error {
 }
 /// Adaptive decision engine for runtime parameter tuning (FEC, stealth, transport).
 pub mod brain;
-/// Packet compression utilities (LZ4/zstd integration for payload reduction).
-pub mod compress;
 /// Versioned authenticated control-plane payloads for the canonical MASQUE carrier.
 pub mod control_plane {
     pub use qf_control_plane::*;
