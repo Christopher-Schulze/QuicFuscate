@@ -18,10 +18,34 @@ use std::path::Path;
 use crate::{
     AeadPreference, AntiReplaySection, AuditConfig, CcAlgorithm, CircuitConfig, ConfigError,
     ConnectionConfig, CryptoConfig, EngineMode, EngineSection, FecSection,
-    FingerprintRotationConfig, InterfaceConfig, LoggingConfig, NatTraversalSection,
-    OptimizationConfig, PacketProtectionMode, QKeyConfig, SecurityConfig, StealthMode,
-    TelemetryConfig, TransportConfig,
+    FingerprintRotationConfig, InterfaceConfig, LoggingConfig, OptimizationConfig,
+    PacketProtectionMode, QKeyConfig, SecurityConfig, StealthMode, TelemetryConfig,
+    TransportConfig,
 };
+
+/// Keys of release 0.6.1 that never had an effect and are gone. A file that still
+/// contains them has to start.
+const REMOVED_KEYS: &[&str] = &["nat_traversal"];
+
+/// The file without its removed keys, or `None` if it has none.
+fn without_removed_keys(source: &str) -> Option<toml::Table> {
+    let mut table: toml::Table = source.parse().ok()?;
+    let mut found = false;
+    for key in REMOVED_KEYS {
+        let (section, name) = key.split_once('.').map_or((None, *key), |(s, n)| (Some(s), n));
+        let owner = match section {
+            Some(section) => table.get_mut(section).and_then(toml::Value::as_table_mut),
+            None => Some(&mut table),
+        };
+        if owner.and_then(|owner| owner.remove(name)).is_some() {
+            log::warn!(
+                "configuration key '{key}' no longer exists and never had an effect; remove it"
+            );
+            found = true;
+        }
+    }
+    found.then_some(table)
+}
 
 /// Complete engine configuration aggregating all subsystems.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -37,8 +61,6 @@ pub struct EngineConfig {
     pub alternate_circuit: Option<CircuitConfig>,
     /// Transport layer settings (CC, MTU, pacing)
     pub transport: TransportConfig,
-    /// Optional NAT path discovery settings (STUN/TURN/ICE).
-    pub nat_traversal: NatTraversalSection,
     /// Cryptographic settings (AEAD, PQ)
     pub crypto: CryptoConfig,
     /// TUN interface settings
@@ -78,7 +100,14 @@ impl EngineConfig {
     /// Normalization runs here so every parse path, including the runtime reload, sees a
     /// configuration whose relative defaults have been reconciled against the operator's values.
     pub fn from_toml(s: &str) -> Result<Self, ConfigError> {
-        let mut config: Self = toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let mut config: Self = match toml::from_str(s) {
+            Ok(config) => config,
+            Err(error) => {
+                let table =
+                    without_removed_keys(s).ok_or_else(|| ConfigError::Parse(error.to_string()))?;
+                table.try_into().map_err(|e: toml::de::Error| ConfigError::Parse(e.to_string()))?
+            }
+        };
         config.normalize();
         Ok(config)
     }
@@ -214,9 +243,6 @@ impl EngineConfig {
                 }
             }
         }
-        self.nat_traversal
-            .validate()
-            .map_err(|error| ConfigError::Validation(error.to_string()))?;
         self.crypto.validate().map_err(ConfigError::Validation)?;
         if self.crypto.packet_protection_mode == PacketProtectionMode::AdvancedRequired {
             // Stealth modes pin the standards-only wire baseline for the whole
@@ -1475,55 +1501,6 @@ suppress_icmp_unreachable = true
     }
 
     #[test]
-    fn test_nat_traversal_defaults_to_disabled_path_discovery() {
-        let config = EngineConfig::default();
-        assert!(!config.nat_traversal.enabled);
-        assert_eq!(config.nat_traversal.mode, qf_transport_nat::NatTraversalMode::Off);
-        assert!(config.nat_traversal.stun_servers.is_empty());
-        assert!(config.nat_traversal.turn_servers.is_empty());
-    }
-
-    #[test]
-    fn test_nat_traversal_toml_maps_to_transport_config() {
-        let toml = r#"
-[connection]
-remote = "127.0.0.1:4433"
-
-[nat_traversal]
-enabled = true
-mode = "connectivity-fallback"
-stun_servers = ["203.0.113.1:3478"]
-turn_servers = ["203.0.113.2:3478"]
-ice_enabled = true
-probe_interval_ms = 30000
-max_candidates = 4
-"#;
-        let config = EngineConfig::from_toml(toml).unwrap();
-        config.validate().unwrap();
-        let transport_nat = config.nat_traversal.to_transport_config().unwrap();
-        assert!(transport_nat.enabled);
-        assert_eq!(transport_nat.mode, qf_transport_nat::NatTraversalMode::ConnectivityFallback);
-        assert!(transport_nat.ice_enabled);
-        assert_eq!(transport_nat.max_candidates, 4);
-        assert_eq!(transport_nat.stun_servers.len(), 1);
-        assert_eq!(transport_nat.turn_servers.len(), 1);
-    }
-
-    #[test]
-    fn test_nat_traversal_rejects_enabled_mode_when_disabled() {
-        let toml = r#"
-[connection]
-remote = "127.0.0.1:4433"
-
-[nat_traversal]
-enabled = false
-mode = "roaming"
-"#;
-        let config = EngineConfig::from_toml(toml).unwrap();
-        assert!(config.validate().is_err());
-    }
-
-    #[test]
     fn test_validation_fails_empty_remote() {
         let mut config = EngineConfig::default();
         config.connection.remote = String::new();
@@ -1850,6 +1827,18 @@ mode = "roaming"
         assert!(config.alternate_circuit.is_none());
     }
 
+    /// Keys without an effect must not keep a server from starting after an update.
+    #[test]
+    fn a_file_with_removed_keys_still_starts_and_keeps_its_other_values() {
+        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n";
+        let config = EngineConfig::from_toml(source).expect("removed keys are ignored");
+        assert_eq!(config.connection.remote, "127.0.0.1:4433");
+
+        let error = EngineConfig::from_toml(&format!("{source}[engine]\nunknown = true\n"))
+            .expect_err("other unknown keys stay an error");
+        assert!(error.to_string().contains("unknown"), "{error}");
+    }
+
     #[test]
     fn strict_engine_schema_rejects_unknown_keys_in_every_section() {
         let sections = [
@@ -1863,7 +1852,6 @@ mode = "roaming"
             "transport.traffic_analysis",
             "transport.qkey_traffic_analysis_ceiling",
             "transport.intelligent_traffic_analysis_ceiling",
-            "nat_traversal",
             "crypto",
             "interface",
             "telemetry",

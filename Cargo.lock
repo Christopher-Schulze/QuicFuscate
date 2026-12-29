@@ -2355,7 +2355,6 @@ dependencies = [
  "qf-telemetry",
  "qf-transport-anti-replay",
  "qf-transport-cc",
- "qf-transport-nat",
  "qf-transport-recovery",
  "qf-transport-types",
  "qf-transport-version",
@@ -2573,27 +2572,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qf-transport-nat"
-version = "0.6.1"
-dependencies = [
- "log",
- "qf-common",
- "qf-error",
- "rand 0.9.3",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "qf-transport-path"
-version = "0.6.1"
-dependencies = [
- "qf-common",
- "qf-transport-cc",
-]
-
-[[package]]
 name = "qf-transport-pn"
 version = "0.6.1"
 dependencies = [
@@ -2701,8 +2679,6 @@ dependencies = [
  "qf-transport-cc",
  "qf-transport-crypto-stream",
  "qf-transport-frames",
- "qf-transport-nat",
- "qf-transport-path",
  "qf-transport-pn",
  "qf-transport-recovery",
  "qf-transport-types",

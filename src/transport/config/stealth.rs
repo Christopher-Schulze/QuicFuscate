@@ -13,29 +13,6 @@ impl Config {
         self.fingerprint_profile
     }
 
-    // --- Multipath support (TODO-449) ---
-
-    /// Enables or disables multipath (WiFi+LTE bonding) for this connection.
-    pub fn set_multipath_enabled(&mut self, enabled: bool) {
-        self.multipath_enabled = enabled;
-    }
-
-    /// Sets the maximum number of concurrent paths (primary + secondaries)
-    /// when multipath is enabled. Clamped to at least 1.
-    pub fn set_max_paths(&mut self, max_paths: usize) {
-        self.max_paths = max_paths.max(1);
-    }
-
-    /// Returns whether multipath bonding is enabled.
-    pub fn multipath_enabled(&self) -> bool {
-        self.multipath_enabled
-    }
-
-    /// Returns the maximum number of concurrent paths.
-    pub fn max_paths(&self) -> usize {
-        self.max_paths
-    }
-
     // --- Stealth padding and traffic-analysis defense (TODO-455) ---
 
     /// Sets the maximum number of active connection IDs the peer may use.

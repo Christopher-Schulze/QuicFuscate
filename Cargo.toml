@@ -27,9 +27,7 @@ members = [
     "crates/qf-transport-cc",
     "crates/qf-transport-crypto-stream",
     "crates/qf-transport-frames",
-    "crates/qf-transport-nat",
     "crates/qf-transport-pn",
-    "crates/qf-transport-path",
     "crates/qf-transport-recovery",
     "crates/qf-transport-version",
     "crates/qf-transport-types",
@@ -81,9 +79,7 @@ qf-transport-anti-replay = { path = "crates/qf-transport-anti-replay" }
 qf-transport-cc = { path = "crates/qf-transport-cc" }
 qf-transport-crypto-stream = { path = "crates/qf-transport-crypto-stream" }
 qf-transport-frames = { path = "crates/qf-transport-frames" }
-qf-transport-nat = { path = "crates/qf-transport-nat" }
 qf-transport-pn = { path = "crates/qf-transport-pn" }
-qf-transport-path = { path = "crates/qf-transport-path" }
 qf-transport-recovery = { path = "crates/qf-transport-recovery" }
 qf-transport-version = { path = "crates/qf-transport-version" }
 qf-transport-types = { path = "crates/qf-transport-types" }
@@ -188,7 +184,7 @@ internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 # pq = ["dep:pqcrypto-mlkem", "dep:pqcrypto-mldsa"]
 
 # --- Test-only features ---
-rust-tests = ["qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-reality/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-nat/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-path/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
+rust-tests = ["qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-reality/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
 process-probes = ["client", "server", "rate_limiter", "rust-tests"]
 benches = ["qf-crypto/benches", "qf-fec/benches", "dep:maybenot-simulator"]
 masque-tests = []

@@ -19,14 +19,8 @@ pub mod connection;
 pub mod frames;
 /// HTTP/3 layer over QUIC transport.
 pub mod h3;
-/// NAT traversal: STUN (RFC 5389), TURN (RFC 5766), and ICE (RFC 8445).
-pub mod nat;
 /// QUIC packet header parsing, protection, and encryption.
 pub mod packet;
-/// Multipath connection management (TODO-449): per-path state and selection.
-pub mod path;
-/// Path selection scheduler for multipath send distribution (TODO-449).
-pub mod path_scheduler;
 /// Packet number spaces, connection IDs, varint codec, range sets, and RNG.
 pub mod pn;
 /// Loss recovery and congestion control integration.
@@ -39,10 +33,7 @@ pub(crate) mod udpfast {
 pub mod version;
 
 pub use anti_replay::{AntiReplayConfig, StrikeRegister};
-pub use config::{
-    Config, MigrationPolicy, MigrationProbeTarget, NatDiscoveryReason, NatTraversalConfig,
-    NatTraversalMode, PmtuPolicy,
-};
+pub use config::{Config, MigrationPolicy, MigrationProbeTarget, PmtuPolicy};
 #[cfg(feature = "benches")]
 pub use connection::{
     bench_paired_1rtt_connections, bench_paired_1rtt_connections_stealth,
@@ -50,7 +41,6 @@ pub use connection::{
     BenchConnectionPair, BenchRetryCase,
 };
 pub use connection::{Connection, PathEvent};
-pub use nat::{IceAgent, NatPathDiscovery, StunClient, TurnClient};
 pub use pn::{cid, pnspace, rand, range_buf, ranges, varint};
 /// Best-effort socket capability setup for callers that own only a raw socket fd.
 #[cfg(target_os = "linux")]

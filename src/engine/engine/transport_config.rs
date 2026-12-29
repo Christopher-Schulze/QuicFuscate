@@ -101,11 +101,6 @@ pub(super) fn build_runtime_transport_config(config: &EngineConfig) -> Result<Co
             probe_target: config.connection.migration_probe_target,
         })
         .map_err(|error| EngineError::Config(format!("migration policy invalid: {error}")))?;
-    transport.set_nat_traversal(
-        config.nat_traversal.to_transport_config().map_err(|error| {
-            EngineError::Config(format!("NAT traversal config invalid: {error}"))
-        })?,
-    );
     if config.transport.disable_pmtud {
         transport.discover_pmtu(false);
     }

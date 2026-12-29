@@ -463,24 +463,6 @@ fn test_runtime_transport_config_rejects_missing_ca_file() {
 }
 
 #[test]
-fn test_runtime_transport_config_carries_nat_traversal_policy() {
-    let mut config = EngineConfig::default();
-    config.nat_traversal.enabled = true;
-    config.nat_traversal.mode = crate::transport::NatTraversalMode::Roaming;
-    config.nat_traversal.ice_enabled = true;
-    config.nat_traversal.stun_servers = vec!["203.0.113.1:3478".to_string()];
-    config.nat_traversal.max_candidates = 4;
-
-    let transport = build_runtime_transport_config(&config).expect("transport config");
-    let nat = transport.nat_traversal();
-    assert!(nat.enabled);
-    assert_eq!(nat.mode, crate::transport::NatTraversalMode::Roaming);
-    assert!(nat.ice_enabled);
-    assert_eq!(nat.max_candidates, 4);
-    assert_eq!(nat.stun_servers.len(), 1);
-}
-
-#[test]
 fn test_runtime_transport_config_carries_all_traffic_analysis_policies() {
     let active = crate::transport::config::TrafficAnalysisPolicy {
         defense: crate::transport::config::TrafficAnalysisDefense::FullPadding,

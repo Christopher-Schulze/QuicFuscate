@@ -23,7 +23,6 @@ qf-stealth = { path = "../qf-stealth" }
 qf-telemetry = { path = "../qf-telemetry" }
 qf-transport-anti-replay = { path = "../qf-transport-anti-replay" }
 qf-transport-cc = { path = "../qf-transport-cc" }
-qf-transport-nat = { path = "../qf-transport-nat" }
 qf-transport-recovery = { path = "../qf-transport-recovery" }
 qf-transport-types = { path = "../qf-transport-types" }
 qf-transport-version = { path = "../qf-transport-version" }

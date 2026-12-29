@@ -72,7 +72,6 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
   PFS by default via ephemeral X25519 key exchange
 - Hybrid FEC (Adaptive RLNC + Tetrys-like Streaming) with ownership-preserving zero-overhead receive at 0% loss; escalates seamlessly under loss up to Wiedemann (GF(2^8), bitsliced, multi-U/block-BM with Rayon parallelization) and streaming burst (1 repair per N sources, partial-recovery toggle, SIMD-optimized GF(2^16) nibble paths)
 - Zero-copy I/O with tunable memory pool and optional io_uring UDP fast path (Linux)
-- Optional NAT traversal path discovery is default-off and reason-gated for connectivity fallback, roaming, or explicit mesh experiments; it is not a baseline stealth layer
 - Active-probe mitigation with detector-driven escalation and Reality fallback proxying to avoid protocol disclosure under active scans
 - Adaptive StealthBrain control loop for the ACK policy, FEC hints and the MASQUE and Reality preference
 - Server-authoritative control plane: Admin Web/API issues and revokes QKeys; server-side enforcement applies embedded stealth/FEC policy at runtime
@@ -309,7 +308,6 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 | Stealth/Obfuscation | rustls-backed RealTLS, optional TLS Cover, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
 | Adaptive Intelligence | StealthBrain policy engine (ACK threshold, FEC hints, MASQUE and Reality preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
-| NAT Traversal       | Optional STUN/TURN/ICE path discovery, default-off and policy-gated                 |
 | Platforms           | Linux, macOS, Windows                                                      |
 | Architecture        | x86_64, ARM64                                                              |
 | Performance         | High-throughput, hardware-adaptive fast paths (SIMD + batching + zero-copy) |

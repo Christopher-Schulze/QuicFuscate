@@ -36,7 +36,6 @@ pub use qf_stealth::{FingerprintRotationConfig, RotationMode};
 pub use qf_telemetry::TelemetryConfig;
 pub use qf_transport_anti_replay::AntiReplaySection;
 pub use qf_transport_cc::cc::Algorithm as CcAlgorithm;
-pub use qf_transport_nat::NatTraversalSection;
 pub use qf_transport_version::QuicVersion;
 pub use qkey::{
     authenticated_transcript_hash_from_token_hex,

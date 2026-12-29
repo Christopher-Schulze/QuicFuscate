@@ -79,7 +79,6 @@ Source code decides. If this document and the code disagree, the document is wro
 | Server-side IP header normalization | `active` | decoded client traffic only |
 | Multi-hop MASQUE circuits | `experimental` | one to three hops |
 | ECH on the outer hop | `experimental` | CLI circuit client only |
-| STUN/TURN/ICE path discovery, multipath scheduling | `not wired` | configuration is validated and stored |
 | TLS Cover records | `not wired` | built, but never sent |
 | Domain fronting, HTTP/3 Server Push cover, ECH GREASE, AF_XDP, standalone XOR layer | `removed` | |
 
@@ -719,7 +718,6 @@ All keys, defaults and comments are in `config/quicfuscate.toml`. This table lis
 | `[transport.traffic_analysis]` | Constant-rate or full-padding defense | `off`, `full-padding`, `constant-rate`. Costs bandwidth. |
 | `[transport.qkey_traffic_analysis_ceiling]` | Highest policy an authenticated QKey may request | Same keys |
 | `[transport.intelligent_traffic_analysis_ceiling]` | Highest policy of automatic escalation | Default `off` |
-| `[nat_traversal]` | STUN, TURN and ICE discovery. Validated and stored, not used at runtime | Off by default. `mode` must be `off` while `enabled = false`. |
 | `[crypto]` | Payload protection policy | `packet_protection_mode`, `aead_preference`, `force_aead` (`auto`, `aegis`), `private_shape_seed` (64 hex characters) |
 | `[stealth]` | Mode, persona, cover, DNS over HTTPS, wire budget | See the examples above. `enable_domain_fronting = true` is rejected. `normalize_target_size` (1200 to 65527) is needed for, and only valid with, `padding_strategy = "fixed-cell"`. |
 | `[fingerprint_rotation]` | Next-connection persona rotation | `fixed`, `slots`, `all`. Slots are `browser@os`, at most 64. |
@@ -2221,7 +2219,7 @@ HKDF follows RFC 5869, and the QUIC labels follow RFC 9001 for v1 and RFC 9369 f
 
 `crates/qf-crypto` contains no `unsafe` code. Assembly and CPU-specific code is inside ring and `aegis`, which select the implementation at runtime. Side-channel resistance and correct behavior on every CPU type rest on these libraries. The project has no own proof for it.
 
-XOR is used only inside AEAD, header protection, FEC and STUN/TURN address fields. There is no separate XOR obfuscation layer.
+XOR is used only inside AEAD, header protection and FEC. There is no separate XOR obfuscation layer.
 
 ### Packet Protection Diagnostics
 
@@ -2380,23 +2378,6 @@ Limits today:
 - Each relay layer costs 87 bytes, and the inner QUIC packet needs at least 1,200 bytes.
 
 The fallback is not proven end to end on a network that blocks UDP. The failure is recognized from error text, so an assignment timeout after a finished handshake also counts as unreachable. Some error paths leave the engine in the connecting state (TODO-1083).
-
-### NAT Traversal Configuration Status
-
-`[nat_traversal]` is validated and stored in the transport configuration, but nothing uses it at runtime. No STUN, TURN or ICE packet is sent, whatever the values are. The codecs and `NatPathDiscovery` exist in `crates/qf-transport-nat` as a library.
-
-| Key | Default | Rule |
-| --- | --- | --- |
-| `enabled` | `false` | If false, `mode` must be `off` |
-| `mode` | `off` | `off`, `connectivity-fallback`, `roaming`, `mesh`, `always` |
-| `stun_servers`, `turn_servers` | empty | Must parse as socket addresses |
-| `ice_enabled` | `false` | |
-| `probe_interval_ms` | 30000 | At least 1000 |
-| `max_candidates` | 8 | At least 1 |
-
-### Multipath Status
-
-`PathManager` and the path schedulers in `crates/qf-transport-path` are library code without a runtime caller. The transport has a `multipath_enabled` flag, which defaults to false and is not read by the connection. A connection uses one active path.
 
 ### Zero-RTT Early Data
 

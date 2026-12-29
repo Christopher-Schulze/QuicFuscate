@@ -1,12 +1,10 @@
 use super::{is_supported_version, CongestionControlAlgorithm};
 use qf_stealth::OsFingerprintProfile;
 
-pub use qf_transport_nat::config::{NatDiscoveryReason, NatTraversalConfig, NatTraversalMode};
 use qf_transport_recovery as recovery;
 pub use qf_transport_recovery::{MigrationPolicy, MigrationProbeTarget, PmtuPolicy};
 pub use qf_transport_types::{TrafficAnalysisDefense, TrafficAnalysisPolicy};
 
-mod nat;
 mod stealth;
 mod tls;
 
@@ -148,17 +146,6 @@ pub struct Config {
     /// and TCP option ordering to prevent passive OS fingerprinting.
     /// Default: Linux.
     pub(crate) fingerprint_profile: OsFingerprintProfile,
-    // --- Multipath support (TODO-449) ---
-    /// Whether multipath (WiFi+LTE bonding) is enabled for this connection.
-    /// When disabled (the default) the connection behaves as single-path,
-    /// preserving backward compatibility.
-    pub(crate) multipath_enabled: bool,
-    /// Maximum number of concurrent paths (primary + secondaries) when
-    /// multipath is enabled. Default: 3. Clamped to at least 1.
-    pub(crate) max_paths: usize,
-    // --- NAT traversal (TODO-454) ---
-    /// NAT traversal configuration: STUN/TURN/ICE settings. Disabled by default.
-    pub(crate) nat_traversal: NatTraversalConfig,
 }
 
 impl Config {
@@ -242,9 +229,6 @@ impl Config {
             qkey_traffic_analysis_ceiling: TrafficAnalysisPolicy::safety_ceiling(),
             intelligent_traffic_analysis_ceiling: TrafficAnalysisPolicy::default(),
             fingerprint_profile: OsFingerprintProfile::default(),
-            multipath_enabled: false,
-            max_paths: 3,
-            nat_traversal: NatTraversalConfig::default(),
         })
     }
 
@@ -635,88 +619,6 @@ mod tests {
         assert_eq!(cfg.initial_rtt_ms, 100);
         assert!(cfg.simd_enabled());
         assert!(cfg.pmtu_discovery_enabled()); // DPLPMTUD now enabled by default
-    }
-
-    #[test]
-    fn test_nat_traversal_defaults_to_disabled() {
-        let cfg = default_config();
-        assert!(!cfg.nat_traversal_enabled(), "NAT traversal must be off by default");
-        assert!(!cfg.ice_enabled(), "ICE must be off by default");
-        assert_eq!(cfg.nat_traversal().mode, NatTraversalMode::Off);
-        assert_eq!(
-            cfg.nat_traversal().probe_interval_ms,
-            NatTraversalConfig::DEFAULT_PROBE_INTERVAL_MS
-        );
-        assert_eq!(cfg.nat_traversal().max_candidates, NatTraversalConfig::DEFAULT_MAX_CANDIDATES);
-        assert!(cfg.nat_traversal().stun_servers.is_empty());
-        assert!(cfg.nat_traversal().turn_servers.is_empty());
-    }
-
-    #[test]
-    fn test_nat_traversal_setters() {
-        let mut cfg = default_config();
-        let stun: std::net::SocketAddr = "203.0.113.1:3478".parse().unwrap();
-        let turn: std::net::SocketAddr = "203.0.113.2:3478".parse().unwrap();
-        cfg.set_stun_servers(vec![stun]);
-        cfg.set_turn_servers(vec![turn]);
-        cfg.enable_nat_traversal(true);
-        cfg.enable_ice(true);
-        cfg.set_nat_probe_interval_ms(250);
-        cfg.set_nat_max_candidates(0);
-        assert!(cfg.nat_traversal_enabled());
-        assert!(cfg.ice_enabled());
-        assert_eq!(cfg.nat_traversal().mode, NatTraversalMode::ConnectivityFallback);
-        assert_eq!(cfg.nat_traversal().probe_interval_ms, 1000);
-        assert_eq!(cfg.nat_traversal().max_candidates, 1);
-        assert_eq!(cfg.nat_traversal().stun_servers, vec![stun]);
-        assert_eq!(cfg.nat_traversal().turn_servers, vec![turn]);
-    }
-
-    #[test]
-    fn test_nat_traversal_config_serde_roundtrip() {
-        let nat = NatTraversalConfig {
-            enabled: true,
-            mode: NatTraversalMode::Roaming,
-            stun_servers: vec!["203.0.113.1:3478".parse().unwrap()],
-            turn_servers: vec!["203.0.113.2:3478".parse().unwrap()],
-            ice_enabled: true,
-            probe_interval_ms: 45_000,
-            max_candidates: 4,
-        };
-        let json = serde_json::to_string(&nat).unwrap();
-        let decoded: NatTraversalConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(nat, decoded);
-    }
-
-    #[test]
-    fn test_nat_traversal_policy_reasons() {
-        let mut nat = NatTraversalConfig {
-            enabled: true,
-            mode: NatTraversalMode::ConnectivityFallback,
-            ..NatTraversalConfig::default()
-        };
-        assert!(nat.allows_discovery(NatDiscoveryReason::ConnectivityFailure));
-        assert!(nat.allows_discovery(NatDiscoveryReason::Manual));
-        assert!(!nat.allows_discovery(NatDiscoveryReason::Roaming));
-        assert!(!nat.allows_discovery(NatDiscoveryReason::Mesh));
-
-        nat.mode = NatTraversalMode::Roaming;
-        assert!(nat.allows_discovery(NatDiscoveryReason::Roaming));
-        assert!(!nat.allows_discovery(NatDiscoveryReason::Mesh));
-
-        nat.mode = NatTraversalMode::Mesh;
-        assert!(nat.allows_discovery(NatDiscoveryReason::Mesh));
-    }
-
-    #[test]
-    fn test_parse_server_addr_valid() {
-        let addr = NatTraversalConfig::parse_server_addr("127.0.0.1:3478").unwrap();
-        assert_eq!(addr.port(), 3478);
-    }
-
-    #[test]
-    fn test_parse_server_addr_invalid() {
-        assert!(NatTraversalConfig::parse_server_addr("not-an-address").is_err());
     }
 
     #[test]
@@ -1195,33 +1097,6 @@ mod tests {
         assert!(cfg.set_supported_versions(vec![PROTOCOL_VERSION, 0xdeadbeef]).is_err());
         // 0x00000002 is not a recognized QUIC version (v2 is 0x6b3343cf per RFC 9369)
         assert!(cfg.set_supported_versions(vec![0x00000002]).is_err());
-    }
-
-    // --- Multipath support (TODO-449) ---
-
-    #[test]
-    fn test_multipath_defaults_to_disabled_with_three_paths() {
-        let cfg = default_config();
-        assert!(!cfg.multipath_enabled());
-        assert_eq!(cfg.max_paths(), 3);
-    }
-
-    #[test]
-    fn test_set_multipath_enabled_toggles_flag() {
-        let mut cfg = default_config();
-        cfg.set_multipath_enabled(true);
-        assert!(cfg.multipath_enabled());
-        cfg.set_multipath_enabled(false);
-        assert!(!cfg.multipath_enabled());
-    }
-
-    #[test]
-    fn test_set_max_paths_clamped_to_at_least_one() {
-        let mut cfg = default_config();
-        cfg.set_max_paths(0);
-        assert_eq!(cfg.max_paths(), 1);
-        cfg.set_max_paths(8);
-        assert_eq!(cfg.max_paths(), 8);
     }
 
     #[test]

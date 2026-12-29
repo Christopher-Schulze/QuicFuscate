@@ -1,4 +1,5 @@
 // Rust checks. Each command compiles one feature set once and runs every selected test exactly once.
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { UsageError } from "./errors.js";
 import { runHeavy } from "./heavy.js";
@@ -47,13 +48,20 @@ function changedPaths() {
   ];
 }
 
+/** @param {string[]} command */
+async function runCargoTests(command) {
+  // The desktop host embeds the built frontend. Its tests need the folder, not the content.
+  if (command === DESKTOP_TESTS) mkdirSync(join(REPO_ROOT, "apps/svelte-desktop/build"), { recursive: true });
+  await runHeavy(command);
+}
+
 /** @param {string[]} args */
 export async function runRustTests(args) {
   const [scope, ...filters] = args;
   const group = WHOLE_GROUPS[scope ?? ""];
   if (group) {
     if (filters.length > 0) throw new UsageError(`test ${scope} takes no filter`);
-    for (const command of group) await runHeavy(command);
+    for (const command of group) await runCargoTests(command);
     return;
   }
   if (scope && !scope.startsWith("-")) {
@@ -74,7 +82,7 @@ export async function runRustTests(args) {
     const features = packages.includes(PRODUCT) ? ["--features", `${PRODUCT}/rust-tests`] : [];
     await runHeavy(["cargo", "test", "--locked", ...selected, ...features, "--lib", "--bins"]);
   }
-  if (desktop) await runHeavy(DESKTOP_TESTS);
+  if (desktop) await runCargoTests(DESKTOP_TESTS);
 }
 
 /**

@@ -15,7 +15,7 @@ Current task status and evidence ownership are canonical only in `docs/todo.md`,
 
 ## System Overview
 
-QuicFuscate is a Cargo workspace with one product package, 33 leaf crates, two Svelte applications and a Tauri host.
+QuicFuscate is a Cargo workspace with one product package, 31 leaf crates, two Svelte applications and a Tauri host.
 
 ```text
  quicfuscate CLI      desktop app (Tauri)      embedded engine user
@@ -173,8 +173,6 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-transport-cc` | Reno, CUBIC, BBR2, BBR3 and the stealth shaper |
 | `qf-transport-crypto-stream` | CRYPTO frame buffering and retransmission |
 | `qf-transport-frames` | QUIC frame encoding and parsing |
-| `qf-transport-nat` | STUN, TURN and ICE helpers; the runtime stores the policy but does not start discovery |
-| `qf-transport-path` | multipath path state and schedulers; no runtime consumer |
 | `qf-transport-pn` | packet-number spaces, connection IDs, ACK ranges, varints |
 | `qf-transport-recovery` | loss recovery, PTO and path MTU discovery |
 | `qf-transport-types` | shared transport values and contracts without behavior |
