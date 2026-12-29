@@ -879,6 +879,28 @@ impl Connection {
         Ok(StagedControls { end: off, indices, ack_eliciting, terminal_close })
     }
 
+    /// ACK frame with the newest ranges that fit into `room` bytes. Leaving out old
+    /// ranges only delays their acknowledgement; leaving out the frame would stop
+    /// the peer. `None` if not even the newest range fits.
+    pub(super) fn ack_that_fits(
+        ack_delay: u64,
+        ranges: qf_transport_types::AckRanges,
+        ecn_counts: Option<EcnCounts>,
+        room: usize,
+    ) -> Result<Option<Frame<'static>>, crate::error::ConnectionError> {
+        let mut ack = Frame::Ack { ack_delay, ranges, ecn_counts };
+        while frames::wire_len(&ack)? > room {
+            let Frame::Ack { ranges, .. } = &mut ack else {
+                return Err(crate::error::ConnectionError::InvalidState);
+            };
+            if ranges.len() <= 1 {
+                return Ok(None);
+            }
+            ranges.remove(0);
+        }
+        Ok(Some(ack))
+    }
+
     #[inline(always)]
     pub(super) fn maybe_stage_application_ack_frame(
         &self,
@@ -898,10 +920,8 @@ impl Connection {
             } else {
                 None
             };
-            let ack = Frame::Ack { ack_delay, ranges: ack_ranges, ecn_counts: ecn };
-            let need = frames::wire_len(&ack)?;
-            let tag_reserve = self.tag_reserve_1rtt();
-            if out.len().saturating_sub(off) >= need.saturating_add(tag_reserve) {
+            let room = out.len().saturating_sub(off).saturating_sub(self.tag_reserve_1rtt());
+            if let Some(ack) = Self::ack_that_fits(ack_delay, ack_ranges, ecn, room)? {
                 let tail = out.get_mut(off..).ok_or_else(Self::buffer_too_short)?;
                 off += frames::to_bytes(&ack, tail)?;
                 let Frame::Ack { ranges, .. } = ack else {

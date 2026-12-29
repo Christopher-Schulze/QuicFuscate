@@ -1104,3 +1104,20 @@ fn timeout_does_not_inflate_rtt_repeatedly() {
         c.rtt, rtt_before
     );
 }
+
+#[test]
+fn an_ack_that_is_too_long_keeps_its_newest_ranges() {
+    let ranges: qf_transport_types::AckRanges =
+        (0..64u64).map(|index| (index * 1_000, index * 1_000 + 1)).collect();
+    let fit = |room| {
+        let ack = Connection::ack_that_fits(0, ranges.clone(), None, room).unwrap()?;
+        assert!(frames::wire_len(&ack).unwrap() <= room);
+        let Frame::Ack { ranges, .. } = ack else { panic!("not an ACK") };
+        Some(ranges)
+    };
+    assert_eq!(fit(1_200).as_ref(), Some(&ranges));
+    let short = fit(40).expect("newest ranges fit");
+    assert!((2..64).contains(&short.len()));
+    assert_eq!(short[..], ranges[64 - short.len()..]);
+    assert_eq!(fit(3), None);
+}

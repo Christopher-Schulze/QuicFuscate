@@ -524,3 +524,27 @@ fn an_inconsistent_encoder_costs_one_window_but_never_the_connection() {
         assert_eq!(pair.client.fec_coding_failures(), 1);
     }
 }
+
+/// Every lost packet used to add a range to each later ACK. Once the frame no
+/// longer fitted into a packet, the receiver never acknowledged anything again and
+/// the sender stopped for good, here after 1,255 payloads.
+#[test]
+fn thousands_of_losses_do_not_silence_the_acknowledgements() {
+    let mut pair = stealth_pair();
+    let mut acknowledged = pair.client.conn.stats().acked_bytes;
+    for index in 0..4_000 {
+        let packets = pair.send(&[1; 100]);
+        assert!(!packets.is_empty(), "the sender stopped after {index} payloads");
+        if index % 2 == 0 {
+            pair.deliver(&packets);
+            pair.acknowledge();
+        }
+        while pair.server.conn.dgram_recv_vec().is_ok() {}
+        if index % 50 == 49 {
+            // 25 payloads arrived. ACKs may be a few packets behind.
+            let now = pair.client.conn.stats().acked_bytes;
+            assert!(now >= acknowledged + 15 * 100, "ACKs dried up at payload {index}");
+            acknowledged = now;
+        }
+    }
+}

@@ -19,6 +19,9 @@ pub mod pnspace {
         pub largest_recv: Option<u64>,
         /// Set of received packet number ranges for ACK generation.
         pub ack_ranges: RangeSet,
+        /// Everything below this number counts as received, see
+        /// [`Self::MAX_ACK_RANGES`].
+        history_floor: u64,
         /// Whether an ACK frame should be emitted.
         pub ack_elicited: bool,
         /// Timestamp of the last ACK emission.
@@ -51,6 +54,7 @@ pub mod pnspace {
                 clock,
                 largest_recv: None,
                 ack_ranges: RangeSet::default(),
+                history_floor: 0,
                 ack_elicited: false,
                 last_ack_time: None,
                 last_recv_time: None,
@@ -63,6 +67,11 @@ pub mod pnspace {
         /// Maximum packet number permitted by RFC 9000 Section 17.1.
         pub const MAX_PACKET_NUMBER: u64 = (1u64 << 62) - 1;
 
+        /// Ranges kept for ACK frames. Every lost packet leaves a gap for good, so
+        /// without a limit the frame outgrows the packet, is never sent again and
+        /// the peer stops for lack of acknowledgements.
+        pub const MAX_ACK_RANGES: usize = 64;
+
         /// Track a newly received packet number without making ACK scheduling
         /// depend on frames that may be non-ack-eliciting.
         /// Returns false if the packet should be rejected (duplicate or overflow).
@@ -73,13 +82,21 @@ pub mod pnspace {
                 return false;
             }
 
-            // Duplicate detection: check if PN already exists in our ack ranges
-            if self.contains(pn) {
+            // Duplicate detection. Below the kept ranges a duplicate can no longer be
+            // told from a late packet, so both are rejected (RFC 9000 section 13.2.3).
+            if pn < self.history_floor || self.contains(pn) {
                 return false;
             }
 
             // Insert PN into ACK ranges (coalescing ranges internally)
             self.ack_ranges.insert(pn..pn + 1);
+            if self.ack_ranges.len() > Self::MAX_ACK_RANGES {
+                let oldest = self.ack_ranges.iter().next();
+                if let Some(oldest) = oldest {
+                    self.history_floor = oldest.end;
+                    self.ack_ranges.remove_until(oldest.end - 1);
+                }
+            }
 
             // Track largest received PN
             self.largest_recv = Some(self.largest_recv.map(|l| l.max(pn)).unwrap_or(pn));
@@ -1049,6 +1066,23 @@ mod tests {
         assert!(pns.on_packet_recv(0));
         assert!(pns.on_packet_recv(1));
         assert!(pns.on_packet_recv(5));
+    }
+
+    #[test]
+    fn a_lossy_history_never_outgrows_the_ack_and_never_accepts_a_duplicate() {
+        let mut pns = PktNumSpace::new();
+        // Every second packet is lost, one arrives late.
+        for pn in (0..4_000).step_by(2) {
+            assert!(pns.on_packet_recv(pn));
+        }
+        let ranges = pns.ack_ranges_vec();
+        assert_eq!(ranges.len(), PktNumSpace::MAX_ACK_RANGES);
+        assert_eq!(ranges.last(), Some(&(3_998, 3_999)));
+        assert!(pns.on_packet_recv(3_901), "a late packet inside the kept history is new");
+        for pn in 0..4_000 {
+            assert!(pn % 2 == 1 || !pns.on_packet_recv(pn), "packet {pn} was accepted twice");
+        }
+        assert!(!pns.on_packet_recv(1), "too old to be told from a duplicate");
     }
 
     #[test]

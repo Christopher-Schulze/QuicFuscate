@@ -374,9 +374,8 @@ impl Connection {
                 if let Some((ack_delay, ack_ranges)) =
                     self.pkt_spaces[space_idx].peek_ack_at(self.config.ack_delay_exponent, now)
                 {
-                    let ack = Frame::Ack { ack_delay, ranges: ack_ranges, ecn_counts: None };
-                    let need = frames::wire_len(&ack)?;
-                    if out.len().saturating_sub(off) >= need.saturating_add(16) {
+                    let room = out.len().saturating_sub(off).saturating_sub(16);
+                    if let Some(ack) = Self::ack_that_fits(ack_delay, ack_ranges, None, room)? {
                         off += frames::to_bytes(&ack, &mut out[off..])?;
                         // Committed only now that the bytes are in the packet.
                         self.pkt_spaces[space_idx].commit_ack_at(now);
