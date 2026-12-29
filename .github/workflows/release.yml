@@ -79,7 +79,8 @@ jobs:
         run: |
           bun scripts/qf.js package server \
             --binary ./target/release/quicfuscate \
-            --assets ./assets/web-admin
+            --assets ./assets/web-admin \
+            --name quicfuscate-server-bundle-linux-x86_64
 
       - name: Upload server bundle
         uses: actions/upload-artifact@v7

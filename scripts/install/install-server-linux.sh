@@ -192,7 +192,7 @@ validate_prerequisites() {
   local missing=()
   if ! need_cmd iptables; then missing+=("iptables"); fi
   if ! need_cmd ip;       then missing+=("iproute2 (ip)"); fi
-  for command_name in cat chmod chown cp cut dd dirname find getent grep head id install mkdir sleep tr; do
+  for command_name in cat chmod chown cp cut dd dirname find getent grep head id install mkdir mv rm sleep tr uname; do
     if ! need_cmd "$command_name"; then missing+=("$command_name"); fi
   done
   if [[ "$no_start" != "1" ]] && ! need_cmd systemctl; then
@@ -269,6 +269,64 @@ validate_toml_if_supported() {
   fi
 }
 
+# The server cannot be a VPN without a TUN device. Many containers and small virtual servers do
+# not offer one, so say that before anything is installed. An image build has no device yet.
+validate_tun_device() {
+  local no_start="$1"
+  [[ -c /dev/net/tun ]] || { need_cmd modprobe && modprobe tun >/dev/null 2>&1; } || true
+  local problem=""
+  if [[ ! -c /dev/net/tun ]]; then
+    problem="this host has no TUN device (/dev/net/tun)"
+  elif ! { : <>/dev/net/tun; } 2>/dev/null; then
+    problem="this host does not allow access to its TUN device (/dev/net/tun)"
+  else
+    return 0
+  fi
+  if [[ "$no_start" == "1" ]]; then
+    echo "warn: $problem; the server will not start here" >&2
+    return 0
+  fi
+  echo "error: $problem" >&2
+  echo "hint: a VPN server needs it. On a container or a small virtual server, ask the provider" >&2
+  echo "      to enable TUN/TAP. Nothing was installed." >&2
+  exit 1
+}
+
+validate_binary_runs_here() {
+  local binary="$1"
+  if ! "$binary" --version >/dev/null 2>&1; then
+    echo "error: $binary does not run on this host ($(uname -m))" >&2
+    echo "hint: use the bundle for this CPU: x86_64 or arm64. Nothing was installed." >&2
+    exit 1
+  fi
+}
+
+# Start the installed version. `enable --now` would leave a running older one in place. If the new
+# version does not start, bring the previous one back.
+start_service() {
+  local binary_dst="$1" previous="$2"
+  if systemctl enable quicfuscate.service && systemctl restart quicfuscate.service \
+    && sleep 1 && systemctl is-active --quiet quicfuscate.service; then
+    rm -f "$previous"
+    echo "quicfuscate.service is active."
+    return 0
+  fi
+  echo "error: quicfuscate.service failed to start" >&2
+  systemctl status --no-pager quicfuscate.service || true
+  journalctl -u quicfuscate.service -n 50 --no-pager || true
+  if [[ -f "$previous" ]]; then
+    mv -f "$previous" "$binary_dst"
+    # The failed starts must not count against the version that works.
+    systemctl reset-failed quicfuscate.service || true
+    if systemctl restart quicfuscate.service; then
+      echo "the previous version runs again; the update was not applied" >&2
+    else
+      echo "error: the previous version does not start either" >&2
+    fi
+  fi
+  return 1
+}
+
 copy_tree() {
   local src="$1"
   local dst="$2"
@@ -331,6 +389,7 @@ main() {
 
   require_root
   validate_prerequisites "$no_start"
+  validate_tun_device "$no_start"
 
   # Bundle-friendly defaults:
   # - If invoked from an extracted bundle, the typical layout is:
@@ -442,6 +501,8 @@ main() {
     echo "error: binary not found: $binary" >&2
     exit 1
   fi
+  [[ "$binary" == */* ]] || binary="./$binary"
+  validate_binary_runs_here "$binary"
 
   ensure_group "quicfuscate"
   ensure_user  "quicfuscate"
@@ -462,7 +523,12 @@ main() {
   chown quicfuscate:quicfuscate "$log_dir"
   chmod 0750 "$log_dir"
 
-  install -m 0755 "$binary" /usr/local/bin/quicfuscate
+  local binary_dst="/usr/local/bin/quicfuscate"
+  local previous="${binary_dst}.previous"
+  if [[ "$no_start" != "1" ]] && systemctl is-active --quiet quicfuscate.service; then
+    cp -p "$binary_dst" "$previous"
+  fi
+  install -m 0755 "$binary" "$binary_dst"
 
   mkdir -p "$web_dst"
   copy_tree "$assets" "$web_dst"
@@ -564,20 +630,7 @@ main() {
   if need_cmd systemctl; then
     systemctl daemon-reload
     if [[ "$no_start" != "1" ]]; then
-      if ! systemctl enable --now quicfuscate.service; then
-        echo "error: quicfuscate.service failed to start" >&2
-        systemctl status --no-pager quicfuscate.service || true
-        journalctl -u quicfuscate.service -n 50 --no-pager || true
-        exit 1
-      fi
-      sleep 1
-      if ! systemctl is-active --quiet quicfuscate.service; then
-        echo "error: quicfuscate.service failed to start" >&2
-        systemctl status --no-pager quicfuscate.service || true
-        journalctl -u quicfuscate.service -n 50 --no-pager || true
-        exit 1
-      fi
-      echo "quicfuscate.service is active."
+      start_service "$binary_dst" "$previous" || exit 1
     else
       echo "info: service installed but not started (--no-start)"
     fi

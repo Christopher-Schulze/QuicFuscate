@@ -152,9 +152,24 @@ jobs:
           # A tun device reports its state as UNKNOWN, so the address is the proof.
           ip -br addr show type tun | tee /dev/stderr | grep -E '([0-9]+\.){3}[0-9]+' >/dev/null
           test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1
-          sudo systemctl restart quicfuscate.service
-          sleep 2
+          # A second run is an update: it starts the new version and keeps all settings.
+          installer() { sudo bash scripts/install/install-server-linux.sh --cert /etc/qf-test/qf.crt \
+            --key /etc/qf-test/qf.key --assets /tmp/qf-web --binary "$1"; }
+          pid() { systemctl show -p MainPID --value quicfuscate.service; }
+          before=$(pid); settings=$(sudo sha256sum /etc/quicfuscate/quicfuscate.{toml,env} /etc/quicfuscate/qkey-registry.key)
+          installer target/release/quicfuscate
+          test "$(pid)" != "$before"
+          test "$(sudo sha256sum /etc/quicfuscate/quicfuscate.{toml,env} /etc/quicfuscate/qkey-registry.key)" = "$settings"
+          # A version that does not start is replaced by the previous one.
+          printf '#!/bin/sh\n[ "$1" = --version ]\n' >/tmp/qf-broken && chmod +x /tmp/qf-broken
+          if installer /tmp/qf-broken; then exit 1; fi
           systemctl is-active quicfuscate.service
+          cmp target/release/quicfuscate /usr/local/bin/quicfuscate
+          # A file for another CPU changes nothing.
+          printf 'no program' >/tmp/qf-foreign && chmod +x /tmp/qf-foreign
+          before=$(pid)
+          if installer /tmp/qf-foreign; then exit 1; fi
+          test "$(pid)" = "$before"
           sudo systemctl disable --now quicfuscate.service
           test -z "$(ip -o link show type tun)"
 

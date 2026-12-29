@@ -471,16 +471,17 @@ Each release on the [Releases page](https://github.com/Christopher-Schulze/QuicF
 
 | Target | Asset |
 |--------|-------|
-| Linux server, x86_64 and ARM64 | `quicfuscate-server-bundle-*.tar.gz` |
+| Linux server, x86_64 and ARM64 | `quicfuscate-server-bundle-linux-x86_64-*.tar.gz`, `quicfuscate-server-bundle-linux-arm64-*.tar.gz` (up to v0.6.1 the x86_64 file has no CPU in its name) |
 | macOS desktop (Apple Silicon) | `QuicFuscate_<version>_aarch64.dmg` |
 | Windows desktop (x64) | `QuicFuscate_<version>_x64_en-US.msi` |
 | Linux desktop (x86_64) | `QuicFuscate_<version>_amd64.AppImage`, `QuicFuscate_<version>_amd64.deb` |
 | Integrity | `checksums-sha256.txt` with detached signature `checksums-sha256.txt.sig` |
 
-Install the Linux server from an unpacked bundle. It needs root, systemd and `/dev/net/tun`:
+Install the Linux server from an unpacked bundle. It needs root, systemd and `/dev/net/tun`. Containers and small virtual servers often lack that device; the installer tells you before it changes anything. Run the same command again to update:
 ```bash
 sudo ./ops/install-server-linux.sh --binary ./bin/quicfuscate \
-  --cert /path/fullchain.pem --key /path/privkey.pem --assets ./share/admin-web
+  --cert /path/fullchain.pem --key /path/privkey.pem --assets ./share/admin-web \
+  --public-address vpn.example.com
 ```
 
 Desktop updater behavior in this release:

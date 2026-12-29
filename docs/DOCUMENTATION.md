@@ -197,8 +197,8 @@ Installed files:
 
 Installer rules:
 
-- All prerequisites, accounts, sources and key-source conflicts are checked before the first persistent change. An existing `quicfuscate` user with another primary group stops the run.
-- A rerun keeps the configuration, environment file, admin login, registry and registry key. Binary, assets and unit are replaced, and `systemctl daemon-reload` runs every time. A missing registry key source is appended to an existing environment file.
+- All prerequisites, the TUN device, the CPU of the binary, accounts, sources and key-source conflicts are checked before the first persistent change. A host without a usable `/dev/net/tun`, for example a container or a small virtual server, cannot run the VPN server: ask the provider to enable TUN/TAP. An existing `quicfuscate` user with another primary group stops the run.
+- A rerun is an update. It restarts the service with the new version, and brings the previous one back if the new one does not start. It keeps the configuration, environment file, admin login, registry and registry key. Binary, assets and unit are replaced, and `systemctl daemon-reload` runs every time. A missing registry key source is appended to an existing environment file.
 - New values for `--listen`, `--cert`, `--key`, `--admin-*` and `--qkey-ttl` do not change an existing environment file. Edit `quicfuscate.env` instead.
 - The admin password is never printed. After the first start `admin-auth.json` is authoritative, so later password changes in the environment file have no effect.
 - A failed service start prints the service status and the last 50 journal lines and returns an error.
