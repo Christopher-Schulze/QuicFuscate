@@ -2725,7 +2725,7 @@ With `client --tun` and without `--disable-doh`, the client starts a DNS proxy o
 - If DoH fails, the answer is SERVFAIL. The proxy never falls back to plain DNS, in any stealth mode.
 - DoH requests use the tunnel like all other traffic. With `--split-tunnel` they leave outside, and with the kill switch on they fail.
 - Only HTTPS URLs without credentials or fragment are accepted. Redirects are not followed. One query may take 5 seconds.
-- DoH is not browser-like: it uses HTTP/2 over TCP with its own user agent (TODO-1101). It hides names, not the address of the DoH server.
+- DoH is not browser-like: it uses HTTP/2 over TCP with its own user agent. In the stealth modes it needs a server with TLS 1.3 and offers the ciphers of the persona. An observer of the tunnel sees none of it, and with `--split-tunnel` DoH leaves in the open. It hides names, not the address of the DoH server.
 - Admission limits: 2 parallel queries, 100 per second with burst 200. The limit counts the source address, so all local programs share it.
 - With `--disable-doh` the system resolver uses the DNS servers of the assignment through the tunnel. A full tunnel without any DNS server is refused.
 

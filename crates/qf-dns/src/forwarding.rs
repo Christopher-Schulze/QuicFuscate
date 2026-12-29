@@ -252,9 +252,8 @@ pub fn build_doh_client_for_endpoints(
 
 /// Build the rustls `ClientConfig` that mirrors the tunnel persona's cipher
 /// list (TODO-1058). The persona fixture only carries TLS 1.3 suites
-/// (0x1301/0x1302/0x1303 in preference order); those are installed in persona
-/// order while TLS 1.2 suites keep the rustls provider defaults — the fixture
-/// does not claim a 1.2 list and we do not invent one. Unknown suite IDs are
+/// (0x1301/0x1302/0x1303 in preference order), so the client offers exactly these
+/// and no TLS 1.2. Every public DoH server speaks TLS 1.3. Unknown suite IDs are
 /// skipped; a persona that maps to nothing is a configuration error.
 pub(super) fn persona_rustls_config(
     ciphers: &[u16],
@@ -296,7 +295,7 @@ pub(super) fn persona_rustls_config(
     }
 
     let mut config = rustls::ClientConfig::builder_with_provider(provider.into())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| {
             DnsProxyError::ConfigError(format!("DoH persona TLS versions rejected: {error}"))
         })?
