@@ -181,6 +181,36 @@ jobs:
       - name: Test the tunnel
         run: sudo env "PATH=$PATH" CI=true QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel
 
+  windows:
+    timeout-minutes: 45
+    runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.1"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build the client
+        run: cargo build --locked --bin quicfuscate --features tun-windows
+
+      - name: Outer header of the persona on a real socket
+        run: cargo test --locked --lib --features tun-windows,rust-tests -- outer_header
+
   linux-transport-uring:
     timeout-minutes: 30
     runs-on: ubuntu-latest

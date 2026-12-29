@@ -1687,8 +1687,8 @@ The rotation worker belongs to `StealthRuntimeOwner`. It needs a running Tokio r
 | macOS, Linux, Android | 64 | set |
 | iOS | 64 | cleared |
 
-- Only the standalone client applies it, at connect. The engine client does not (TODO-1085).
-- Linux and macOS support both options. On Windows none is applied (TODO-1111).
+- The standalone client and the desktop app apply it when they open the socket, for the persona of the first hop.
+- Linux, macOS and Windows support both options. A test on each system reads the values back from the kernel.
 - An unsupported option keeps the OS default, logs one warning per process and never breaks the connection.
 - The IPv4 ID field is not controlled.
 - The table follows known OS defaults. No packet capture confirms it.

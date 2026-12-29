@@ -599,6 +599,7 @@ impl ClientRuntime {
         let local_addr = connection.local_addr();
         let remote_addr = connection.peer_addr();
         let shared_connection = connection.shared();
+        let persona_os = shared_connection.lock().physical().stealth_manager().persona_os();
         let mut connection = Some(connection);
 
         let setup = (|| -> Result<PreparedClientTransport, EngineError> {
@@ -615,6 +616,11 @@ impl ClientRuntime {
             if let Err(error) = socket_ref.set_send_buffer_size(io_config.socket_buffer_size) {
                 log::debug!("UDP send buffer size hint rejected: {error}");
             }
+            crate::stealth::outer_header::apply_outer_header_logged(
+                &std_socket,
+                persona_os,
+                remote_addr.is_ipv6(),
+            );
             std_socket
                 .connect(remote_addr)
                 .map_err(|error| EngineError::Io(format!("UDP connect failed: {error}")))?;

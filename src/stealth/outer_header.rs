@@ -23,7 +23,7 @@
 //!   cannot be shaped without raw sockets — a documented non-goal.
 //! - IPv6 carries no DF flag and no ID; only the hop limit is shaped.
 
-use super::{OsFingerprintProfile, OsProfile};
+use super::OsProfile;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 /// Windows sockets expose `AsRawSocket`; the alias keeps the generic bound
@@ -55,9 +55,6 @@ pub struct OsOuterHeader {
 }
 
 /// Per-OS outer header table (TODO-1057).
-///
-/// `Disabled` applies nothing — an operator passthrough must not leak a
-/// synthetic header shape either.
 pub fn outer_header_for(os: OsProfile) -> OsOuterHeader {
     match os {
         OsProfile::Windows => OsOuterHeader { ttl: Some(128), df: Some(true) },
@@ -65,19 +62,6 @@ pub fn outer_header_for(os: OsProfile) -> OsOuterHeader {
         OsProfile::Linux => OsOuterHeader { ttl: Some(64), df: Some(true) },
         OsProfile::Android => OsOuterHeader { ttl: Some(64), df: Some(true) },
         OsProfile::IOS => OsOuterHeader { ttl: Some(64), df: Some(false) },
-    }
-}
-
-/// `OsFingerprintProfile`-flavoured lookup for callers that hold the
-/// normalizer profile instead of the persona OS. `Disabled` yields an
-/// all-`None` policy.
-pub fn outer_header_for_fingerprint(profile: OsFingerprintProfile) -> OsOuterHeader {
-    match profile {
-        OsFingerprintProfile::Disabled => OsOuterHeader { ttl: None, df: None },
-        OsFingerprintProfile::Windows => outer_header_for(OsProfile::Windows),
-        OsFingerprintProfile::MacOS => outer_header_for(OsProfile::MacOS),
-        OsFingerprintProfile::Linux => outer_header_for(OsProfile::Linux),
-        OsFingerprintProfile::Android => outer_header_for(OsProfile::Android),
     }
 }
 
@@ -143,105 +127,164 @@ pub fn apply_outer_header_logged<S: AsRawFd>(socket: &S, os: OsProfile, ipv6: bo
     }
 }
 
-/// Sets the IPv4 TTL (`IP_TTL`) or IPv6 hop limit (`IPV6_UNICAST_HOPS`).
+/// Sets the IPv4 TTL or the IPv6 hop limit.
 #[cfg(unix)]
 fn set_hop_limit(fd: SocketFd, ttl: u8, ipv6: bool) -> bool {
-    let value = ttl as libc::c_int;
     let (level, name) = if ipv6 {
         (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS)
     } else {
         (libc::IPPROTO_IP, libc::IP_TTL)
     };
-    // SAFETY: `value` outlives the call; fd belongs to a live socket owned by
-    // the caller for the duration of this function.
-    let rc = unsafe {
+    set_int_option(fd, level, name, i32::from(ttl))
+}
+
+/// Sets the IPv4 TTL or the IPv6 hop limit.
+#[cfg(windows)]
+fn set_hop_limit(fd: SocketFd, ttl: u8, ipv6: bool) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_HOPS, IP_TTL,
+    };
+    let (level, name) = if ipv6 { (IPPROTO_IPV6, IPV6_UNICAST_HOPS) } else { (IPPROTO_IP, IP_TTL) };
+    set_int_option(fd, level, name, i32::from(ttl))
+}
+
+/// Sets or clears the IPv4 Don't-Fragment flag on emitted datagrams.
+fn set_ipv4_df(fd: SocketFd, df: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    return set_int_option(
+        fd,
+        libc::IPPROTO_IP,
+        libc::IP_MTU_DISCOVER,
+        if df { libc::IP_PMTUDISC_DO } else { libc::IP_PMTUDISC_DONT },
+    );
+    #[cfg(target_os = "macos")]
+    return set_int_option(fd, libc::IPPROTO_IP, libc::IP_DONTFRAG, i32::from(df));
+    #[cfg(windows)]
+    return set_int_option(
+        fd,
+        windows_sys::Win32::Networking::WinSock::IPPROTO_IP,
+        windows_sys::Win32::Networking::WinSock::IP_DONTFRAGMENT,
+        i32::from(df),
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (fd, df);
+        false
+    }
+}
+
+#[cfg(unix)]
+fn set_int_option(fd: SocketFd, level: i32, name: i32, value: i32) -> bool {
+    // SAFETY: `value` outlives the call and the size names exactly its bytes. The caller
+    // owns the socket behind `fd` for the duration of the call.
+    unsafe {
         libc::setsockopt(
             fd,
             level,
             name,
-            &value as *const libc::c_int as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    rc == 0
+            (&raw const value).cast(),
+            std::mem::size_of::<i32>() as libc::socklen_t,
+        ) == 0
+    }
 }
 
-/// Windows carries no `libc` sockopt surface in this build; shaping is a
-/// documented non-goal there, so report unsupported like other platforms do.
 #[cfg(windows)]
-fn set_hop_limit(_fd: SocketFd, _ttl: u8, _ipv6: bool) -> bool {
-    false
-}
-
-/// Sets or clears the IPv4 Don't-Fragment flag on emitted datagrams.
-///
-/// - Linux: `IP_MTU_DISCOVER = IP_PMTUDISC_DO` (2) for DF, `IP_PMTUDISC_DONT`
-///   (0) to clear.
-/// - macOS/BSD: `IP_DONTFRAG = 1` for DF, `0` to clear.
-#[cfg(target_os = "linux")]
-fn set_ipv4_df(fd: SocketFd, df: bool) -> bool {
-    let value: libc::c_int = if df { libc::IP_PMTUDISC_DO as libc::c_int } else { 0 };
-    // SAFETY: as above — `value` outlives the call, fd is a live socket.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::IPPROTO_IP,
-            libc::IP_MTU_DISCOVER,
-            &value as *const libc::c_int as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    rc == 0
-}
-
-#[cfg(target_os = "macos")]
-fn set_ipv4_df(fd: SocketFd, df: bool) -> bool {
-    let value: libc::c_int = df as libc::c_int;
-    // SAFETY: as above — `value` outlives the call, fd is a live socket.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::IPPROTO_IP,
-            libc::IP_DONTFRAG,
-            &value as *const libc::c_int as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    rc == 0
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn set_ipv4_df(_fd: SocketFd, _df: bool) -> bool {
-    // Platforms without a DF sockopt report failure; callers keep the
-    // connection on the OS default per the non-goal.
-    false
+fn set_int_option(fd: SocketFd, level: i32, name: i32, value: i32) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, SOCKET};
+    // SAFETY: `value` outlives the call and the size names exactly its bytes. The caller
+    // owns the socket behind `fd` for the duration of the call.
+    unsafe {
+        setsockopt(
+            fd as SOCKET,
+            level,
+            name,
+            (&raw const value).cast(),
+            std::mem::size_of::<i32>() as i32,
+        ) == 0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    fn bound_v4_socket() -> std::net::UdpSocket {
-        std::net::UdpSocket::bind("127.0.0.1:0").expect("bind v4")
+    /// Values that the kernel reports for the TTL or hop limit and, on IPv4, for DF.
+    fn kernel_values(socket: &std::net::UdpSocket) -> (u32, Option<bool>) {
+        let options = socket2::SockRef::from(socket);
+        if socket.local_addr().unwrap().is_ipv6() {
+            return (options.unicast_hops_v6().unwrap(), None);
+        }
+        (options.ttl().unwrap(), Some(fragmentation_is_forbidden(socket)))
     }
 
     #[cfg(unix)]
-    fn get_sockopt_int(fd: std::os::unix::io::RawFd, level: libc::c_int, name: libc::c_int) -> i32 {
-        let mut value: libc::c_int = -1;
-        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: `value`/`len` are valid out-params for the duration of the call.
-        let rc = unsafe {
+    fn fragmentation_is_forbidden(socket: &std::net::UdpSocket) -> bool {
+        use std::os::unix::io::AsRawFd;
+        #[cfg(target_os = "linux")]
+        let (name, set) = (libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_DO);
+        #[cfg(target_os = "macos")]
+        let (name, set) = (libc::IP_DONTFRAG, 1);
+        let mut value = -1i32;
+        let mut length = std::mem::size_of::<i32>() as libc::socklen_t;
+        // SAFETY: both pointers are valid for the duration of the call.
+        let result = unsafe {
             libc::getsockopt(
-                fd,
-                level,
+                socket.as_raw_fd(),
+                libc::IPPROTO_IP,
                 name,
-                &mut value as *mut libc::c_int as *mut libc::c_void,
-                &mut len,
+                (&raw mut value).cast(),
+                &raw mut length,
             )
         };
-        assert_eq!(rc, 0, "getsockopt must succeed on a bound UDP socket");
-        value
+        assert_eq!(result, 0);
+        value == set
+    }
+
+    #[cfg(windows)]
+    fn fragmentation_is_forbidden(socket: &std::net::UdpSocket) -> bool {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            getsockopt, IPPROTO_IP, IP_DONTFRAGMENT, SOCKET,
+        };
+        let mut value = -1i32;
+        let mut length = std::mem::size_of::<i32>() as i32;
+        // SAFETY: both pointers are valid for the duration of the call.
+        let result = unsafe {
+            getsockopt(
+                socket.as_raw_socket() as SOCKET,
+                IPPROTO_IP,
+                IP_DONTFRAGMENT,
+                (&raw mut value).cast(),
+                &raw mut length,
+            )
+        };
+        assert_eq!(result, 0);
+        value != 0
+    }
+
+    /// The kernel must report what the persona asks for, on every platform.
+    #[test]
+    fn the_kernel_takes_over_the_header_of_every_persona() {
+        for os in [
+            OsProfile::Windows,
+            OsProfile::MacOS,
+            OsProfile::Linux,
+            OsProfile::Android,
+            OsProfile::IOS,
+        ] {
+            let wanted = outer_header_for(os);
+            for address in ["127.0.0.1:0", "[::1]:0"] {
+                let Ok(socket) = std::net::UdpSocket::bind(address) else {
+                    assert_ne!(address, "127.0.0.1:0", "IPv4 must exist");
+                    continue;
+                };
+                let ipv6 = address.starts_with('[');
+                assert!(apply_outer_header(&socket, os, ipv6).fully_applied(), "{os:?} {address}");
+                let (hops, df) = kernel_values(&socket);
+                assert_eq!(Some(hops), wanted.ttl.map(u32::from), "{os:?} {address}");
+                assert_eq!(df, wanted.df.filter(|_| !ipv6), "{os:?} {address}");
+            }
+        }
     }
 
     #[test]
@@ -261,63 +304,5 @@ mod tests {
         let win = outer_header_for(OsProfile::Windows);
         assert_eq!(win.ttl, Some(128));
         assert_eq!(win.df, Some(true));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn real_socket_accepts_persona_ttl_and_df() {
-        // Real-socket proof (spec risk): apply to a bound UDP socket and read
-        // the kernel-visible values back with getsockopt — the mock alone
-        // would only prove the call, not the kernel acceptance.
-        use std::os::unix::io::AsRawFd;
-        let socket = bound_v4_socket();
-        let outcome = apply_outer_header(&socket, OsProfile::Windows, false);
-        let fd = socket.as_raw_fd();
-
-        let ttl = get_sockopt_int(fd, libc::IPPROTO_IP, libc::IP_TTL);
-        assert_eq!(ttl, 128, "kernel must expose the Windows TTL on the socket");
-
-        #[cfg(target_os = "macos")]
-        {
-            assert!(outcome.df_applied, "macOS IP_DONTFRAG must be accepted");
-            let df = get_sockopt_int(fd, libc::IPPROTO_IP, libc::IP_DONTFRAG);
-            assert_eq!(df, 1, "kernel must report DF set for the Windows persona");
-        }
-        #[cfg(target_os = "linux")]
-        {
-            assert!(outcome.df_applied, "Linux IP_PMTUDISC_DO must be accepted");
-            let mode = get_sockopt_int(fd, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER);
-            assert_eq!(mode, libc::IP_PMTUDISC_DO, "kernel must report PMTUD/DF");
-        }
-        assert!(outcome.fully_applied());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn real_socket_ios_df_is_cleared() {
-        use std::os::unix::io::AsRawFd;
-        let socket = bound_v4_socket();
-        let outcome = apply_outer_header(&socket, OsProfile::IOS, false);
-        let fd = socket.as_raw_fd();
-
-        #[cfg(target_os = "macos")]
-        {
-            assert!(outcome.df_applied);
-            let df = get_sockopt_int(fd, libc::IPPROTO_IP, libc::IP_DONTFRAG);
-            assert_eq!(df, 0, "iOS persona must leave DF cleared");
-        }
-        #[cfg(target_os = "linux")]
-        {
-            assert!(outcome.df_applied);
-            let mode = get_sockopt_int(fd, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER);
-            assert_eq!(mode, 0, "iOS persona maps to IP_PMTUDISC_DONT");
-        }
-    }
-
-    #[test]
-    fn disabled_fingerprint_policy_requests_nothing() {
-        let policy = outer_header_for_fingerprint(OsFingerprintProfile::Disabled);
-        assert_eq!(policy.ttl, None);
-        assert_eq!(policy.df, None);
     }
 }

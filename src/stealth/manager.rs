@@ -232,6 +232,11 @@ impl StealthManager {
     }
 
     /// Returns QPACK (max_table_capacity, max_blocked_streams) tuned per browser profile.
+    /// Operating system of the persona that this connection shows.
+    pub fn persona_os(&self) -> OsProfile {
+        self.current_fingerprint().os
+    }
+
     pub(crate) fn qpack_runtime_profile(&self) -> (u64, u64) {
         let fingerprint = self.current_fingerprint();
         match fingerprint.browser {
