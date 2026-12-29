@@ -6,15 +6,15 @@
 #   route, and pf-anchor residue.
 #
 # Required environment:
+#   QF_MACOS_E2E_ENDPOINT  public address of the test server, host:port
 #   QF_MACOS_E2E_QKEY      QKey minted on the test host E2E admin socket
 #   QF_MACOS_E2E_CA        path to the test host E2E CA certificate (PEM)
 # Optional:
-#   QF_MACOS_E2E_ENDPOINT  default 192.0.2.10:4433
 #   QF_MACOS_E2E_BINARY    default target/debug/quicfuscate
 #   QF_MACOS_E2E_TIMEOUT   readiness wait seconds, default 60
 set -euo pipefail
 
-ENDPOINT="${QF_MACOS_E2E_ENDPOINT:-192.0.2.10:4433}"
+ENDPOINT="${QF_MACOS_E2E_ENDPOINT:?set the address of the test server}"
 ENDPOINT_HOST="${ENDPOINT%%:*}"
 BINARY="${QF_MACOS_E2E_BINARY:-target/debug/quicfuscate}"
 TIMEOUT="${QF_MACOS_E2E_TIMEOUT:-60}"
