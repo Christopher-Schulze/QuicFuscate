@@ -7,6 +7,9 @@ use super::traits::PlatformError;
 use std::fs::{File, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::time::Duration;
+
+const LOCK_RETRY: Duration = Duration::from_millis(10);
 
 /// One exclusively locked ownership record.
 #[derive(Debug)]
@@ -41,13 +44,25 @@ impl StateFile {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(path).map_err(|error| describe("open", error))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { file }),
-            Err(TryLockError::WouldBlock) => Err(PlatformError::CommandFailed(format!(
-                "another running QuicFuscate client owns {}",
-                path.display()
-            ))),
-            Err(TryLockError::Error(error)) => Err(describe("lock", error)),
+        // A child process that is just starting holds copies of all open files
+        // until it runs its program, and a lock with them. Such a leftover ends
+        // within milliseconds, the lock of a real owner does not.
+        let mut attempts = 1_000 / LOCK_RETRY.as_millis();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(TryLockError::WouldBlock) if attempts > 0 => {
+                    attempts -= 1;
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(PlatformError::CommandFailed(format!(
+                        "another running QuicFuscate client owns {}",
+                        path.display()
+                    )))
+                }
+                Err(TryLockError::Error(error)) => return Err(describe("lock", error)),
+            }
         }
     }
 
@@ -102,6 +117,24 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         drop(successor);
+        std::fs::remove_dir_all(&directory).expect("remove test directory");
+    }
+
+    #[test]
+    fn a_lock_that_outlives_its_owner_for_a_moment_is_waited_out() {
+        let directory =
+            std::env::temp_dir().join(format!("quicfuscate-state-lock-{}", std::process::id()));
+        let path = directory.join("record");
+        let owner = StateFile::open(&path).expect("first owner");
+        // A duplicate shares the lock, like the file of a starting child process.
+        let leftover = owner.file.try_clone().expect("duplicate");
+        drop(owner);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(leftover);
+        });
+        StateFile::open(&path).expect("the leftover lock ends on its own");
+        release.join().expect("release thread");
         std::fs::remove_dir_all(&directory).expect("remove test directory");
     }
 

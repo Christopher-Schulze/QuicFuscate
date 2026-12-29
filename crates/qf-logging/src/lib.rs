@@ -763,8 +763,10 @@ fn open_log_file(path: &Path, truncate: bool) -> io::Result<File> {
         options.mode(LOG_FILE_MODE);
     }
     let file = options.open(path)?;
+    // An existing log file may be readable by others. A device such as
+    // `/dev/null` belongs to the system and keeps its mode.
     #[cfg(unix)]
-    {
+    if file.metadata()?.is_file() {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(LOG_FILE_MODE))?;
     }
