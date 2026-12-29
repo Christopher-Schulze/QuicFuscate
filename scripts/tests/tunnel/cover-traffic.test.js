@@ -4,11 +4,12 @@ import { PORT, withNetwork } from "../../tooling/netns.js";
 
 const CASES = [
   // Fits the link together with the headers, which must never be fragmented.
-  { defense: "full-padding", rate: 10, size: 1400, transport: "mtu = 1400\nmax_udp_payload = 1400\npmtu_max_mtu = 1400\n" },
-  { defense: "constant-rate", rate: 100, size: 1280, transport: "" },
+  // Its intervals vary by 10%, and an acknowledgement or a request comes on top.
+  { defense: "full-padding", rate: 10, extra: 0.3, size: 1400, transport: "mtu = 1400\nmax_udp_payload = 1400\npmtu_max_mtu = 1400\n" },
+  { defense: "constant-rate", rate: 100, extra: 0.1, size: 1280, transport: "" },
 ];
 
-test.each(CASES)("$defense keeps $rate packets per second", ({ defense, rate, size, transport }) => withNetwork(async (net) => {
+test.each(CASES)("$defense keeps $rate packets per second", ({ defense, rate, extra, size, transport }) => withNetwork(async (net) => {
   const policy = `[transport]
 ${transport}
 [transport.traffic_analysis]
@@ -33,7 +34,7 @@ ramp_down_ms = 0
   // Every deviation with its time since the start of the capture.
   expect(steady.filter(({ length }) => length - 28 !== size).map(({ length, time }) => `${length - 28} B after ${(time - packets[0].time).toFixed(2)} s`)).toEqual([]);
   const interval = (steady[steady.length - 1].time - steady[0].time) / (steady.length - 1);
-  expect(interval).toBeGreaterThan(0.9 / rate);
+  expect(interval).toBeGreaterThan(1 / (rate * (1 + extra)));
   expect(interval).toBeLessThan(1.1 / rate);
   expect(packets.length).toBeGreaterThan(outgoing.length);
 }));
