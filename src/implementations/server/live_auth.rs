@@ -784,18 +784,20 @@ pub async fn flush_live_server_outgoing(
     // syscall instead of one sendmsg per packet). Payloads stage into one
     // flat buffer plus a span table - one allocation per flush instead of one
     // `Vec` per datagram, and a GSO run is already contiguous in `flat`.
-    // Both buffers are pre-sized for a full burst so the growth-doubling chain
-    // (and its memcpy churn) never runs on the hot path; all per-packet
-    // telemetry accumulates into locals and lands as one atomic batch below.
-    let mut staging_flat: Vec<u8> =
-        Vec::with_capacity(crate::transport::UDP_DATAGRAM_BURST_LIMIT * 1_500);
-    let mut staging_spans: Vec<(SocketAddr, usize, usize)> =
-        Vec::with_capacity(crate::transport::UDP_DATAGRAM_BURST_LIMIT);
+    // The first datagram reserves room for a full burst, so the buffers never
+    // grow on the hot path and a flush without output allocates nothing. All
+    // per-packet telemetry lands as one atomic batch below.
+    let mut staging_flat: Vec<u8> = Vec::new();
+    let mut staging_spans: Vec<(SocketAddr, usize, usize)> = Vec::new();
     while staging_spans.len() < crate::transport::UDP_DATAGRAM_BURST_LIMIT {
         match conn.send_with_info(out) {
             Ok((len, send_info)) if len > 0 => {
                 bytes_sent = bytes_sent.saturating_add(len as u64);
                 packets_sent = packets_sent.saturating_add(1);
+                if staging_spans.is_empty() {
+                    staging_flat.reserve(crate::transport::UDP_DATAGRAM_BURST_LIMIT * 1_500);
+                    staging_spans.reserve(crate::transport::UDP_DATAGRAM_BURST_LIMIT);
+                }
                 let start = staging_flat.len();
                 staging_flat.extend_from_slice(&out[..len]);
                 staging_spans.push((send_info.to, start, len));

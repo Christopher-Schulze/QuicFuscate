@@ -355,9 +355,9 @@ async fn flush_connected_outgoing(
 ) -> Result<(), quicfuscate::engine::DataPlaneFault> {
     use std::os::unix::io::AsRawFd;
 
-    let mut flat: Vec<u8> = Vec::with_capacity(96 * 1024);
-    let mut spans: Vec<(usize, usize)> =
-        Vec::with_capacity(quicfuscate::transport::UDP_DATAGRAM_BURST_LIMIT);
+    // A flush without output allocates nothing: the first datagram reserves below.
+    let mut flat: Vec<u8> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     while spans.len() < quicfuscate::transport::UDP_DATAGRAM_BURST_LIMIT
         && flat.len() + out.len() <= CLIENT_TX_STAGING_CAP
     {
