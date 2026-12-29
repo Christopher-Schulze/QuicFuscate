@@ -60,19 +60,12 @@ fn engine_section_defaults_and_validation_match_configuration_contract() {
 fn fec_section_defaults_and_runtime_projection_match_engine_contract() {
     let section = FecSection::default();
     assert_eq!(section.mode, FecMode::Auto);
-    assert_eq!(section.initial_mode, "auto");
-    assert_eq!(section.window_good, 10);
-    assert_eq!(section.window_fair, 30);
-    assert_eq!(section.window_poor, 50);
     assert!(section.validate().is_ok());
 
     let runtime = section.to_runtime_config().expect("default FEC section projects");
     assert_eq!(runtime.control_policy, qf_fec::FecControlPolicy::Auto);
     assert_eq!(runtime.initial_mode, qf_fec::FecMode::Zero);
     assert_eq!(runtime.configured_stream_every, Some(5));
-    assert_eq!(runtime.window_sizes[&qf_fec::FecMode::Normal], 10);
-    assert_eq!(runtime.window_sizes[&qf_fec::FecMode::Medium], 30);
-    assert_eq!(runtime.window_sizes[&qf_fec::FecMode::Strong], 50);
 }
 
 #[test]
@@ -86,24 +79,11 @@ fn fec_section_off_mode_projects_a_disabled_policy() {
 
 #[test]
 fn fec_section_rejects_invalid_projection_inputs() {
-    let section = FecSection { initial_mode: "streaming".to_string(), ..FecSection::default() };
+    let section = FecSection { stream_every: 0, ..FecSection::default() };
     assert_eq!(
-        section.validate().expect_err("unsupported initial mode must fail").to_string(),
-        "fec.initial_mode has unsupported value 'streaming'; use 'auto' or 'off'"
+        section.validate().expect_err("a zero repair cadence must fail").to_string(),
+        "fec.stream_every must be > 0"
     );
-
-    let section = FecSection { window_good: 0, ..FecSection::default() };
-    assert_eq!(
-        section.validate().expect_err("zero good window must fail").to_string(),
-        "fec.window_good, fec.window_fair, and fec.window_poor must be > 0"
-    );
-
-    let section = FecSection { enable_partial: false, ..FecSection::default() };
-    assert!(section
-        .to_runtime_config()
-        .expect_err("disabled partial recovery must fail")
-        .to_string()
-        .contains("fec.enable_partial=false"));
 }
 
 #[test]

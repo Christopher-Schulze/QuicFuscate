@@ -720,7 +720,7 @@ All keys, defaults and comments are in `config/quicfuscate.toml`. This table lis
 | `[crypto]` | Payload protection policy | `packet_protection_mode`, `aead_preference`, `force_aead` (`auto`, `aegis`), `private_shape_seed` (64 hex characters) |
 | `[stealth]` | Mode, persona, cover, DNS over HTTPS, wire budget | See the examples above. `enable_domain_fronting = true` is rejected. `normalize_target_size` (1200 to 65527) is needed for, and only valid with, `padding_strategy = "fixed-cell"`. |
 | `[fingerprint_rotation]` | Next-connection persona rotation | `fixed`, `slots`, `all`. Slots are `browser@os`, at most 64. |
-| `[fec]` | `auto` or `off`, slowest repair cadence | The `window_*` keys have no effect. `enable_partial = false` and `enable_pid = false` are rejected. A separate FEC file with `[adaptive_fec]` is used by `--fec-config` and cannot be combined with `--config`. |
+| `[fec]` | `auto` or `off`, slowest repair cadence | A separate FEC file with `[adaptive_fec]` is used by `--fec-config` and cannot be combined with `--config`. |
 | `[interface]` | TUN name, MTU, addresses, DNS, `split_tunnel` | Only `type = "tun"`. IPv6 needs an MTU of at least 1280. Address and mask or prefix belong together. |
 | `[optimization]` | Pool size, alignment, worker threads | `memory_pool_size = 0` uses 5 percent of RAM, between 16 and 64 MiB. `num_worker_threads = 0` uses the CPU count, maximum 256. |
 | `[anti_replay]` | 0-RTT strike register | Must stay enabled on a server with 0-RTT |
@@ -2565,10 +2565,7 @@ The Brain can add up to 4 repairs per block when its redundancy hint is above 12
 
 ### Partial Recovery
 
-The receiver always delivers the packets it can rebuild, even if the rest of the block is still missing. This cannot be turned off for network traffic:
-
-- `[fec] enable_partial = false` is rejected.
-- `QUICFUSCATE_FEC_PARTIAL` is read, but only by an API that the network receive path does not use.
+The receiver always delivers the packets it can rebuild, even if the rest of the block is still missing. This cannot be turned off for network traffic. `QUICFUSCATE_FEC_PARTIAL` is read, but only by an API that the network receive path does not use.
 
 ### Parallel Repair Generation
 
@@ -2645,12 +2642,9 @@ The charge covers the whole QUIC packet that carries an encrypted repair.
 | Key | Default | Effect |
 | --- | --- | --- |
 | `mode` | `auto` | `auto` or `off` |
-| `initial_mode` | `auto` | `auto` or `off`. Validated only. It does not turn FEC off |
 | `enable_hysteresis` | `true` | Sets the switch threshold to 0.1, otherwise the minimum |
 | `enable_kalman` | `true` | Smooths the loss estimate |
 | `stream_every` | 5 | Slowest repair cadence, must be above 0 |
-| `window_excellent`, `window_good`, `window_fair`, `window_poor` | 0, 10, 30, 50 | Validated, no effect. The controller uses the sizes in the mode table |
-| `enable_partial`, `enable_pid` | `true` | `false` is rejected |
 
 ### Standalone FEC File
 

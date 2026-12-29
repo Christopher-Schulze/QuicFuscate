@@ -652,21 +652,11 @@ impl ClientConnection {
         hop_count: usize,
     ) -> Result<crate::fec::FecConfig, EngineError> {
         let mut section = config.fec.clone();
-        let mode = policy.fec_mode.unwrap_or_else(|| {
-            if hop_index + 1 == hop_count {
-                config.fec.mode
-            } else {
-                qf_engine_types::FecMode::Off
-            }
+        section.mode = policy.fec_mode.unwrap_or(if hop_index + 1 == hop_count {
+            config.fec.mode
+        } else {
+            qf_engine_types::FecMode::Off
         });
-        if mode != section.mode {
-            section.mode = mode;
-            section.initial_mode = match mode {
-                qf_engine_types::FecMode::Off => "off",
-                qf_engine_types::FecMode::Auto => "auto",
-            }
-            .to_string();
-        }
         section
             .to_runtime_config()
             .map_err(|error| EngineError::Config(format!("Per-hop FEC config error: {error}")))

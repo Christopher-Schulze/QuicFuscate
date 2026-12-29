@@ -345,24 +345,6 @@ mode = "dynamic"
 # - off: Disable FEC entirely
 mode = "auto"
 
-# Initial bootstrap mode for the adaptive controller. It does not turn FEC off,
-# only mode = "off" does.
-# Options: "auto", "off"
-initial_mode = "auto"
-
-# FEC window sizes for different quality levels. They are validated but have no
-# effect today: the controller uses its own sizes per loss tier.
-window_excellent = 0    # No FEC when network is excellent
-window_good = 10       # Light FEC
-window_fair = 30       # Medium FEC
-window_poor = 50       # Heavy FEC
-
-# Partial recovery is always on, false is rejected
-enable_partial = true
-
-# Accepted for compatibility, false is rejected
-enable_pid = true
-
 # Hysteresis for mode switching (prevents oscillation)
 enable_hysteresis = true
 

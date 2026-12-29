@@ -634,10 +634,7 @@ fn runtime_config_reload_updates_shared_state_and_transport_overrides() {
         r#"
 [fec]
 mode = "auto"
-initial_mode = "auto"
-window_good = 10
-window_fair = 30
-window_poor = 50
+stream_every = 7
 
 [stealth]
 mode = "Stealth MAX"
@@ -688,6 +685,7 @@ enable_pacing = false
 
     let fec = fec_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(fec.initial_mode, quicfuscate::fec::FecMode::Zero);
+    assert_eq!(fec.configured_stream_every, Some(7));
 
     let sc = stealth_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(sc.initial_browser, BrowserProfile::Chrome);

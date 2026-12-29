@@ -218,20 +218,6 @@ impl qf_fec::EngineFecMode for FecMode {
 pub struct FecSection {
     /// FEC mode: auto or off.
     pub mode: FecMode,
-    /// Initial adaptive FEC bootstrap hint. The canonical product value is auto.
-    pub initial_mode: String,
-    /// FEC window size for excellent link quality (0 disables this tier).
-    pub window_excellent: usize,
-    /// FEC window size for good link quality.
-    pub window_good: usize,
-    /// FEC window size for fair link quality.
-    pub window_fair: usize,
-    /// FEC window size for poor link quality.
-    pub window_poor: usize,
-    /// Enable partial recovery.
-    pub enable_partial: bool,
-    /// Enable PID control.
-    pub enable_pid: bool,
     /// Enable hysteresis.
     pub enable_hysteresis: bool,
     /// Enable Kalman filtering.
@@ -242,19 +228,7 @@ pub struct FecSection {
 
 impl Default for FecSection {
     fn default() -> Self {
-        Self {
-            mode: FecMode::Auto,
-            initial_mode: "auto".to_string(),
-            window_excellent: 0,
-            window_good: 10,
-            window_fair: 30,
-            window_poor: 50,
-            enable_partial: true,
-            enable_pid: true,
-            enable_hysteresis: true,
-            enable_kalman: true,
-            stream_every: 5,
-        }
+        Self { mode: FecMode::Auto, enable_hysteresis: true, enable_kalman: true, stream_every: 5 }
     }
 }
 
@@ -281,22 +255,6 @@ impl qf_fec::EngineFecSection for FecSection {
         matches!(self.mode, FecMode::Auto)
     }
 
-    fn window_excellent(&self) -> usize {
-        self.window_excellent
-    }
-
-    fn window_good(&self) -> usize {
-        self.window_good
-    }
-
-    fn window_fair(&self) -> usize {
-        self.window_fair
-    }
-
-    fn window_poor(&self) -> usize {
-        self.window_poor
-    }
-
     fn enable_hysteresis(&self) -> bool {
         self.enable_hysteresis
     }
@@ -313,24 +271,6 @@ impl qf_fec::EngineFecSection for FecSection {
 impl FecSection {
     /// Convert the engine-level FEC section into the validated runtime policy.
     pub fn to_runtime_config(&self) -> Result<qf_fec::FecConfig, FecSectionError> {
-        match self.initial_mode.trim().to_ascii_lowercase().as_str() {
-            "auto" | "off" => {}
-            value => {
-                return Err(FecSectionError::new(format!(
-                    "fec.initial_mode has unsupported value '{value}'; use 'auto' or 'off'"
-                )))
-            }
-        }
-        if !self.enable_partial {
-            return Err(FecSectionError::new(
-                "fec.enable_partial=false is not supported by the engine adapter; use QUICFUSCATE_FEC_PARTIAL=false for the runtime override",
-            ));
-        }
-        if !self.enable_pid {
-            return Err(FecSectionError::new(
-                "fec.enable_pid=false is not supported by the engine adapter; the adaptive controller owns PID behavior",
-            ));
-        }
         if self.stream_every == 0 {
             return Err(FecSectionError::new("fec.stream_every must be > 0"));
         }
@@ -343,11 +283,6 @@ impl FecSection {
 
     /// Validate the serialized FEC section and its runtime projection.
     pub fn validate(&self) -> Result<(), FecSectionError> {
-        if self.window_good == 0 || self.window_fair == 0 || self.window_poor == 0 {
-            return Err(FecSectionError::new(
-                "fec.window_good, fec.window_fair, and fec.window_poor must be > 0",
-            ));
-        }
         self.to_runtime_config().map(|_| ())
     }
 }

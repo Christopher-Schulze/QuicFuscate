@@ -128,12 +128,6 @@ mode = "performance"
 
 # [fec]
 # mode = "auto"                # Options: "auto", "off"
-# window_excellent = 0         # window_* values are validated but have no effect today
-# window_good = 10
-# window_fair = 30
-# window_poor = 50
-# enable_partial = true        # false is rejected
-# enable_pid = true            # false is rejected
 # enable_hysteresis = true
 # enable_kalman = true
 # stream_every = 5             # Streaming emission period (packets), start value only

@@ -13,14 +13,6 @@ pub trait EngineFecMode {
 pub trait EngineFecSection {
     /// Returns true when the engine mode is adaptive rather than disabled.
     fn mode_is_auto(&self) -> bool;
-    /// Window size for excellent link quality.
-    fn window_excellent(&self) -> usize;
-    /// Window size for good link quality.
-    fn window_good(&self) -> usize;
-    /// Window size for fair link quality.
-    fn window_fair(&self) -> usize;
-    /// Window size for poor link quality.
-    fn window_poor(&self) -> usize;
     /// Whether mode hysteresis is enabled.
     fn enable_hysteresis(&self) -> bool;
     /// Whether Kalman smoothing is enabled.
@@ -72,44 +64,18 @@ impl FecConfig {
         windows
     }
 
-    fn product_windows<S: EngineFecSection>(section: &S) -> HashMap<FecMode, usize> {
-        let mut windows = Self::default_windows();
-        windows.insert(FecMode::Zero, 0);
-        if section.window_excellent() > 0 {
-            windows.insert(FecMode::Light, section.window_excellent());
-        }
-        windows.insert(FecMode::Normal, section.window_good().max(1));
-        windows.insert(FecMode::Medium, section.window_fair().max(section.window_good()).max(1));
-        windows.insert(FecMode::Strong, section.window_poor().max(1));
-        windows.insert(
-            FecMode::Extreme,
-            section.window_poor().saturating_mul(2).max(section.window_poor()).max(1),
-        );
-        windows.insert(FecMode::Ultra, 1024);
-        windows.insert(FecMode::Fountain, DEFAULT_FOUNTAIN_WINDOW);
-        windows.insert(FecMode::Streaming, section.window_fair().max(1));
-        windows
-    }
-
     /// Build FEC config from an engine-owned `[fec]` section.
     pub fn from_engine_section<S: EngineFecSection>(section: &S) -> Self {
-        let initial_mode = FecMode::Zero;
         Self {
             control_policy: if section.mode_is_auto() {
                 FecControlPolicy::Auto
             } else {
                 FecControlPolicy::Off
             },
-            window_sizes: Self::product_windows(section),
-            lambda: 0.15,
-            burst_window: 16,
             hysteresis: if section.enable_hysteresis() { 0.1 } else { 0.0 },
-            initial_mode,
-            force_on: false,
             kalman_enabled: section.enable_kalman(),
-            kalman_q: 0.001,
-            kalman_r: 0.01,
             configured_stream_every: Some(section.stream_every().max(1)),
+            ..Self::product_default()
         }
     }
 

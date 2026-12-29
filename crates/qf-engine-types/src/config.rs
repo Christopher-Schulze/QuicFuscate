@@ -25,7 +25,17 @@ use crate::{
 
 /// Keys of release 0.6.1 that never had an effect and are gone. A file that still
 /// contains them has to start.
-const REMOVED_KEYS: &[&str] = &["nat_traversal", "stealth.use_tls_cover"];
+const REMOVED_KEYS: &[&str] = &[
+    "nat_traversal",
+    "stealth.use_tls_cover",
+    "fec.initial_mode",
+    "fec.window_excellent",
+    "fec.window_good",
+    "fec.window_fair",
+    "fec.window_poor",
+    "fec.enable_partial",
+    "fec.enable_pid",
+];
 
 /// The file without its removed keys, or `None` if it has none.
 fn without_removed_keys(source: &str) -> Option<toml::Table> {
@@ -1773,7 +1783,7 @@ suppress_icmp_unreachable = true
         let config = EngineConfig::from_file(path).expect("canonical engine config parses");
         config.validate().expect("canonical engine config validates");
         assert_eq!(config.transport.traffic_analysis.chaff_size_bytes, 1280);
-        assert_eq!(config.fec.window_poor, 50);
+        assert_eq!(config.fec.stream_every, 5);
         assert_eq!(config.optimization.memory_pool_size, 67_108_864);
         assert!(config.telemetry.enabled);
         assert_eq!(config.audit.max_segments, 8);
@@ -1793,7 +1803,7 @@ suppress_icmp_unreachable = true
             decoded.transport.intelligent_traffic_analysis_ceiling,
             config.transport.intelligent_traffic_analysis_ceiling
         );
-        assert_eq!(decoded.fec.window_poor, config.fec.window_poor);
+        assert_eq!(decoded.fec.stream_every, config.fec.stream_every);
         assert_eq!(decoded.security.kill_switch, config.security.kill_switch);
         assert_eq!(
             decoded.security.memory_lock_failure_policy,
@@ -1821,10 +1831,11 @@ suppress_icmp_unreachable = true
     /// Keys without an effect must not keep a server from starting after an update.
     #[test]
     fn a_file_with_removed_keys_still_starts_and_keeps_its_other_values() {
-        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\n";
+        let source = "[connection]\nremote = \"127.0.0.1:4433\"\n\n[nat_traversal]\nenabled = true\nmode = \"roaming\"\nstun_servers = [\"203.0.113.1:3478\"]\n\n[stealth]\nmode = \"performance\"\nuse_tls_cover = true\n\n[fec]\nmode = \"off\"\ninitial_mode = \"auto\"\nwindow_excellent = 0\nwindow_good = 10\nwindow_fair = 30\nwindow_poor = 50\nenable_partial = true\nenable_pid = true\n";
         let config = EngineConfig::from_toml(source).expect("removed keys are ignored");
         assert_eq!(config.connection.remote, "127.0.0.1:4433");
         assert_eq!(config.stealth.mode, StealthMode::Performance);
+        assert_eq!(config.fec.mode, crate::FecMode::Off);
 
         let error = EngineConfig::from_toml(&format!("{source}[engine]\nunknown = true\n"))
             .expect_err("other unknown keys stay an error");
