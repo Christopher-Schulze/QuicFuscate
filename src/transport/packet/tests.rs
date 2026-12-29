@@ -235,7 +235,7 @@ fn authenticated_private_owner_selects_standard_then_private_by_packet_boundary(
 }
 
 #[test]
-fn private_epoch_update_requires_staged_authenticated_schedule() {
+fn private_epoch_update_requires_an_authenticated_schedule() {
     let mut crypto = CryptoContext::default();
     let standard_secret = [0x71u8; 32];
     crate::crypto::aead::KeyScheduleHooks::set_read_secret(
@@ -263,7 +263,8 @@ fn private_epoch_update_requires_staged_authenticated_schedule() {
             10,
         )
         .expect("private owner");
-    assert_eq!(crypto.stage_private_read_update(), Err(ConnectionError::KeyUpdateError));
+    // Without a schedule there is no next key, so the phase cannot change.
+    assert_eq!(crypto.follow_read_key_phase(11, true), Ok(false));
 }
 
 fn activated_private_machine(
@@ -377,8 +378,6 @@ fn private_epoch_update_roundtrips_after_authenticated_phase_transition() {
     assert_eq!(&first_incoming[first_aad..first_aad + first_len], b"epoch-one");
 
     assert!(sender.key_update_1rtt_write().expect("write update"));
-    receiver.stage_private_read_update().expect("stage read update");
-    assert_eq!(receiver.stage_private_read_update(), Err(ConnectionError::KeyUpdateError));
     let second = private_packet_for_test_with_phase(&sender, 11, true, b"epoch-two");
     let mut second_incoming = second;
     let (second_header, second_aad, second_len) =
@@ -386,8 +385,8 @@ fn private_epoch_update_roundtrips_after_authenticated_phase_transition() {
     assert!(second_header.key_phase);
     assert_eq!(&second_incoming[second_aad..second_aad + second_len], b"epoch-two");
     assert!(receiver
-        .commit_private_read_epoch(second_header.pkt_num, second_header.key_phase)
-        .expect("commit epoch two"));
+        .follow_read_key_phase(second_header.pkt_num, second_header.key_phase)
+        .expect("follow epoch two"));
 }
 
 #[test]
@@ -784,24 +783,7 @@ fn unprotect_requires_keys_for_encrypted_packets() {
 }
 
 #[test]
-fn read_key_window_retains_recent_generations() {
-    let mut crypto = CryptoContext::default();
-    let secret = [0x11u8; 32];
-    crate::crypto::aead::KeyScheduleHooks::set_read_secret(
-        &mut crypto,
-        crate::crypto::aead::Level::OneRTT,
-        crate::crypto::aead::Algorithm::AES128_GCM,
-        &secret,
-    )
-    .expect("valid read secret");
-    for _ in 0..(ONE_RTT_READ_KEY_WINDOW + 3) {
-        assert!(crypto.key_update_1rtt_read().expect("valid read key update"));
-    }
-    assert_eq!(crypto.previous_read_1rtt.len(), ONE_RTT_READ_KEY_WINDOW);
-}
-
-#[test]
-fn short_header_decrypt_falls_back_to_previous_read_key() {
+fn a_late_packet_opens_with_the_previous_read_key() {
     let mut crypto = CryptoContext::default();
     let secret = [0x42u8; 32];
     crate::crypto::aead::KeyScheduleHooks::set_read_secret(
@@ -845,7 +827,7 @@ fn short_header_decrypt_falls_back_to_previous_read_key() {
         encrypt_and_protect(&crypto, &mut packet[..total], hdr_len, pn, pn_len, PacketType::Short)
             .expect("seal");
 
-    assert!(crypto.key_update_1rtt_read().expect("valid read key update"));
+    assert!(crypto.follow_read_key_phase(9, true).expect("peer key update"));
 
     let mut incoming = packet[..used].to_vec();
     let (_hdr, aad_len, pt_len) =
@@ -862,7 +844,7 @@ fn data_aead_batch_seal_open_via_crypto_context() {
     let (seal, open) = select_packet_data_aead(&key, &iv);
     let crypto = CryptoContext {
         seal_1rtt: Some(Arc::new(seal)),
-        open_1rtt: Some(Arc::new(open)),
+        read_1rtt: Some(ReadKeys::new(Arc::new(open), false, 0)),
         ..CryptoContext::default()
     };
 
@@ -1165,8 +1147,8 @@ fn qftls_key_installer_replaces_and_clears_complete_packet_key_bundles() {
             snapshot.one_rtt.header_protection_owner,
             crate::qftls::PacketProtectionOwner::TransportStandard
         );
-        assert!(crypto.key_update_1rtt_read().expect("advance previous read generation"));
-        assert_eq!(crypto.previous_read_1rtt.len(), 1);
+        assert!(crypto.follow_read_key_phase(9, true).expect("peer key update"));
+        assert_eq!(crypto.read_generation_1rtt, 1);
     }
     let handshake_key = [0x31; 16];
     let handshake_iv = [0x32; 12];
@@ -1219,14 +1201,13 @@ fn qftls_key_installer_replaces_and_clears_complete_packet_key_bundles() {
         assert!(crypto.hp_handshake.is_some());
         assert!(crypto.hp_handshake_open.is_some());
         assert!(crypto.seal_1rtt.is_some());
-        assert!(crypto.open_1rtt.is_some());
+        assert!(crypto.read_1rtt.as_ref().is_some_and(|keys| !keys.key_phase()));
         assert!(crypto.hp_1rtt.is_some());
         assert!(crypto.hp_1rtt_open.is_some());
         assert!(crypto.read_secret_1rtt.is_none());
         assert!(crypto.write_secret_1rtt.is_none());
         assert_eq!(crypto.read_generation_1rtt, 0);
         assert_eq!(crypto.write_generation_1rtt, 0);
-        assert!(crypto.previous_read_1rtt.is_empty());
         let snapshot = crypto.packet_protection_snapshot();
         assert_eq!(
             snapshot.handshake.packet_aead_owner,
@@ -1250,14 +1231,13 @@ fn qftls_key_installer_replaces_and_clears_complete_packet_key_bundles() {
     assert!(crypto.hp_handshake.is_none());
     assert!(crypto.hp_handshake_open.is_none());
     assert!(crypto.seal_1rtt.is_none());
-    assert!(crypto.open_1rtt.is_none());
+    assert!(crypto.read_1rtt.is_none());
     assert!(crypto.hp_1rtt.is_none());
     assert!(crypto.hp_1rtt_open.is_none());
     assert!(crypto.read_secret_1rtt.is_none());
     assert!(crypto.write_secret_1rtt.is_none());
     assert_eq!(crypto.read_generation_1rtt, 0);
     assert_eq!(crypto.write_generation_1rtt, 0);
-    assert!(crypto.previous_read_1rtt.is_empty());
     let snapshot = crypto.packet_protection_snapshot();
     assert_eq!(
         snapshot.handshake.packet_aead_owner,

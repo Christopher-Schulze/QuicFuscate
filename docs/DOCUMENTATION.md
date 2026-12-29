@@ -2193,7 +2193,7 @@ ring calculates GHASH internally. The project has no own AES, GHASH, ChaCha20, P
 - The nonce is the 12-byte IV with the packet number XORed into its last 8 bytes. AEGIS-128L needs 16 bytes and gets 4 zero bytes at the end.
 - Initial, Handshake and Application data each have one send counter that only grows. Retry and key updates do not reset it. Only a new connection attempt does. This keeps every nonce unique per key.
 - A packet number above 2^62 - 1 stops sending with `AeadLimitReached`. It never wraps.
-- A key update derives a new payload key and keeps the header key. For late packets the last 4 receive keys stay available.
+- A key update derives a new payload key and keeps the header key. The key phase bit selects the one key that can open a packet: the current key, the previous one for late packets, or the next one, which is prepared in advance. The receiver moves to the next key only after a packet opened with it and then updates its own send key too. A forged packet therefore changes nothing and costs one failed decryption. The product does not start key updates by itself yet.
 - The AEAD functions keep no state. They do not detect a reused nonce. The connection must prevent it.
 
 Erasure: IVs, TLS exporter output, the private schedule root and QKey tokens are erased on drop. The AEGIS wrapper also erases its key. The ring wrappers erase only the IV, because ring gives no way to erase its key object. Some temporary copies during key derivation are not erased (TODO-681). Erasure of CPU registers is not claimed.

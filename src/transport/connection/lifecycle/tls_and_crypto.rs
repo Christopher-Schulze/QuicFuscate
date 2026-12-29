@@ -225,6 +225,9 @@ impl Connection {
         self.handshake_settled = tls_complete
             && self.peer_cids_validated
             && self.version_negotiation.peer_information_validated;
+        if self.handshake_settled {
+            self.prepare_next_read_key()?;
+        }
         Ok(())
     }
 

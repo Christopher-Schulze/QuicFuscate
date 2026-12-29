@@ -3,14 +3,12 @@ use crate::crypto::aead::{self as tls_aead, AeadOpen, AeadSeal};
 use crate::crypto::select_packet_data_aead;
 use crate::crypto::RingAesGcm128;
 use crate::error::ConnectionError;
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod private_selection;
-#[cfg(test)]
-pub(crate) use private_selection::PrivatePacketProtectionSelection;
 pub(crate) use private_selection::{
-    select_private_open_for_phase, select_private_packet_protection, select_private_seal,
+    select_open, select_private_packet_protection, select_private_seal,
+    PrivatePacketProtectionSelection, ReadKeys,
 };
 
 pub use qf_crypto::{TlsCoverCipherKind, TlsCoverInstallOutcome, TlsCoverKeyMaterial};
@@ -49,7 +47,6 @@ pub const MAX_PKT_NUM_LEN: usize = 4;
 pub const SAMPLE_LEN: usize = 16;
 pub(super) const AEAD_TAG_LEN: usize = 16;
 const MAX_QUIC_VARINT: u64 = 0x3fff_ffff_ffff_ffff;
-const PRIVATE_READ_EPOCH_WINDOW: usize = 4;
 
 #[inline]
 fn checked_usize_add(left: usize, right: usize) -> Result<usize, ConnectionError> {
@@ -268,18 +265,12 @@ pub(crate) fn unprotect_and_decrypt_1rtt(
         largest_pn_hint,
         Some((hdr, pn_off)),
     )?;
-    let aead = select_private_open_for_phase(
-        Some(&keys.open),
-        keys.private_open.as_ref(),
-        keys.private_next_open.as_ref(),
-        &keys.private_previous_read,
-        hdr.pkt_num,
+    let aead = select_open(
+        Some(&keys.read),
+        keys.private_read.as_ref(),
         keys.private_read_boundary,
+        hdr.pkt_num,
         hdr.key_phase,
-        keys.private_read_key_phase,
-        !keys.private_read_key_phase,
-        keys.private_read_start,
-        keys.private_read_update_pending,
     )?;
     let plaintext_len =
         decrypt_payload_plaintext_len(buf, hdr.pkt_num, hdr.pkt_num_len, aad_len, aead)?;
@@ -359,40 +350,6 @@ pub fn unprotect_and_decrypt_parsed(
         PacketType::Short => {
             let hp_1rtt = crypto.hp_1rtt_open.as_deref().or(crypto.hp_1rtt.as_deref());
             let hp = hp_1rtt.ok_or(ConnectionError::Done)?;
-            if crypto.private_open_1rtt.is_none() {
-                let mut candidates: Vec<&dyn tls_aead::AeadOpen> = Vec::new();
-                if let Some(aead) = crypto.open_1rtt.as_deref() {
-                    candidates.push(aead as &dyn tls_aead::AeadOpen);
-                }
-                for previous in &crypto.previous_read_1rtt {
-                    candidates.push(&*previous.open as &dyn tls_aead::AeadOpen);
-                }
-                if candidates.is_empty() {
-                    return Err(ConnectionError::Done);
-                }
-                let original = if candidates.len() > 1 { Some(buf.to_vec()) } else { None };
-                let mut last_error = ConnectionError::CryptoError("crypto failure".into());
-                for (index, aead) in candidates.into_iter().enumerate() {
-                    if index > 0 {
-                        if let Some(original) = original.as_ref() {
-                            buf.copy_from_slice(original);
-                        }
-                    }
-                    let pre = if index == 0 { Some((hdr.clone(), pn_off)) } else { None };
-                    match unprotect_and_decrypt_with_key(
-                        hp,
-                        aead,
-                        buf,
-                        short_dcid_len,
-                        largest_pn_hint,
-                        pre,
-                    ) {
-                        Ok(value) => return Ok(value),
-                        Err(error) => last_error = error,
-                    }
-                }
-                return Err(last_error);
-            }
             let (hdr, aad_len) = unprotect_header_with_key(
                 hp,
                 buf,
@@ -400,20 +357,12 @@ pub fn unprotect_and_decrypt_parsed(
                 largest_pn_hint,
                 Some((hdr, pn_off)),
             )?;
-            let previous_private =
-                crypto.private_previous_read_1rtt.iter().cloned().collect::<Vec<_>>();
-            let aead = select_private_open_for_phase(
-                crypto.open_1rtt.as_ref(),
-                crypto.private_open_1rtt.as_ref(),
-                crypto.private_next_open_1rtt.as_ref(),
-                &previous_private,
-                hdr.pkt_num,
+            let aead = select_open(
+                crypto.read_1rtt.as_ref(),
+                crypto.private_read_1rtt.as_ref(),
                 crypto.private_read_boundary_1rtt,
+                hdr.pkt_num,
                 hdr.key_phase,
-                crypto.private_read_key_phase_1rtt,
-                !crypto.private_read_key_phase_1rtt,
-                crypto.private_read_start_1rtt,
-                crypto.private_read_update_pending_1rtt,
             )?;
             let payload_len = buf.len().saturating_sub(aad_len);
             let plaintext_len = match decrypt_payload_plaintext_len(
@@ -783,13 +732,17 @@ pub fn open_data_aead_batch(
     crypto: &CryptoContext,
     items: &mut [tls_aead::AeadOpenItem<'_>],
 ) -> Result<(), ConnectionError> {
-    if crypto.private_open_1rtt.is_some() {
+    if crypto.private_read_1rtt.is_some() {
         return Err(ConnectionError::InvalidState);
     }
-    let open =
-        crypto.open_1rtt.as_deref().or(crypto.open_0rtt.as_ref()).ok_or_else(|| {
-            ConnectionError::TlsError("missing AEAD opener for batch open".into())
-        })?;
+    let open = crypto
+        .read_1rtt
+        .as_ref()
+        .map(|keys| &*keys.current)
+        .or(crypto.open_0rtt.as_ref())
+        .ok_or_else(|| {
+        ConnectionError::TlsError("missing AEAD opener for batch open".into())
+    })?;
     open.open_batch(items)
 }
 
@@ -915,19 +868,6 @@ pub fn encrypt_packet(
     Ok(ciphertext_len)
 }
 
-const ONE_RTT_READ_KEY_WINDOW: usize = 4;
-
-struct PreviousRead1RttKey {
-    open: Arc<crate::crypto::PacketAeadOpen>,
-}
-
-#[derive(Clone)]
-pub(crate) struct PreviousPrivateReadEpoch {
-    pub(crate) open: Arc<crate::crypto::PacketAeadOpen>,
-    pub(crate) start_packet_number: u64,
-    pub(crate) key_phase: bool,
-}
-
 /// Lock-free 1-RTT crypto keys for the data-plane hot path.
 ///
 /// Stored in `ArcSwapOption<OneRttCrypto>` on `Connection`. The hot path
@@ -936,22 +876,17 @@ pub(crate) struct PreviousPrivateReadEpoch {
 pub(crate) struct OneRttCrypto {
     /// 1-RTT seal (encrypt) key.
     pub(crate) seal: Arc<crate::crypto::PacketAeadSeal>,
-    /// 1-RTT open (decrypt) key.
-    pub(crate) open: Arc<crate::crypto::PacketAeadOpen>,
+    /// 1-RTT open (decrypt) keys.
+    pub(crate) read: ReadKeys,
     /// Header protector for outgoing 1-RTT packets.
     pub(crate) hp_seal: Arc<dyn HeaderProtector + Send + Sync>,
     /// Header protector for incoming 1-RTT packets.
     pub(crate) hp_open: Arc<dyn HeaderProtector + Send + Sync>,
     /// Optional private payload owner selected only after the decoded PN boundary.
     pub(crate) private_seal: Option<Arc<crate::crypto::PacketAeadSeal>>,
-    pub(crate) private_open: Option<Arc<crate::crypto::PacketAeadOpen>>,
-    pub(crate) private_next_open: Option<Arc<crate::crypto::PacketAeadOpen>>,
-    pub(crate) private_previous_read: Vec<PreviousPrivateReadEpoch>,
+    pub(crate) private_read: Option<ReadKeys>,
     pub(crate) private_write_boundary: Option<u64>,
     pub(crate) private_read_boundary: Option<u64>,
-    pub(crate) private_read_start: Option<u64>,
-    pub(crate) private_read_key_phase: bool,
-    pub(crate) private_read_update_pending: bool,
 }
 
 /// Per-connection cryptographic state (AEAD keys, HP keys, TLS Cover cipher, CryptoStreams).
@@ -965,8 +900,8 @@ pub struct CryptoContext {
     pub open_handshake: Option<Box<dyn crate::crypto::aead::AeadOpen + Send + Sync>>,
     /// AEAD open (decrypt) key for 0-RTT packets (forked data-plane AEAD contract under the explicit full-fork assumption).
     pub(crate) open_0rtt: Option<crate::crypto::PacketAeadOpen>,
-    /// AEAD open (decrypt) key for 1-RTT packets (forked data-plane AEAD contract under the explicit full-fork assumption).
-    pub(crate) open_1rtt: Option<Arc<crate::crypto::PacketAeadOpen>>,
+    /// AEAD open (decrypt) keys for 1-RTT packets.
+    pub(crate) read_1rtt: Option<ReadKeys>,
     /// AEAD seal (encrypt) key for Initial packets.
     pub seal_initial: Option<Box<dyn crate::crypto::aead::AeadSeal + Send + Sync>>,
     /// AEAD seal (encrypt) key for Handshake packets.
@@ -977,19 +912,12 @@ pub struct CryptoContext {
     pub(crate) seal_1rtt: Option<Arc<crate::crypto::PacketAeadSeal>>,
     /// Optional negotiated private 1-RTT payload sealer. Header protection remains standard.
     pub(crate) private_seal_1rtt: Option<Arc<crate::crypto::PacketAeadSeal>>,
-    /// Optional negotiated private 1-RTT payload opener. Header protection remains standard.
-    pub(crate) private_open_1rtt: Option<Arc<crate::crypto::PacketAeadOpen>>,
-    /// Next authenticated private read epoch, derived but not committed until a valid packet
-    /// authenticates under its new key phase.
-    pub(crate) private_next_open_1rtt: Option<Arc<crate::crypto::PacketAeadOpen>>,
+    /// Optional negotiated private 1-RTT payload openers. Header protection remains standard.
+    pub(crate) private_read_1rtt: Option<ReadKeys>,
     /// Locally committed standard-to-private write boundary.
     pub(crate) private_write_boundary_1rtt: Option<u64>,
     /// Peer committed standard-to-private read boundary.
     pub(crate) private_read_boundary_1rtt: Option<u64>,
-    /// Current private read epoch start packet number and key phase.
-    pub(crate) private_read_start_1rtt: Option<u64>,
-    pub(crate) private_read_key_phase_1rtt: bool,
-    pub(crate) private_read_update_pending_1rtt: bool,
     /// Header protection key for outgoing Initial packets.
     pub hp_initial: Option<Box<dyn HeaderProtector + Send + Sync>>,
     /// Header protection key for outgoing Handshake packets.
@@ -1022,8 +950,6 @@ pub struct CryptoContext {
     private_read_epoch: u32,
     /// Whether 0-RTT early data is enabled for this context.
     pub zero_rtt_enabled: bool,
-    previous_read_1rtt: VecDeque<PreviousRead1RttKey>,
-    pub(crate) private_previous_read_1rtt: VecDeque<PreviousPrivateReadEpoch>,
     tls_cover_cipher: qf_crypto::TlsCoverCipherState,
     /// TLS Cover write sequence number.
     pub tls_cover_write_seq: u64,

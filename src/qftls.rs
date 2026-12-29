@@ -458,12 +458,12 @@ pub trait QuicTlsKeyInstaller: Send + Sync {
     fn install_one_rtt_keys(&self, keys: QuicTlsOneRttKeys);
     /// Return whether both directional 1-RTT packet keys are installed.
     fn has_one_rtt_keys(&self) -> bool;
-    /// Attempt a transport-secret-backed read-key update.
-    fn key_update_1rtt_read(&self) -> Result<bool, ConnectionError>;
+    /// Prepare the next read key from a transport-owned secret; `false` without one.
+    fn prepare_next_1rtt_read_key(&self) -> Result<bool, ConnectionError>;
     /// Attempt a transport-secret-backed write-key update.
     fn key_update_1rtt_write(&self) -> Result<bool, ConnectionError>;
-    /// Install the next rustls-provided read key.
-    fn rotate_1rtt_read_keypair(
+    /// Install the next rustls-provided read key without using it yet.
+    fn set_next_1rtt_read_key(
         &self,
         open: Box<dyn qf_crypto::aead::AeadOpen + Send + Sync>,
     ) -> Result<(), ConnectionError>;
@@ -566,22 +566,16 @@ pub trait QuicTlsProvider: Send + Sync {
     fn set_peer_transport_params(&mut self, params: &[u8]) -> Result<(), ConnectionError>;
     /// Returns authenticated peer transport parameters once rustls exposes them.
     fn peer_quic_transport_params(&self) -> Option<Vec<u8>>;
-    /// Initiate key update
-    fn key_update(&mut self, installer: &dyn QuicTlsKeyInstaller) -> Result<(), ConnectionError>;
-    /// Advance read-side 1-RTT keys only.
-    fn key_update_read(
+    /// Prepare the read key that follows the current one, without using it yet.
+    fn prepare_next_read_key(
         &mut self,
         installer: &dyn QuicTlsKeyInstaller,
-    ) -> Result<(), ConnectionError> {
-        self.key_update(installer)
-    }
+    ) -> Result<(), ConnectionError>;
     /// Advance write-side 1-RTT keys only.
     fn key_update_write(
         &mut self,
         installer: &dyn QuicTlsKeyInstaller,
-    ) -> Result<(), ConnectionError> {
-        self.key_update(installer)
-    }
+    ) -> Result<(), ConnectionError>;
     /// Get provider name (for debugging)
     fn provider_name(&self) -> &str;
     /// Check if provider supports ClientHello override through cover/mimicry layer.
@@ -1027,14 +1021,11 @@ impl QuicTlsProvider for CombinedProvider {
     fn peer_quic_transport_params(&self) -> Option<Vec<u8>> {
         self.rustls.peer_quic_transport_params()
     }
-    fn key_update(&mut self, installer: &dyn QuicTlsKeyInstaller) -> Result<(), ConnectionError> {
-        self.rustls.key_update(installer)
-    }
-    fn key_update_read(
+    fn prepare_next_read_key(
         &mut self,
         installer: &dyn QuicTlsKeyInstaller,
     ) -> Result<(), ConnectionError> {
-        self.rustls.key_update_read(installer)
+        self.rustls.prepare_next_read_key(installer)
     }
     fn key_update_write(
         &mut self,
@@ -1285,14 +1276,11 @@ impl QuicTlsProvider for RustlsProvider {
     fn peer_quic_transport_params(&self) -> Option<Vec<u8>> {
         self.0.peer_quic_transport_params()
     }
-    fn key_update(&mut self, installer: &dyn QuicTlsKeyInstaller) -> Result<(), ConnectionError> {
-        self.0.key_update(installer)
-    }
-    fn key_update_read(
+    fn prepare_next_read_key(
         &mut self,
         installer: &dyn QuicTlsKeyInstaller,
     ) -> Result<(), ConnectionError> {
-        self.0.key_update_read(installer)
+        self.0.prepare_next_read_key(installer)
     }
     fn key_update_write(
         &mut self,
@@ -1394,7 +1382,7 @@ pub fn bench_standard_one_rtt_key_bundles(
             .expect("benchmark negotiated suite");
         QuicTlsOneRttKeys {
             seal: context.seal_1rtt.take().expect("benchmark seal key"),
-            open: context.open_1rtt.take().expect("benchmark open key"),
+            open: context.read_1rtt.take().expect("benchmark open key").current,
             hp_seal: context.hp_1rtt.take().expect("benchmark seal HP key"),
             hp_open: context.hp_1rtt_open.take().expect("benchmark open HP key"),
             standard_cipher_suite,

@@ -713,7 +713,8 @@ fn assert_live_rustls_handshake(mut profile: TlsProfile, expected_suite: Standar
     }
 
     let client_seal = client_keys.read().seal_1rtt.clone().expect("client rustls seal owner");
-    let server_open = server_keys.read().open_1rtt.clone().expect("server rustls open owner");
+    let server_open =
+        server_keys.read().read_1rtt.clone().expect("server rustls open owner").current;
     let plaintext = b"runtime-owner-proof";
     let mut packet = vec![0u8; plaintext.len() + 16];
     packet[..plaintext.len()].copy_from_slice(plaintext);
@@ -727,9 +728,11 @@ fn assert_live_rustls_handshake(mut profile: TlsProfile, expected_suite: Standar
     assert_eq!(&packet[..opened], plaintext);
 
     client.key_update_write(&client_keys).expect("client rustls write-key update");
-    server.key_update_read(&server_keys).expect("server rustls read-key update");
+    server.prepare_next_read_key(&server_keys).expect("server rustls next read key");
+    assert!(server_keys.write().follow_read_key_phase(8, true).expect("follow the update"));
     let client_seal = client_keys.read().seal_1rtt.clone().expect("updated client seal owner");
-    let server_open = server_keys.read().open_1rtt.clone().expect("updated server open owner");
+    let server_open =
+        server_keys.read().read_1rtt.clone().expect("updated server open owner").current;
     packet[..plaintext.len()].copy_from_slice(plaintext);
     client_seal
         .seal_with_u64_counter(8, b"authenticated-header", &mut packet, plaintext.len(), None)

@@ -1392,18 +1392,50 @@ impl Connection {
         }
     }
 
-    pub(super) fn try_advance_read_keys(&mut self) -> Result<bool, crate::error::ConnectionError> {
-        if let Some(provider) = self.tls_provider.as_mut() {
-            provider.key_update_read(&*self.crypto)?;
-            // The rustls provider rotated the transport-owned read key through the installer.
-            // Sync the lock-free ArcSwap so the hot path picks up the new key.
-            self.sync_1rtt();
-            return Ok(true);
+    /// Have the next read key ready before the peer starts to use it.
+    pub(super) fn prepare_next_read_key(&mut self) -> Result<(), crate::error::ConnectionError> {
+        if !self.crypto.read().needs_next_read_key() {
+            return Ok(());
         }
-        let updated = self.crypto.write().key_update_1rtt_read()?;
-        if updated {
-            self.sync_1rtt();
+        match self.tls_provider.as_mut() {
+            Some(provider) => provider.prepare_next_read_key(&*self.crypto)?,
+            None => {
+                self.crypto.write().prepare_next_1rtt_read_key()?;
+            }
         }
-        Ok(updated)
+        self.sync_1rtt();
+        Ok(())
+    }
+
+    /// Follow a key update of the peer, proven by a packet that opened with the
+    /// next key, and answer with an update of our own (RFC 9001 section 6.2).
+    #[inline(always)]
+    pub(super) fn follow_peer_key_phase(
+        &mut self,
+        packet_number: u64,
+        key_phase: bool,
+    ) -> Result<(), crate::error::ConnectionError> {
+        // Every packet gets here, and only an update needs the lock.
+        let unchanged = self.crypto_1rtt.load().as_ref().is_some_and(|keys| {
+            let active = keys
+                .private_read
+                .as_ref()
+                .filter(|_| keys.private_read_boundary.is_some_and(|start| packet_number >= start))
+                .unwrap_or(&keys.read);
+            active.key_phase() == key_phase
+        });
+        if unchanged || !self.crypto.write().follow_read_key_phase(packet_number, key_phase)? {
+            return Ok(());
+        }
+        self.prepare_next_read_key()?;
+        let behind = {
+            let crypto = self.crypto.read();
+            crypto.write_generation_1rtt < crypto.read_generation_1rtt
+        };
+        if behind {
+            self.key_update()?;
+        }
+        self.sync_1rtt();
+        Ok(())
     }
 }

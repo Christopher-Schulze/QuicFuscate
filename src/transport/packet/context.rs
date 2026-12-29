@@ -78,14 +78,14 @@ impl CryptoContext {
             return Err(ConnectionError::InvalidState);
         }
         if self.seal_1rtt.is_none()
-            || self.open_1rtt.is_none()
+            || self.read_1rtt.is_none()
             || self.hp_1rtt.is_none()
             || self.hp_1rtt_open.is_none()
         {
             return Err(ConnectionError::InvalidState);
         }
         if self.private_seal_1rtt.is_some()
-            || self.private_open_1rtt.is_some()
+            || self.private_read_1rtt.is_some()
             || self.private_write_boundary_1rtt.is_some()
             || self.private_read_boundary_1rtt.is_some()
         {
@@ -107,20 +107,16 @@ impl CryptoContext {
         let (_, private_open) =
             qf_crypto::select_private_packet_data_aead(family, read_key, read_iv)?;
         self.private_seal_1rtt = Some(Arc::new(private_seal));
-        self.private_open_1rtt = Some(Arc::new(private_open));
-        self.private_next_open_1rtt = None;
+        self.private_read_1rtt =
+            Some(ReadKeys::new(Arc::new(private_open), initial_read_key_phase, read_boundary));
         self.private_write_boundary_1rtt = Some(write_boundary);
         self.private_read_boundary_1rtt = Some(read_boundary);
-        self.private_read_start_1rtt = Some(read_boundary);
-        self.private_read_key_phase_1rtt = initial_read_key_phase;
-        self.private_read_update_pending_1rtt = false;
-        self.private_previous_read_1rtt.clear();
         self.private_epoch_schedule = schedule;
         self.private_write_direction = write_direction;
         self.private_read_direction = read_direction;
         self.private_write_epoch = 1;
         self.private_read_epoch = 1;
-        self.private_read_update_pending_1rtt = false;
+        self.prepare_next_private_read()?;
         self.packet_protection.one_rtt.packet_aead_owner =
             crate::qftls::PacketProtectionOwner::PrivateAdvanced;
         Ok(())
@@ -128,14 +124,9 @@ impl CryptoContext {
 
     fn clear_private_1rtt(&mut self) {
         self.private_seal_1rtt = None;
-        self.private_open_1rtt = None;
-        self.private_next_open_1rtt = None;
+        self.private_read_1rtt = None;
         self.private_write_boundary_1rtt = None;
         self.private_read_boundary_1rtt = None;
-        self.private_read_start_1rtt = None;
-        self.private_read_key_phase_1rtt = false;
-        self.private_read_update_pending_1rtt = false;
-        self.private_previous_read_1rtt.clear();
         self.private_epoch_schedule = None;
         self.private_write_direction = None;
         self.private_read_direction = None;
@@ -313,7 +304,7 @@ impl CryptoContext {
         let (key, iv) = derive_key_iv(secret)?;
         let (_, open) = standard_aes128_gcm(&key, &iv)?;
         let hp_key = derive_hp_key(secret)?;
-        self.open_1rtt = Some(Arc::new(open));
+        self.read_1rtt = Some(ReadKeys::new(Arc::new(open), false, 0));
         self.hp_1rtt_open = Some(Arc::new(crate::crypto::RingAesHp::from_key(&hp_key)?));
         self.refresh_compatibility_one_rtt_snapshot();
         Ok(())
@@ -352,7 +343,7 @@ impl CryptoContext {
 
     fn refresh_compatibility_one_rtt_snapshot(&mut self) {
         if self.private_seal_1rtt.is_some()
-            && self.private_open_1rtt.is_some()
+            && self.private_read_1rtt.is_some()
             && self.private_write_boundary_1rtt.is_some()
             && self.private_read_boundary_1rtt.is_some()
         {
@@ -360,7 +351,7 @@ impl CryptoContext {
                 crate::qftls::PacketProtectionOwner::PrivateAdvanced;
             return;
         }
-        let owner = if self.open_1rtt.is_some()
+        let owner = if self.read_1rtt.is_some()
             && self.seal_1rtt.is_some()
             && self.hp_1rtt.is_some()
             && self.hp_1rtt_open.is_some()
@@ -391,20 +382,6 @@ impl CryptoContext {
             header_protection_owner: owner,
             standard_cipher_suite: Some(crate::qftls::StandardCipherSuite::Aes128GcmSha256),
         };
-    }
-
-    fn push_previous_read_key(&mut self, open: Arc<crate::crypto::PacketAeadOpen>) {
-        self.previous_read_1rtt.push_back(PreviousRead1RttKey { open });
-        while self.previous_read_1rtt.len() > ONE_RTT_READ_KEY_WINDOW {
-            let _ = self.previous_read_1rtt.pop_front();
-        }
-    }
-
-    fn push_previous_private_read_epoch(&mut self, epoch: PreviousPrivateReadEpoch) {
-        self.private_previous_read_1rtt.push_back(epoch);
-        while self.private_previous_read_1rtt.len() > PRIVATE_READ_EPOCH_WINDOW {
-            let _ = self.private_previous_read_1rtt.pop_front();
-        }
     }
 
     fn derive_private_read_epoch(
@@ -443,73 +420,74 @@ impl CryptoContext {
         Ok(Arc::new(seal))
     }
 
-    pub(super) fn stage_private_read_update(&mut self) -> Result<(), ConnectionError> {
-        if self.private_open_1rtt.is_none() {
+    /// Keep the next private read key ready. Without a schedule there is none.
+    fn prepare_next_private_read(&mut self) -> Result<(), ConnectionError> {
+        if self.private_epoch_schedule.is_none() {
             return Ok(());
         }
-        if self.private_read_update_pending_1rtt {
-            return Err(ConnectionError::KeyUpdateError);
-        }
-        let next_epoch =
+        let epoch =
             self.private_read_epoch.checked_add(1).ok_or(ConnectionError::KeyUpdateError)?;
-        let next = self.derive_private_read_epoch(next_epoch)?;
-        self.private_next_open_1rtt = Some(next);
-        self.private_read_update_pending_1rtt = true;
+        let next = self.derive_private_read_epoch(epoch)?;
+        if let Some(keys) = self.private_read_1rtt.as_mut() {
+            keys.next = Some(next);
+        }
         Ok(())
     }
 
-    /// Commit a private read epoch only after a packet authenticated with the new key phase.
-    pub(crate) fn commit_private_read_epoch(
+    /// Follow a key update of the peer. Call it only for a packet that has been
+    /// opened. Returns whether the read key changed.
+    pub(crate) fn follow_read_key_phase(
         &mut self,
         packet_number: u64,
         key_phase: bool,
     ) -> Result<bool, ConnectionError> {
-        let Some(current_start) = self.private_read_start_1rtt else {
-            return Ok(false);
-        };
-        let Some(current) = self.private_open_1rtt.as_ref() else {
-            return Ok(false);
-        };
-        if packet_number < current_start || key_phase == self.private_read_key_phase_1rtt {
+        let private = select_private_packet_protection(
+            packet_number,
+            self.private_read_boundary_1rtt,
+            self.private_read_1rtt.is_some(),
+        ) == PrivatePacketProtectionSelection::Advanced;
+        let keys = if private { &mut self.private_read_1rtt } else { &mut self.read_1rtt };
+        if !keys.as_mut().is_some_and(|keys| keys.follow(packet_number, key_phase)) {
             return Ok(false);
         }
-        if !self.private_read_update_pending_1rtt {
-            return Err(ConnectionError::KeyUpdateError);
+        self.read_generation_1rtt = self.read_generation_1rtt.saturating_add(1);
+        if private {
+            self.private_read_epoch = self.private_read_epoch.saturating_add(1);
+            self.prepare_next_private_read()?;
+        } else if let Some(secret) = self.read_secret_1rtt.take() {
+            let secret = crate::crypto::kdf::derive_next_secret(secret.as_slice())?;
+            self.read_secret_1rtt =
+                Some(crate::secret::SecretBytes::new(secret, "tls_1rtt_read_secret"));
         }
-        let next = self.private_next_open_1rtt.clone().ok_or(ConnectionError::KeyUpdateError)?;
-        let next_epoch =
-            self.private_read_epoch.checked_add(1).ok_or(ConnectionError::KeyUpdateError)?;
-        let next_next = self.derive_private_read_epoch(
-            next_epoch.checked_add(1).ok_or(ConnectionError::KeyUpdateError)?,
-        )?;
-        let previous = PreviousPrivateReadEpoch {
-            open: current.clone(),
-            start_packet_number: current_start,
-            key_phase: self.private_read_key_phase_1rtt,
-        };
-        self.push_previous_private_read_epoch(previous);
-        self.private_open_1rtt = Some(next);
-        self.private_next_open_1rtt = Some(next_next);
-        self.private_read_epoch = next_epoch;
-        self.private_read_start_1rtt = Some(packet_number);
-        self.private_read_key_phase_1rtt = key_phase;
-        self.private_read_update_pending_1rtt = false;
         Ok(true)
     }
 
-    /// Rotates the 1-RTT read key, pushing the old key into the read window.
-    pub fn rotate_1rtt_read_keypair(
+    /// Whether the standard read key has no successor yet.
+    pub(crate) fn needs_next_read_key(&self) -> bool {
+        self.read_1rtt.as_ref().is_some_and(|keys| keys.next.is_none())
+    }
+
+    /// Install the next standard read key.
+    pub fn set_next_1rtt_read_key(
         &mut self,
         open: Box<dyn crate::crypto::aead::AeadOpen + Send + Sync>,
     ) -> Result<(), ConnectionError> {
-        self.stage_private_read_update()?;
-        if let Some(prev_open) = self.open_1rtt.take() {
-            self.push_previous_read_key(prev_open);
-        }
-        self.open_1rtt = Some(Arc::new(crate::crypto::PacketAeadOpen::dynamic(open)));
-        self.read_generation_1rtt = self.read_generation_1rtt.saturating_add(1);
-        self.read_secret_1rtt = None;
+        let keys = self.read_1rtt.as_mut().ok_or(ConnectionError::KeyUpdateError)?;
+        keys.next = Some(Arc::new(crate::crypto::PacketAeadOpen::dynamic(open)));
         Ok(())
+    }
+
+    /// Derive the next read key from the transport-owned secret. Returns `false`
+    /// if rustls owns the keys.
+    pub fn prepare_next_1rtt_read_key(&mut self) -> Result<bool, ConnectionError> {
+        let (Some(keys), Some(secret)) = (self.read_1rtt.as_mut(), self.read_secret_1rtt.as_ref())
+        else {
+            return Ok(false);
+        };
+        let next = crate::crypto::kdf::derive_next_secret(secret.as_slice())?;
+        let (key, iv) = derive_key_iv(&next)?;
+        keys.next = Some(Arc::new(standard_aes128_gcm(&key, &iv)?.1));
+        Ok(true)
     }
 
     /// Rotates the 1-RTT write key, replacing the current sealer.
@@ -532,24 +510,6 @@ impl CryptoContext {
         self.write_generation_1rtt = self.write_generation_1rtt.saturating_add(1);
         self.write_secret_1rtt = None;
         Ok(())
-    }
-
-    /// Derives the next 1-RTT read secret and rotates the opener.
-    pub fn key_update_1rtt_read(&mut self) -> Result<bool, ConnectionError> {
-        let Some(cur) = self.read_secret_1rtt.clone() else {
-            return Ok(false);
-        };
-        self.stage_private_read_update()?;
-        let next = crate::crypto::kdf::derive_next_secret(cur.as_slice())?;
-        let (key, iv) = derive_key_iv(&next)?;
-        let (_, open) = standard_aes128_gcm(&key, &iv)?;
-        if let Some(prev_open) = self.open_1rtt.take() {
-            self.push_previous_read_key(prev_open);
-        }
-        self.open_1rtt = Some(Arc::new(open));
-        self.read_secret_1rtt = Some(crate::secret::SecretBytes::new(next, "tls_1rtt_read_secret"));
-        self.read_generation_1rtt = self.read_generation_1rtt.saturating_add(1);
-        Ok(true)
     }
 
     /// Derives the next 1-RTT write secret and rotates the sealer.
@@ -577,13 +537,6 @@ impl CryptoContext {
         self.write_generation_1rtt = self.write_generation_1rtt.saturating_add(1);
         Ok(true)
     }
-
-    /// Backwards-compatible helper for call sites that still update both directions together.
-    pub fn key_update_1rtt(&mut self) -> Result<bool, ConnectionError> {
-        let write = self.key_update_1rtt_write()?;
-        let read = self.key_update_1rtt_read()?;
-        Ok(write || read)
-    }
 }
 
 impl crate::qftls::QuicTlsKeyInstaller for parking_lot::RwLock<CryptoContext> {
@@ -594,7 +547,7 @@ impl crate::qftls::QuicTlsKeyInstaller for parking_lot::RwLock<CryptoContext> {
         crypto.hp_handshake = None;
         crypto.hp_handshake_open = None;
         crypto.seal_1rtt = None;
-        crypto.open_1rtt = None;
+        crypto.read_1rtt = None;
         crypto.hp_1rtt = None;
         crypto.hp_1rtt_open = None;
         crypto.clear_zero_rtt_keys();
@@ -603,7 +556,6 @@ impl crate::qftls::QuicTlsKeyInstaller for parking_lot::RwLock<CryptoContext> {
         crypto.write_secret_1rtt = None;
         crypto.read_generation_1rtt = 0;
         crypto.write_generation_1rtt = 0;
-        crypto.previous_read_1rtt.clear();
         crypto.packet_protection.handshake =
             crate::qftls::PacketProtectionLevelSnapshot::uninstalled();
         crypto.packet_protection.one_rtt =
@@ -668,7 +620,7 @@ impl crate::qftls::QuicTlsKeyInstaller for parking_lot::RwLock<CryptoContext> {
             }
         }
         crypto.seal_1rtt = Some(keys.seal);
-        crypto.open_1rtt = Some(keys.open);
+        crypto.read_1rtt = Some(ReadKeys::new(keys.open, false, 0));
         crypto.hp_1rtt = Some(keys.hp_seal);
         crypto.hp_1rtt_open = Some(keys.hp_open);
         crypto.clear_private_1rtt();
@@ -676,7 +628,6 @@ impl crate::qftls::QuicTlsKeyInstaller for parking_lot::RwLock<CryptoContext> {
         crypto.write_secret_1rtt = None;
         crypto.read_generation_1rtt = 0;
         crypto.write_generation_1rtt = 0;
-        crypto.previous_read_1rtt.clear();
         crypto.packet_protection.one_rtt = crate::qftls::PacketProtectionLevelSnapshot {
             packet_aead_owner: crate::qftls::PacketProtectionOwner::RustlsStandard,
             header_protection_owner: crate::qftls::PacketProtectionOwner::RustlsStandard,
@@ -688,24 +639,24 @@ impl crate::qftls::QuicTlsKeyInstaller for parking_lot::RwLock<CryptoContext> {
     fn has_one_rtt_keys(&self) -> bool {
         let crypto = self.read();
         crypto.seal_1rtt.is_some()
-            && crypto.open_1rtt.is_some()
+            && crypto.read_1rtt.is_some()
             && crypto.hp_1rtt.is_some()
             && crypto.hp_1rtt_open.is_some()
     }
 
-    fn key_update_1rtt_read(&self) -> Result<bool, ConnectionError> {
-        self.write().key_update_1rtt_read()
+    fn prepare_next_1rtt_read_key(&self) -> Result<bool, ConnectionError> {
+        self.write().prepare_next_1rtt_read_key()
     }
 
     fn key_update_1rtt_write(&self) -> Result<bool, ConnectionError> {
         self.write().key_update_1rtt_write()
     }
 
-    fn rotate_1rtt_read_keypair(
+    fn set_next_1rtt_read_key(
         &self,
         open: Box<dyn qf_crypto::aead::AeadOpen + Send + Sync>,
     ) -> Result<(), ConnectionError> {
-        self.write().rotate_1rtt_read_keypair(open)
+        self.write().set_next_1rtt_read_key(open)
     }
 
     fn rotate_1rtt_write_keypair(
@@ -768,7 +719,7 @@ impl crate::crypto::aead::KeyScheduleHooks for CryptoContext {
                 self.read_secret_1rtt =
                     Some(crate::secret::SecretBytes::new(secret.to_vec(), "tls_1rtt_read_secret"));
                 self.read_generation_1rtt = 0;
-                self.previous_read_1rtt.clear();
+                self.prepare_next_1rtt_read_key()?;
             }
         }
         Ok(())

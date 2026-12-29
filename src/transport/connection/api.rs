@@ -915,6 +915,7 @@ impl Connection {
         });
         {
             let mut crypto = self.crypto.write();
+            let read_key_phase = crypto.read_1rtt.as_ref().is_some_and(|keys| keys.key_phase());
             crypto.install_authenticated_private_1rtt_with_schedule(
                 family,
                 write_material.key.as_slice(),
@@ -926,7 +927,7 @@ impl Connection {
                 Some(schedule),
                 Some(write_direction),
                 Some(read_direction),
-                self.key_phase,
+                read_key_phase,
             )?;
         }
         self.refresh_short_header_tag_reserve();

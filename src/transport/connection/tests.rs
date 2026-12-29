@@ -2889,7 +2889,7 @@ fn install_private_owner_on_pair(pair: &mut BenchConnectionPair) {
 /// through the private owner - a strict proof that traffic is truly private.
 fn sabotage_standard_openers(conn: &mut Connection) {
     let mut crypto = conn.crypto.write();
-    crypto.open_1rtt = None;
+    crypto.read_1rtt = None;
     crypto.open_0rtt = None;
 }
 
@@ -3005,5 +3005,6 @@ fn private_owner_is_fresh_per_connection() {
 }
 
 mod flow_and_packet;
+mod key_update;
 mod recovery_and_scheduling;
 mod stream_limits;

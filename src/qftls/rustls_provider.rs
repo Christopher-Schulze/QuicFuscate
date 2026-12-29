@@ -1330,7 +1330,7 @@ impl RustlsProviderImpl {
         Ok(())
     }
 
-    fn update_read_from_rustls_chain(
+    fn prepare_read_from_rustls_chain(
         &mut self,
         installer: &dyn QuicTlsKeyInstaller,
     ) -> Result<(), ConnectionError> {
@@ -1342,7 +1342,7 @@ impl RustlsProviderImpl {
                 "missing remote 1-RTT key update material".to_string(),
             ));
         };
-        installer.rotate_1rtt_read_keypair(Box::new(RustlsPacketOpen { key: packet_key }))?;
+        installer.set_next_1rtt_read_key(Box::new(RustlsPacketOpen { key: packet_key }))?;
         self.pending_remote_1rtt.pop_front();
         Ok(())
     }
@@ -1681,19 +1681,15 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
     fn peer_quic_transport_params(&self) -> Option<Vec<u8>> {
         self.peer_transport_params.clone()
     }
-    fn key_update(&mut self, installer: &dyn QuicTlsKeyInstaller) -> Result<(), ConnectionError> {
-        self.key_update_write(installer)?;
-        self.key_update_read(installer)
-    }
-    fn key_update_read(
+    fn prepare_next_read_key(
         &mut self,
         installer: &dyn QuicTlsKeyInstaller,
     ) -> Result<(), ConnectionError> {
         self.ensure_1rtt_ready(installer)?;
-        if installer.key_update_1rtt_read()? {
+        if installer.prepare_next_1rtt_read_key()? {
             return Ok(());
         }
-        self.update_read_from_rustls_chain(installer)
+        self.prepare_read_from_rustls_chain(installer)
     }
     fn key_update_write(
         &mut self,

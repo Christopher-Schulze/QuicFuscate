@@ -354,8 +354,13 @@ fn a_thousand_failed_logins_hold_no_pool_memory() {
         false,
     )
     .expect("client connection");
+    // The TLS profile holds the ClientHello back for a short, random time.
+    if let Some(ready_at) = client.conn.handshake_send_ready_at() {
+        std::thread::sleep(ready_at.saturating_duration_since(Instant::now()));
+    }
     let mut initial = [0u8; 2048];
     let initial_len = client.send(&mut initial).expect("client Initial");
+    assert!(initial_len > 0, "the ClientHello is ready");
 
     let mut live_state = LiveServerState::try_new(ServerConfig::default())
         .unwrap_or_else(|error| panic!("live server state construction failed: {error}"));

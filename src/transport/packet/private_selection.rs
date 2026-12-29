@@ -44,73 +44,82 @@ pub(crate) fn select_private_seal<'a>(
     }
 }
 
-#[inline(always)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the hot-path selector keeps every epoch boundary and phase explicit"
-)]
-pub(crate) fn select_private_open_for_phase<'a>(
-    standard: Option<&'a Arc<crate::crypto::PacketAeadOpen>>,
-    private: Option<&'a Arc<crate::crypto::PacketAeadOpen>>,
-    next_private: Option<&'a Arc<crate::crypto::PacketAeadOpen>>,
-    previous_private: &'a [PreviousPrivateReadEpoch],
-    packet_number: u64,
-    boundary: Option<u64>,
-    packet_key_phase: bool,
-    current_key_phase: bool,
-    next_key_phase: bool,
-    current_start_packet_number: Option<u64>,
-    next_ready: bool,
-) -> Result<&'a dyn tls_aead::AeadOpen, ConnectionError> {
-    match select_private_packet_protection(packet_number, boundary, private.is_some()) {
-        PrivatePacketProtectionSelection::Standard => standard
-            .map(|open| open.as_ref() as &dyn tls_aead::AeadOpen)
-            .ok_or(ConnectionError::Done),
-        PrivatePacketProtectionSelection::Advanced => {
-            if current_start_packet_number.is_some_and(|start| packet_number < start) {
-                if let Some(open) = previous_private
-                    .iter()
-                    .rev()
-                    .find(|epoch| {
-                        epoch.key_phase == packet_key_phase
-                            && packet_number >= epoch.start_packet_number
-                    })
-                    .map(|epoch| &epoch.open)
-                {
-                    return Ok(open.as_ref() as &dyn tls_aead::AeadOpen);
-                }
-                return Err(ConnectionError::CryptoError(
-                    "private packet number rolled back before the current epoch".into(),
-                ));
-            }
-            if packet_key_phase == current_key_phase {
-                return private
-                    .map(|open| open.as_ref() as &dyn tls_aead::AeadOpen)
-                    .ok_or(ConnectionError::Done);
-            }
-            if packet_key_phase == next_key_phase && next_ready {
-                return next_private
-                    .map(|open| open.as_ref() as &dyn tls_aead::AeadOpen)
-                    .ok_or_else(|| {
-                        ConnectionError::CryptoError(
-                            "private next read epoch has not been staged".into(),
-                        )
-                    });
-            }
-            if let Some(open) = previous_private
-                .iter()
-                .rev()
-                .find(|epoch| {
-                    epoch.key_phase == packet_key_phase
-                        && packet_number >= epoch.start_packet_number
-                })
-                .map(|epoch| &epoch.open)
-            {
-                return Ok(open.as_ref() as &dyn tls_aead::AeadOpen);
-            }
-            Err(ConnectionError::CryptoError(
-                "private key phase is outside the bounded epoch window".into(),
-            ))
+/// Read keys of one 1-RTT payload cipher (RFC 9001 section 6).
+///
+/// The key phase bit of a packet selects its key, so every packet costs one
+/// decryption at most. The next key waits here until a packet opens with it: a
+/// forged packet cannot move the connection to another key.
+#[derive(Clone)]
+pub(crate) struct ReadKeys {
+    pub(crate) current: Arc<crate::crypto::PacketAeadOpen>,
+    pub(crate) next: Option<Arc<crate::crypto::PacketAeadOpen>>,
+    /// Opens late packets that were sent before the last update.
+    previous: Option<Arc<crate::crypto::PacketAeadOpen>>,
+    key_phase: bool,
+    /// Lowest packet number seen with the current key.
+    start: u64,
+}
+
+impl ReadKeys {
+    pub(crate) fn new(
+        current: Arc<crate::crypto::PacketAeadOpen>,
+        key_phase: bool,
+        start: u64,
+    ) -> Self {
+        Self { current, next: None, previous: None, key_phase, start }
+    }
+
+    #[inline(always)]
+    fn select(
+        &self,
+        packet_number: u64,
+        key_phase: bool,
+    ) -> Option<&Arc<crate::crypto::PacketAeadOpen>> {
+        if key_phase == self.key_phase {
+            Some(&self.current)
+        } else if packet_number < self.start {
+            self.previous.as_ref()
+        } else {
+            self.next.as_ref()
         }
     }
+
+    /// Follow the peer after a packet opened. Returns whether the key changed.
+    pub(crate) fn follow(&mut self, packet_number: u64, key_phase: bool) -> bool {
+        if key_phase == self.key_phase || packet_number < self.start {
+            return false;
+        }
+        let Some(next) = self.next.take() else { return false };
+        self.previous = Some(std::mem::replace(&mut self.current, next));
+        self.key_phase = key_phase;
+        self.start = packet_number;
+        true
+    }
+
+    pub(crate) fn key_phase(&self) -> bool {
+        self.key_phase
+    }
+}
+
+/// The only key that can open this 1-RTT packet.
+#[inline(always)]
+pub(crate) fn select_open<'a>(
+    standard: Option<&'a ReadKeys>,
+    private: Option<&'a ReadKeys>,
+    private_boundary: Option<u64>,
+    packet_number: u64,
+    key_phase: bool,
+) -> Result<&'a dyn tls_aead::AeadOpen, ConnectionError> {
+    let keys = match select_private_packet_protection(
+        packet_number,
+        private_boundary,
+        private.is_some(),
+    ) {
+        PrivatePacketProtectionSelection::Standard => standard,
+        PrivatePacketProtectionSelection::Advanced => private,
+    };
+    keys.ok_or(ConnectionError::Done)?
+        .select(packet_number, key_phase)
+        .map(|open| open.as_ref() as &dyn tls_aead::AeadOpen)
+        .ok_or_else(|| ConnectionError::CryptoError("no key for this key phase".into()))
 }

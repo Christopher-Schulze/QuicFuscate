@@ -255,86 +255,24 @@ impl Connection {
             return Ok(buf.len());
         }
 
-        // Try to unprotect+decrypt using installed secrets.
-        // For short-header packets, a bounded read-key catch-up loop tolerates peer key updates
-        // across multiple generations before we receive packets in each phase.
-        let mut rx_key_advances = 0usize;
-        let (hdr_native, aad_len, pt_len) = loop {
-            // Hot path: try lock-free 1-RTT ArcSwap first.
-            // Consume pre_parsed_hdr by move (no clone) - on the common 1-RTT
-            // success path this eliminates a Header clone (Vec dcid/scid alloc)
-            // per packet. On the rare failure path we re-parse below.
-            if let Some(keys) = self.crypto_1rtt.load().as_ref() {
-                match packet::unprotect_and_decrypt_1rtt(
-                    keys,
-                    buf,
-                    short_dcid_len,
-                    largest_hint,
-                    pre_parsed_hdr.take(),
-                ) {
-                    Ok(v) => break v,
-                    Err(ConnectionError::Done) | Err(ConnectionError::CryptoError(_)) => {
-                        // Fall through to RwLock path (key update in progress or non-Short packet).
-                        // Re-parse if the 1-RTT attempt consumed pre_parsed_hdr.
-                        // Safe: for Short headers the form/fixed bits (0x80/0x40) are not
-                        // HP-protected (mask covers 0x1f only), so parse_header still
-                        // identifies the packet type correctly after HP removal.
-                        if pre_parsed_hdr.is_none() {
-                            pre_parsed_hdr = packet::parse_header(buf, short_dcid_len).ok();
-                        }
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            // Fallback: full RwLock path (handles Initial, Handshake, 0-RTT, previous keys).
-            let decrypt = {
-                let crypto_ref_for_rx = self.crypto.read();
-                packet::unprotect_and_decrypt_parsed(
-                    &crypto_ref_for_rx,
-                    buf,
-                    short_dcid_len,
-                    largest_hint,
-                    pre_parsed_hdr.take(),
-                )
-            };
-            let should_try_key_update = matches!(
-                &decrypt,
-                Err(ConnectionError::Done) | Err(ConnectionError::CryptoError(_))
-            );
-            if should_try_key_update
-                && pre_ty == PacketType::Short
-                && rx_key_advances < MAX_RX_KEY_UPDATE_ADVANCE
-            {
-                match self.try_advance_read_keys() {
-                    Ok(true) => {
-                        rx_key_advances += 1;
-                        // Re-parse for the next retry iteration.
-                        if pre_parsed_hdr.is_none() {
-                            pre_parsed_hdr = packet::parse_header(buf, short_dcid_len).ok();
-                        }
-                        continue;
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        self.record_local_error(error.clone());
-                        if let Some(err) = self.local_error.clone() {
-                            return Err(err);
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-            match decrypt {
-                Ok(v) => break v,
-                Err(ConnectionError::Done) => return Err(ConnectionError::Done),
-                Err(e) => {
-                    self.record_local_error(e);
-                    if let Some(err) = self.local_error.clone() {
-                        return Err(err);
-                    }
-                    return Err(ConnectionError::InvalidState);
-                }
-            }
+        // Exactly one key can open a packet. A packet that does not open is dropped
+        // without any effect on the connection.
+        let one_rtt_keys = (pre_ty == PacketType::Short).then(|| self.crypto_1rtt.load());
+        let (hdr_native, aad_len, pt_len) = match one_rtt_keys.as_deref().and_then(Option::as_ref) {
+            Some(keys) => packet::unprotect_and_decrypt_1rtt(
+                keys,
+                buf,
+                short_dcid_len,
+                largest_hint,
+                pre_parsed_hdr,
+            )?,
+            None => packet::unprotect_and_decrypt_parsed(
+                &self.crypto.read(),
+                buf,
+                short_dcid_len,
+                largest_hint,
+                pre_parsed_hdr,
+            )?,
         };
         *packet_opened = true;
         let pkt_ty = hdr_native.ty;
@@ -364,13 +302,7 @@ impl Connection {
         }
 
         if pkt_ty == PacketType::Short {
-            let committed = self
-                .crypto
-                .write()
-                .commit_private_read_epoch(hdr_native.pkt_num, hdr_native.key_phase)?;
-            if committed {
-                self.sync_1rtt();
-            }
+            self.follow_peer_key_phase(hdr_native.pkt_num, hdr_native.key_phase)?;
         }
 
         // Duplicate PN detection: if already observed, count and return after the frame contract
@@ -790,26 +722,21 @@ impl Connection {
     /// it lock-free via `arc_swap::ArcSwapOption::load()`.
     pub(super) fn sync_1rtt(&self) {
         let crypto = self.crypto.read();
-        if let (Some(seal), Some(open), Some(hp_seal), Some(hp_open)) = (
+        if let (Some(seal), Some(read), Some(hp_seal), Some(hp_open)) = (
             crypto.seal_1rtt.clone(),
-            crypto.open_1rtt.clone(),
+            crypto.read_1rtt.clone(),
             crypto.hp_1rtt.clone(),
             crypto.hp_1rtt_open.clone(),
         ) {
             self.crypto_1rtt.store(Some(std::sync::Arc::new(packet::OneRttCrypto {
                 seal,
-                open,
+                read,
                 hp_seal,
                 hp_open,
                 private_seal: crypto.private_seal_1rtt.clone(),
-                private_open: crypto.private_open_1rtt.clone(),
-                private_next_open: crypto.private_next_open_1rtt.clone(),
-                private_previous_read: crypto.private_previous_read_1rtt.iter().cloned().collect(),
+                private_read: crypto.private_read_1rtt.clone(),
                 private_write_boundary: crypto.private_write_boundary_1rtt,
                 private_read_boundary: crypto.private_read_boundary_1rtt,
-                private_read_start: crypto.private_read_start_1rtt,
-                private_read_key_phase: crypto.private_read_key_phase_1rtt,
-                private_read_update_pending: crypto.private_read_update_pending_1rtt,
             })));
         } else {
             self.crypto_1rtt.store(None);
