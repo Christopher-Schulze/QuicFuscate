@@ -1,3 +1,4 @@
+use super::housekeeping::HousekeepingTimer;
 use super::masque_relay::MasqueRelayOwner;
 use super::*;
 
@@ -153,11 +154,6 @@ impl ShardRouter {
     /// Global client count across shards.
     pub(super) fn len(&self) -> usize {
         self.inner.read().addr_owner.len()
-    }
-
-    /// Whether any shard currently owns a client address.
-    pub(super) fn is_empty(&self) -> bool {
-        self.inner.read().addr_owner.is_empty()
     }
 
     /// Non-blocking post to `shard`; `Err(msg)` when the channel is full or
@@ -500,8 +496,7 @@ pub(super) async fn run_shard_worker(
     let mut out = Box::new([0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE]);
     let mut ingress_pool: Vec<Vec<u8>> = Vec::new();
     let mut batch: Vec<(Vec<u8>, usize, SocketAddr)> = Vec::new();
-    let mut housekeeping = tokio::time::interval(Duration::from_millis(5));
-    housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut housekeeping = HousekeepingTimer::new();
     let egress_wake = Arc::clone(&state.egress_wake);
     let mut fatal: Option<DataPlaneFault> = None;
     let mut closing = false;
@@ -514,6 +509,7 @@ pub(super) async fn run_shard_worker(
         if ctx.shutdown.load(Ordering::Relaxed) && !closing {
             closing = true;
         }
+        housekeeping.bring_forward(&state);
         tokio::select! {
             batch_res = recv_datagram_batch(&ctx.socket, 64, &mut ingress_pool, &mut batch), if !closing => {
                 match batch_res {
@@ -619,6 +615,7 @@ pub(super) async fn run_shard_worker(
                         fatal = Some(fault);
                     }
                 }
+                housekeeping.rearm(&state);
             }
         }
         if closing && (force_close || state.clients.is_empty()) {

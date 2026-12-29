@@ -1,3 +1,4 @@
+use super::housekeeping::HousekeepingTimer;
 use super::masque_relay::MasqueRelayOwner;
 #[cfg(target_os = "linux")]
 use super::runtime_admin::{cleanup_stale_routing_records, configured_routing_manager};
@@ -8,8 +9,6 @@ use super::*;
 use crate::time_source::ProtocolClock;
 mod runtime_loop;
 
-const SERVER_HOUSEKEEPING_ACTIVE: Duration = Duration::from_millis(5);
-const SERVER_HOUSEKEEPING_IDLE: Duration = Duration::from_millis(250);
 /// Bounded join window for dataplane shards during runtime teardown; the
 /// final CONNECTION_CLOSE flush on each shard shares the same bound.
 const SHARD_WORKER_JOIN_TIMEOUT: Duration = FINAL_CLOSE_FLUSH_TIMEOUT;
@@ -23,47 +22,6 @@ fn effective_public_address(server: &ServerConfig, engine: &EngineConfig) -> Str
     } else {
         command_line.to_string()
     }
-}
-
-fn standalone_housekeeping_delay(live: &ServerLiveRuntime) -> Duration {
-    let fanout_pending =
-        live.live_state.fanout_queue.lock().map(|queue| !queue.is_empty()).unwrap_or(true);
-    if fanout_pending || live.live_state.pending_tun_downlinks.len() > 0 {
-        return SERVER_HOUSEKEEPING_ACTIVE;
-    }
-
-    // Sharded coordinator: its local `clients` map is empty by construction,
-    // so the per-connection loop below can never see live work. Pace global
-    // housekeeping (metrics sync, session reaping, DNS completions) at the
-    // active rate while the router owns any client — otherwise gauges like
-    // `clients_active` would go stale for a full idle interval.
-    if let Some(router) = live.shard_router.as_ref() {
-        return if router.is_empty() {
-            SERVER_HOUSEKEEPING_IDLE
-        } else {
-            SERVER_HOUSEKEEPING_ACTIVE
-        };
-    }
-
-    let now = live.live_state.clock.now();
-    let mut delay = SERVER_HOUSEKEEPING_IDLE;
-    for connection in live.live_state.clients.values() {
-        if !connection.conn.is_established()
-            || connection.conn.has_pending_application_ack()
-            || connection.conn.dgram_send_queue_len() > 0
-        {
-            return SERVER_HOUSEKEEPING_ACTIVE;
-        }
-        // New answers wake the loop by themselves. A packet that is still queued
-        // met a full DATAGRAM queue and has to be retried soon.
-        if has_queued_egress(connection) {
-            return SERVER_HOUSEKEEPING_ACTIVE;
-        }
-        if let Some(deadline) = connection.next_send_deadline() {
-            delay = delay.min(deadline.saturating_duration_since(now));
-        }
-    }
-    delay.max(SERVER_HOUSEKEEPING_ACTIVE)
 }
 
 /// Resolve `ServerConfig::rx_shards` into the effective dataplane shard

@@ -29,6 +29,7 @@ mod dns_signals;
 mod errors;
 #[doc(hidden)]
 pub mod fsutil;
+mod housekeeping;
 mod http;
 pub mod icmp;
 mod ip_pool;

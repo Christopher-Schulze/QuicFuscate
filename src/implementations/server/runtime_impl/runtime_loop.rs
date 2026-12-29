@@ -73,9 +73,7 @@ impl ServerRuntime {
         // Heap-boxed scratch: a 64 KiB array inside the async state would
         // inflate the spawned future (TODO-925).
         let mut out = Box::new([0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE]);
-        let mut housekeeping = tokio::time::interval(Duration::from_millis(5));
-        housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut housekeeping_due = Instant::now();
+        let mut housekeeping = HousekeepingTimer::new();
         let egress_wake = Arc::clone(&self.live().live_state.egress_wake);
 
         // Create shared 0-RTT anti-replay strike register if early data is enabled.
@@ -193,15 +191,7 @@ impl ServerRuntime {
         let mut next_watchdog = watchdog_interval.map(|interval| Instant::now() + interval);
 
         loop {
-            // An event can leave timed work behind while the timer still sleeps
-            // for a full idle interval. Bring it forward, never push it back.
-            if housekeeping_due > Instant::now() + SERVER_HOUSEKEEPING_ACTIVE {
-                let due = Instant::now() + standalone_housekeeping_delay(self.live());
-                if due < housekeeping_due {
-                    housekeeping.reset_at(due.into());
-                    housekeeping_due = due;
-                }
-            }
+            housekeeping.bring_forward(&self.live().live_state);
             tokio::select! {
                 Some(action) = admin_actions_rx.recv() => {
                     self.handle_admin_action_with_runtime_reload(
@@ -565,9 +555,7 @@ impl ServerRuntime {
                         .await;
                         break;
                     }
-                    let delay = standalone_housekeeping_delay(self.live());
-                    housekeeping.reset_after(delay);
-                    housekeeping_due = Instant::now() + delay;
+                    housekeeping.rearm(&self.live().live_state);
                 }
                 () = egress_wake.notified() => {
                     if let Err(fault) = self
