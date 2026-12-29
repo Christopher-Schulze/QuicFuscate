@@ -37,13 +37,6 @@ impl Default for StealthBrainConfig {
 }
 
 impl StealthBrainConfig {
-    /// Constructs a config by reading environment variable overrides on top of defaults.
-    #[doc(hidden)]
-    pub fn from_env() -> Self {
-        let environment = EnvSnapshot::capture();
-        Self::from_env_with_snapshot(&environment)
-    }
-
     /// Constructs a config from one captured environment snapshot, falling back to defaults on
     /// invalid cross-field values.
     #[doc(hidden)]
@@ -57,13 +50,6 @@ impl StealthBrainConfig {
                 Self::default()
             }
         }
-    }
-
-    /// Constructs and validates a config from environment variable overrides.
-    #[doc(hidden)]
-    pub fn try_from_env() -> Result<Self, String> {
-        let environment = EnvSnapshot::capture();
-        Self::try_from_env_with_snapshot(&environment)
     }
 
     /// Constructs and validates a config from one captured environment snapshot.

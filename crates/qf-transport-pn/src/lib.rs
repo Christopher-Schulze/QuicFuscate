@@ -793,10 +793,6 @@ pub mod range_buf {
         pub fn off(&self) -> u64 {
             (self.off - self.start as u64) + self.pos as u64
         }
-        /// Returns the maximum stream byte offset covered by this buffer.
-        pub fn max_off(&self) -> u64 {
-            self.off() + self.len() as u64
-        }
         /// Returns the number of unconsumed bytes remaining.
         pub fn len(&self) -> usize {
             self.len - (self.pos - self.start)

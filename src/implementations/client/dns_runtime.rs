@@ -53,15 +53,6 @@ impl ClientDnsRuntime {
         )
     }
 
-    /// Resolve and pin one DoH endpoint before firewall or resolver changes.
-    ///
-    /// Compatibility entry point: permits cleartext fallback and applies no
-    /// TLS persona. Stealth-aware callers use
-    /// [`Self::prepare_endpoint_with_policy`].
-    pub fn prepare_endpoint(endpoint: &str) -> Result<DnsProxyConfig, EngineError> {
-        Self::prepare_endpoint_with_policy(endpoint, Vec::new(), true, None)
-    }
-
     /// Resolve and pin one DoH endpoint under an explicit cleartext policy
     /// and optional persona cipher list (TODO-1058).
     pub fn prepare_endpoint_with_policy(
@@ -123,21 +114,6 @@ impl ClientDnsRuntime {
             platform,
             dns_configured: true,
         })
-    }
-
-    /// Start the client DNS proxy on an already-running Tokio runtime.
-    pub fn start_with_endpoint(
-        runtime: &Handle,
-        endpoint: &str,
-        tun_name: &str,
-    ) -> Result<Self, EngineError> {
-        let proxy_config = Self::prepare_endpoint(endpoint)?;
-        Self::start_with_config_and_clock(
-            runtime,
-            proxy_config,
-            tun_name,
-            &ProtocolClock::default(),
-        )
     }
 
     /// Commit a prepared DoH configuration to the local resolver and proxy.

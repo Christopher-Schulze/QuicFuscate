@@ -43,20 +43,6 @@ impl ClientConnection {
         Self::connect_with_runtime_and_clock(config, None, optimization_manager, clock)
     }
 
-    /// Create a new client connection attached to a runtime-owned stealth service.
-    pub fn connect_with_runtime(
-        config: &EngineConfig,
-        runtime_owner: Option<Arc<StealthRuntimeOwner>>,
-        optimization_manager: Arc<OptimizationManager>,
-    ) -> Result<Self, EngineError> {
-        Self::connect_with_runtime_and_clock(
-            config,
-            runtime_owner,
-            optimization_manager,
-            &ProtocolClock::default(),
-        )
-    }
-
     /// Create a client connection attached to a runtime owner and explicit clock.
     pub fn connect_with_runtime_and_clock(
         config: &EngineConfig,

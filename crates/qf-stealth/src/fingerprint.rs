@@ -253,11 +253,6 @@ impl PacketNormalizer {
         Self { profile, ip_id_counter: AtomicU64::new(0x0001_0000), icmp_unreachable_policy }
     }
 
-    /// Creates a normalizer with the default profile (Linux).
-    pub fn default_profile() -> Self {
-        Self::new(OsFingerprintProfile::default())
-    }
-
     /// Applies the complete packet policy exactly once.
     ///
     /// Disabled mode returns before inspecting packet bytes. IPv4 header

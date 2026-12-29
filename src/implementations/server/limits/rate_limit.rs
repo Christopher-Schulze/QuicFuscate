@@ -259,11 +259,6 @@ impl RateLimiter {
         allowed
     }
 
-    /// Check if bytes are allowed (by session ID).
-    pub fn check_bytes(&self, session_id: u64, bytes: u64) -> bool {
-        self.check_bytes_key(RateLimitKey::Session(session_id), bytes)
-    }
-
     /// Check if bytes are allowed (by source IP).
     pub fn check_bytes_ip(&self, ip: IpAddr, bytes: u64) -> bool {
         self.check_bytes_key(RateLimitKey::Ip(ip), bytes)
@@ -292,12 +287,6 @@ impl RateLimiter {
             crate::instrumentation::global().server.rate_limit_hit();
         }
         allowed
-    }
-
-    /// Remove a session's buckets.
-    pub fn remove_session(&self, session_id: u64) {
-        self.packet_buckets.lock().remove(&RateLimitKey::Session(session_id));
-        self.byte_buckets.lock().remove(&RateLimitKey::Session(session_id));
     }
 
     /// Remove an IP's buckets.

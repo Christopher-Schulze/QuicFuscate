@@ -220,12 +220,6 @@ impl EscalationState {
         Some(new_level)
     }
 
-    /// Force-set the level (used by explicit mode transitions).
-    pub fn set_level(&self, level: u8) {
-        self.current_level.store(level, Ordering::Relaxed);
-        self.level_hints.set_probe_level(level);
-    }
-
     /// Reset to level 0 and clear probe history (test-only).
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn reset(&self) {

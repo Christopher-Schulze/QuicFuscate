@@ -593,8 +593,6 @@ pub struct Recovery {
     spaces: [SpaceRecovery; 3],
     /// Persistent-congestion loss-run state retained across ACK frames.
     pc_window: PersistentCongestionRun,
-    /// Whether HyStart slow-start exit is enabled.
-    pub hystart: bool,
     /// Whether packet pacing is enabled.
     pub pacing: bool,
     mss: usize,
@@ -668,7 +666,6 @@ impl Recovery {
             pto_backoff_cap: K_PTO_BACKOFF_CAP_DEFAULT,
             spaces: [SpaceRecovery::default(), SpaceRecovery::default(), SpaceRecovery::default()],
             pc_window: PersistentCongestionRun::default(),
-            hystart: true,
             pacing: true,
             mss,
             batch_size: 16,
@@ -680,15 +677,6 @@ impl Recovery {
             acked_times_scratch: Vec::new(),
             lost_pn_scratch: Vec::new(),
         }
-    }
-
-    /// Creates a new Recovery state with a custom memory pool.
-    pub fn with_memory_pool(
-        initial_cwnd: usize,
-        mss: usize,
-        _pool: Arc<qf_memory_pool::MemoryPool>,
-    ) -> Self {
-        Self::new(initial_cwnd, mss)
     }
 
     /// Override the initial RTT estimate used before real measurements arrive.
@@ -823,11 +811,6 @@ impl Recovery {
         // BBR can gate unstable-path behavior on it.
         self.cc.update_rtt_at(rtt, sampled_at);
         self.cc.update_rtt_var(self.rtt_var);
-    }
-
-    /// Returns the maximum bytes that can be released (cwnd minus in-flight).
-    pub fn max_release_into_future(&self) -> usize {
-        self.cwnd.saturating_sub(self.bytes_in_flight)
     }
 
     /// Computes the Probe Timeout deadline per RFC 9002 Section 6.2.1.

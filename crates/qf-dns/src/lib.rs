@@ -10,7 +10,7 @@
 //! upstream DNS servers (server-side).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -754,27 +754,6 @@ pub fn build_dns_response_a(query: &DnsQuery, answers: &[Ipv4Addr]) -> Vec<u8> {
         pkt.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
         pkt.extend_from_slice(&30u32.to_be_bytes()); // TTL 30s
         pkt.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
-        pkt.extend_from_slice(&ip.octets());
-    }
-    pkt
-}
-
-/// Build a DNS response for AAAA records.
-pub fn build_dns_response_aaaa(query: &DnsQuery, answers: &[Ipv6Addr]) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(512);
-    pkt.extend_from_slice(&query.id.to_be_bytes());
-    pkt.extend_from_slice(&response_flags(query.flags, DNS_RCODE_NOERROR).to_be_bytes());
-    pkt.extend_from_slice(&1u16.to_be_bytes());
-    pkt.extend_from_slice(&(answers.len() as u16).to_be_bytes());
-    pkt.extend_from_slice(&0u16.to_be_bytes());
-    pkt.extend_from_slice(&0u16.to_be_bytes());
-    append_question(query, &mut pkt);
-    for ip in answers {
-        append_qname(query, &mut pkt);
-        pkt.extend_from_slice(&28u16.to_be_bytes());
-        pkt.extend_from_slice(&1u16.to_be_bytes());
-        pkt.extend_from_slice(&30u32.to_be_bytes());
-        pkt.extend_from_slice(&16u16.to_be_bytes());
         pkt.extend_from_slice(&ip.octets());
     }
     pkt

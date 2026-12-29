@@ -74,28 +74,6 @@ impl Profile {
         })
     }
 
-    /// Convert profile back to QKey.
-    pub fn to_qkey(&self) -> String {
-        let mut config = qkey::QKeyConfig::new(&self.server, &self.sni);
-        if let Some(ref stealth) = self.stealth_mode {
-            config = config.with_stealth(stealth);
-        }
-        if let Some(ref fec) = self.fec_mode {
-            config = config.with_fec(fec);
-        }
-        if let Some(ref token) = self.token {
-            if !token.trim().is_empty() {
-                config = config.with_token(token.trim());
-            }
-        }
-        qkey::generate(&config)
-    }
-
-    /// Mark as connected now.
-    pub fn mark_connected(&mut self) -> Result<(), ProfileError> {
-        self.mark_connected_with_clock(&ProtocolClock::default())
-    }
-
     /// Mark as connected using an explicit wall-clock source.
     pub fn mark_connected_with_clock(&mut self, clock: &ProtocolClock) -> Result<(), ProfileError> {
         self.last_connected = Some(
@@ -223,23 +201,6 @@ impl ProfileManager {
         profiles.sort_by_key(|profile| std::cmp::Reverse(profile.last_connected));
 
         profiles.into_iter().take(5).collect()
-    }
-
-    /// Set favorite status.
-    pub fn set_favorite(&mut self, id: &str, favorite: bool) -> bool {
-        if let Some(profile) = self.profiles.get_mut(id) {
-            profile.favorite = favorite;
-            self.dirty = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Import from QKey.
-    pub fn import_qkey(&mut self, name: &str, qkey_str: &str) -> Result<String, ProfileError> {
-        let profile = Profile::from_qkey(name, qkey_str)?;
-        self.add(profile)
     }
 
     /// Count profiles.

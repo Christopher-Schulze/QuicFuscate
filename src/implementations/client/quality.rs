@@ -44,17 +44,6 @@ impl Quality {
         }
     }
 
-    /// Get quality as number (0-4).
-    pub fn as_number(&self) -> u8 {
-        match self {
-            Self::Excellent => 4,
-            Self::Good => 3,
-            Self::Fair => 2,
-            Self::Poor => 1,
-            Self::Unknown => 0,
-        }
-    }
-
     /// Get color hint.
     pub fn color(&self) -> &'static str {
         match self {
@@ -190,12 +179,6 @@ impl BandwidthTracker {
         self.maybe_update();
     }
 
-    /// Add sent bytes.
-    pub fn add_sent(&mut self, bytes: u64) {
-        self.bytes_out += bytes;
-        self.maybe_update();
-    }
-
     /// Update rates if enough time has passed.
     fn maybe_update(&mut self) {
         let elapsed = self.clock.elapsed_since(self.last_update);
@@ -218,34 +201,11 @@ impl BandwidthTracker {
     pub fn upload_rate(&self) -> f64 {
         self.rate_out
     }
-
-    /// Get download rate formatted.
-    pub fn download_rate_formatted(&self) -> String {
-        format_bytes_rate(self.rate_in)
-    }
-
-    /// Get upload rate formatted.
-    pub fn upload_rate_formatted(&self) -> String {
-        format_bytes_rate(self.rate_out)
-    }
 }
 
 impl Default for BandwidthTracker {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Format bytes/sec as human readable.
-fn format_bytes_rate(bytes_per_sec: f64) -> String {
-    if bytes_per_sec < 1024.0 {
-        format!("{:.0} B/s", bytes_per_sec)
-    } else if bytes_per_sec < 1024.0 * 1024.0 {
-        format!("{:.1} KB/s", bytes_per_sec / 1024.0)
-    } else if bytes_per_sec < 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} MB/s", bytes_per_sec / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} GB/s", bytes_per_sec / (1024.0 * 1024.0 * 1024.0))
     }
 }
 

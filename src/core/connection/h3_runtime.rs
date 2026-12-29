@@ -967,26 +967,6 @@ impl QuicFuscateConnection {
         Ok(())
     }
 
-    /// Sends one UDP payload over the active MASQUE DATAGRAM tunnel.
-    pub fn send_masque_udp_payload(
-        &mut self,
-        payload: &[u8],
-    ) -> Result<(), crate::error::ConnectionError> {
-        self.ensure_http3_initialized()?;
-        let Some(sid) = self.ensure_masque_tunnel()? else {
-            return Err("masque tunnel unavailable".into());
-        };
-        if self.private_required_payload_gate_closed() {
-            return Err(crate::error::ConnectionError::PrivatePayloadGateClosed);
-        }
-        if let Some(ref mut h3) = self.h3_conn {
-            h3.send_masque_datagram(&mut self.conn, sid, payload)?;
-            Ok(())
-        } else {
-            Err("h3 not initialized".into())
-        }
-    }
-
     /// Opens a purpose-bound CONNECT-UDP flow to the next circuit hop.
     pub fn begin_next_hop_masque_tunnel(
         &mut self,
@@ -1186,11 +1166,6 @@ impl QuicFuscateConnection {
     /// Install the private packet-protection control sink without replacing assignment handling.
     pub fn set_private_packet_protection_cb(&mut self, cb: PrivatePacketProtectionHandler) {
         self.private_packet_protection_cb = Some(cb);
-    }
-
-    /// Return whether the private packet-protection control sink is installed.
-    pub fn has_private_packet_protection_cb(&self) -> bool {
-        self.private_packet_protection_cb.is_some()
     }
 
     /// Installs the authenticated opaque UDP relay sink used by intermediate hops.

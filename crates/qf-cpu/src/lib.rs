@@ -490,8 +490,6 @@ pub use feature_detection::FeatureDetector;
 pub(crate) use feature_detection::PROFILE_OVERRIDE;
 #[cfg(any(test, feature = "rust-tests"))]
 pub use feature_detection::{clear_profile_override_for_tests, set_profile_override_for_tests};
-mod simd_dispatch;
-pub use simd_dispatch::SimdDispatch;
 
 #[cfg(test)]
 mod tests;

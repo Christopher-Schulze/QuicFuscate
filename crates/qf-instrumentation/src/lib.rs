@@ -525,31 +525,6 @@ impl StealthMetrics {
         }
     }
 
-    /// Record a stealth mode selection ("off", "dynamic", or "Stealth MAX").
-    pub fn record_mode(&self, mode: &str) {
-        match mode {
-            "off" => self.mode_off.fetch_add(1, Ordering::Relaxed),
-            "dynamic" => self.mode_auto.fetch_add(1, Ordering::Relaxed),
-            "Stealth MAX" => self.mode_max.fetch_add(1, Ordering::Relaxed),
-            _ => 0,
-        };
-    }
-
-    /// Record padding bytes injected for stealth.
-    pub fn record_padding(&self, bytes: u64) {
-        self.padding_bytes.fetch_add(bytes, Ordering::Relaxed);
-    }
-
-    /// Set the count of clients using HTTP/3 stealth.
-    pub fn set_http3_active(&self, count: u64) {
-        self.http3_active.store(count, Ordering::Relaxed);
-    }
-
-    /// Set the count of clients using TLS 1.3 stealth.
-    pub fn set_tls13_active(&self, count: u64) {
-        self.tls13_active.store(count, Ordering::Relaxed);
-    }
-
     fn export(&self, out: &mut String) {
         out.push_str("# HELP quicfuscate_stealth_http3 Clients using HTTP/3 stealth\n");
         out.push_str("# TYPE quicfuscate_stealth_http3 gauge\n");
@@ -610,16 +585,6 @@ impl FecMetrics {
         }
     }
 
-    /// Record a FEC encode operation.
-    pub fn record_encode(&self) {
-        self.packets_encoded.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Record a FEC decode operation.
-    pub fn record_decode(&self) {
-        self.packets_decoded.fetch_add(1, Ordering::Relaxed);
-    }
-
     /// Record a successful FEC packet recovery.
     pub fn record_recovery(&self) {
         self.packets_recovered.fetch_add(1, Ordering::Relaxed);
@@ -628,11 +593,6 @@ impl FecMetrics {
     /// Record a failed FEC recovery attempt.
     pub fn record_recovery_failure(&self) {
         self.recovery_failures.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Record redundancy bytes added by FEC encoding.
-    pub fn record_redundancy(&self, bytes: u64) {
-        self.redundancy_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// Compute the FEC recovery success rate as a percentage.

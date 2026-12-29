@@ -255,15 +255,6 @@ impl CryptoContext {
         Ok(())
     }
 
-    /// Install AES-based Header Protection for Handshake packets
-    pub fn install_hp_handshake(&mut self, secret: &[u8]) -> Result<(), ConnectionError> {
-        let hp_key = derive_hp_key(secret)?;
-        self.hp_handshake = Some(Box::new(crate::crypto::RingAesHp::from_key(&hp_key)?));
-        self.hp_handshake_open = Some(Box::new(crate::crypto::RingAesHp::from_key(&hp_key)?));
-        self.refresh_transport_handshake_snapshot();
-        Ok(())
-    }
-
     fn install_read_1rtt_secret(&mut self, secret: &[u8]) -> Result<(), ConnectionError> {
         let (key, iv) = derive_key_iv(secret)?;
         let (_, open) = standard_aes128_gcm(&key, &iv)?;

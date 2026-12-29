@@ -153,35 +153,6 @@ impl FecPacket {
         }
     }
 
-    /// Unchecked constructor for test fixtures that need to deliberately create invalid
-    /// oversized packets (e.g. to verify that encoders reject them or that `Clone` bounds
-    /// coefficient length). It does not bound `data_len`/`coeff_len`, nor does it enforce the
-    /// systematic/repair coefficient contract.
-    #[cfg(any(test, feature = "rust-tests"))]
-    #[doc(hidden)]
-    pub fn new_unchecked(
-        id: u64,
-        data: Option<AlignedBox<[u8]>>,
-        data_len: usize,
-        is_systematic: bool,
-        coefficients: Option<AlignedBox<[u8]>>,
-        coeff_len: usize,
-        mem_pool: Arc<MemoryPool>,
-    ) -> Self {
-        let data = data.map(|buf| SharedFecBuffer::new(buf, Arc::clone(&mem_pool)));
-        Self {
-            id,
-            data,
-            data_len,
-            is_systematic,
-            coefficients,
-            coeff_len,
-            mem_pool,
-            seq: id,
-            timestamp: std::time::Instant::now(),
-        }
-    }
-
     /// Construct a compatibility packet while rejecting inconsistent metadata.
     pub fn try_new(
         id: u64,
@@ -276,17 +247,6 @@ impl FecPacket {
     #[inline]
     pub fn payload_slice(&self) -> Option<&[u8]> {
         self.data.as_ref().map(|shared| shared.bytes(self.data_len))
-    }
-
-    /// Mutable payload view when this packet is the sole owner of the shared buffer.
-    #[inline]
-    #[doc(hidden)]
-    pub fn payload_mut_unique(&mut self) -> Option<&mut [u8]> {
-        let shared = self.data.as_mut()?;
-        let inner = Arc::get_mut(&mut shared.inner)?;
-        let buf = inner.buf.as_mut()?;
-        let end = self.data_len.min(buf.len());
-        Some(&mut buf[..end])
     }
 
     /// Create a systematic FEC packet from a raw byte block, copying into a pool buffer.
@@ -384,14 +344,6 @@ impl FecMode {
     /// Stable public numeric telemetry ID.
     pub const fn telemetry_id(self) -> u8 {
         self as u8
-    }
-
-    /// Stable public telemetry label.
-    pub const fn telemetry_name(self) -> &'static str {
-        match self {
-            Self::Zero => "zero",
-            Self::Streaming => "streaming",
-        }
     }
 }
 

@@ -156,22 +156,6 @@ pub enum CcImpl {
 }
 
 #[doc(hidden)]
-pub fn create_with_snapshot(
-    algo: Algorithm,
-    initial_cwnd: usize,
-    mss: usize,
-    environment: &qf_common::env_utils::EnvSnapshot,
-) -> CcImpl {
-    create_with_snapshot_and_clock(
-        algo,
-        initial_cwnd,
-        mss,
-        environment,
-        &qf_common::time_source::ProtocolClock::default(),
-    )
-}
-
-#[doc(hidden)]
 pub fn create_with_snapshot_and_clock(
     algo: Algorithm,
     initial_cwnd: usize,

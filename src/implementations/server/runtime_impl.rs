@@ -532,23 +532,6 @@ impl ServerRuntime {
         )
     }
 
-    pub fn new_standalone_with_bootstrap(
-        engine_config: EngineConfig,
-        server_config: ServerConfig,
-        tun_config: Option<TunConfig>,
-        opt_params: crate::optimize::OptimizeConfig,
-        bootstrap: StandaloneServerBootstrapState,
-    ) -> std::io::Result<Self> {
-        Self::new_standalone_with_bootstrap_and_clock(
-            engine_config,
-            server_config,
-            tun_config,
-            opt_params,
-            bootstrap,
-            ProtocolClock::default(),
-        )
-    }
-
     pub fn new_standalone_with_bootstrap_and_clock(
         engine_config: EngineConfig,
         server_config: ServerConfig,

@@ -18,8 +18,6 @@ mod circuit_runtime;
 mod connection;
 mod dns_runtime;
 mod ech;
-#[cfg(test)]
-mod integration;
 mod io_driver;
 pub mod killswitch;
 pub mod platform;
@@ -363,16 +361,6 @@ impl ClientRuntime {
         log::info!("Client runtime started");
 
         Ok(())
-    }
-
-    /// Activate the client-owned DoH proxy after the VPN connection is ready.
-    pub fn activate_dns(&mut self) -> Result<(), EngineError> {
-        let stealth = self.stealth_config()?;
-        if !stealth.enable_doh || self.dns_runtime.is_some() {
-            return Ok(());
-        }
-        let proxy_config = dns_runtime::ClientDnsRuntime::prepare(&stealth)?;
-        self.activate_dns_with_config(proxy_config)
     }
 
     fn stealth_config(&self) -> Result<crate::stealth::StealthConfig, EngineError> {
@@ -1278,14 +1266,6 @@ impl ClientRuntime {
         self.state == ClientState::Connected && self.connection.is_some()
     }
 
-    /// Check whether the transport handshake is fully established.
-    pub fn is_handshake_established(&self) -> bool {
-        if self.state != ClientState::Connected {
-            return false;
-        }
-        self.connection.as_ref().map(|conn| conn.is_established()).unwrap_or(false)
-    }
-
     /// Block until the handshake completes or the deadline expires.
     /// Returns `true` if handshake completed, `false` on timeout.
     pub fn wait_handshake(&self, deadline: std::time::Instant) -> bool {
@@ -1381,11 +1361,6 @@ impl ClientRuntime {
     /// Snapshot I/O-driver data-plane counters for engine telemetry.
     pub fn io_driver_stats(&self) -> Option<IoDriverStatsSnapshot> {
         self.io_driver.as_ref().map(|driver| driver.stats().snapshot())
-    }
-
-    /// Get mutable connection reference.
-    pub fn connection_mut(&mut self) -> Option<&mut ClientConnection> {
-        self.connection.as_mut()
     }
 
     /// Retain an accepted FEC policy for the next connection or reconnect.

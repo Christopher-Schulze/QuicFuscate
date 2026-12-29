@@ -455,13 +455,6 @@ impl ClientIdentity {
     pub fn remote(remote_addr: SocketAddr) -> Self {
         Self::Remote(remote_addr)
     }
-
-    pub fn as_remote_addr(&self) -> Option<SocketAddr> {
-        match self {
-            Self::Remote(addr) => Some(*addr),
-            Self::Session(_) => None,
-        }
-    }
 }
 
 impl std::fmt::Display for ClientIdentity {

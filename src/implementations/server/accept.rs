@@ -11,7 +11,6 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::UdpSocket;
 
 pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 3;
 
@@ -110,11 +109,6 @@ impl IpConnectionTracker {
     /// Get connection count for IP.
     pub fn count(&self, ip: std::net::IpAddr) -> usize {
         self.connections.get(&ip).copied().unwrap_or(0)
-    }
-
-    /// Total tracked IPs.
-    pub fn unique_ips(&self) -> usize {
-        self.connections.len()
     }
 }
 
@@ -225,60 +219,6 @@ impl AcceptLoop {
     /// Get drain timeout.
     pub fn drain_timeout(&self) -> Duration {
         self.config.drain_timeout
-    }
-
-    /// Run the accept loop (UDP socket version).
-    ///
-    /// This is a low-level loop that receives UDP packets and processes
-    /// initial QUIC handshakes. For full QUIC connection handling, use
-    /// with `ServerRuntime`.
-    pub async fn run_udp_receiver(
-        &self,
-        socket: &UdpSocket,
-        packet_handler: impl Fn(&[u8], SocketAddr) -> bool,
-    ) -> std::io::Result<()> {
-        let mut buf = vec![0u8; 65535];
-
-        while !self.is_shutdown() {
-            match tokio::time::timeout(self.config.accept_timeout, socket.recv_from(&mut buf)).await
-            {
-                Ok(Ok((len, addr))) => {
-                    self.stats.queue_depth.fetch_add(1, Ordering::Relaxed);
-
-                    // Process packet
-                    let accepted = packet_handler(&buf[..len], addr);
-
-                    if accepted {
-                        self.stats.accepted.fetch_add(1, Ordering::Relaxed);
-                    }
-
-                    self.stats.queue_depth.fetch_sub(1, Ordering::Relaxed);
-                }
-                Ok(Err(e)) => {
-                    log::warn!("Accept loop recv error: {}", e);
-                }
-                Err(_) => {
-                    // Timeout - check shutdown and continue
-                }
-            }
-        }
-
-        log::info!("Accept loop shutting down, draining for {:?}", self.config.drain_timeout);
-
-        // Drain phase - accept remaining connections with timeout
-        let drain_deadline = tokio::time::Instant::now() + self.config.drain_timeout;
-        while tokio::time::Instant::now() < drain_deadline {
-            match tokio::time::timeout(Duration::from_millis(100), socket.recv_from(&mut buf)).await
-            {
-                Ok(Ok((len, addr))) => {
-                    packet_handler(&buf[..len], addr);
-                }
-                _ => break,
-            }
-        }
-
-        log::info!("Accept loop shutdown complete");
-        Ok(())
     }
 }
 

@@ -62,18 +62,13 @@ pub struct Config {
     pub(crate) dgram_recv_max_queue_len: usize,
     pub(crate) dgram_send_max_queue_len: usize,
     pub(crate) path_challenge_recv_max_queue_len: usize,
-    pub(crate) max_connection_window: u64,
-    pub(crate) max_stream_window: u64,
     pub(crate) max_amplification_factor: usize,
     pub(crate) send_capacity_factor: f64,
     pub(crate) pmtu_discovery_enabled: bool,
     pub(crate) pmtu_policy: PmtuPolicy,
-    pub(crate) disable_dcid_reuse: bool,
-    pub(crate) track_unknown_transport_params: Option<usize>,
     // Pacing / Hystart / Initial CWND / Initial RTT
     pub(crate) pacing: bool,
     pub(crate) max_pacing_rate: Option<u64>,
-    pub(crate) hystart: bool,
     pub(crate) initial_congestion_window_packets: usize,
     /// Initial RTT estimate in milliseconds used before real measurements arrive (default: 100).
     pub(crate) initial_rtt_ms: u64,
@@ -81,16 +76,12 @@ pub struct Config {
     /// survives long outages cheaply; nested-tunnel callers lower it so probe
     /// gaps stay bounded across stacked recovery owners (default: 16).
     pub(crate) pto_backoff_cap: u32,
-    // Optional: TLS/QLog compatibility knobs
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub(crate) qlog_config: Option<(String, String, String, u32)>,
     #[cfg(any(test, feature = "rust-tests"))]
     pub(crate) ticket_key: Option<crate::secret::SecretBytes>,
     #[cfg(any(test, feature = "rust-tests"))]
     pub(crate) tls_session: Option<crate::secret::SecretBytes>,
     pub(crate) simd_enabled: bool,
     pub(crate) custom_bbr_settings: Option<Vec<u8>>,
-    pub(crate) active_connection_id_limit: u64,
     pub(crate) stateless_reset_token: Option<[u8; 16]>,
     pub(crate) initial_token: Option<Vec<u8>>,
     // Set by StealthManager. The wire budget of the connection picks the size.
@@ -173,29 +164,21 @@ impl Config {
             dgram_recv_max_queue_len: 0,
             dgram_send_max_queue_len: 0,
             path_challenge_recv_max_queue_len: 3,
-            max_connection_window: 24 * 1024 * 1024,
-            max_stream_window: 6 * 1024 * 1024,
             max_amplification_factor: 3,
             send_capacity_factor: 1.0,
             pmtu_discovery_enabled: true, // DPLPMTUD enabled by default (RFC 8899)
             pmtu_policy: PmtuPolicy::default(),
-            disable_dcid_reuse: false,
-            track_unknown_transport_params: None,
             pacing: true,
             max_pacing_rate: None,
-            hystart: true,
             initial_congestion_window_packets: 10,
             initial_rtt_ms: 100,
             pto_backoff_cap: recovery::K_PTO_BACKOFF_CAP_DEFAULT,
-            #[cfg(any(test, feature = "rust-tests"))]
-            qlog_config: None,
             #[cfg(any(test, feature = "rust-tests"))]
             ticket_key: None,
             #[cfg(any(test, feature = "rust-tests"))]
             tls_session: None,
             simd_enabled: true,
             custom_bbr_settings: None,
-            active_connection_id_limit: 8,
             stateless_reset_token: None,
             initial_token: None,
             stealth_padding_enabled: false,
@@ -438,10 +421,6 @@ impl Config {
     pub fn migration_policy(&self) -> MigrationPolicy {
         self.migration_policy
     }
-    /// Sets the anti-amplification factor for unvalidated paths (default: 3x).
-    pub fn set_max_amplification_factor(&mut self, v: usize) {
-        self.max_amplification_factor = v;
-    }
     /// Sets the send capacity multiplier, clamped to [0.1, 16.0].
     pub fn set_send_capacity_factor(&mut self, v: f64) {
         // Keep the range conservative to avoid pathological send bursts.
@@ -460,26 +439,6 @@ impl Config {
         self.pmtu_policy = policy.validate()?;
         Ok(())
     }
-    /// Sets the maximum number of queued PATH_CHALLENGE frames per path.
-    pub fn set_path_challenge_recv_max_queue_len(&mut self, v: usize) {
-        self.path_challenge_recv_max_queue_len = v;
-    }
-    /// Sets the maximum connection-level receive window in bytes.
-    pub fn set_max_connection_window(&mut self, v: u64) {
-        self.max_connection_window = v;
-    }
-    /// Sets the maximum per-stream receive window in bytes.
-    pub fn set_max_stream_window(&mut self, v: u64) {
-        self.max_stream_window = v;
-    }
-    /// Disables destination Connection ID reuse across paths.
-    pub fn set_disable_dcid_reuse(&mut self, v: bool) {
-        self.disable_dcid_reuse = v;
-    }
-    /// Enables tracking of unknown transport parameters up to `size` bytes.
-    pub fn enable_track_unknown_transport_parameters(&mut self, size: usize) {
-        self.track_unknown_transport_params = Some(size);
-    }
     /// Enables QUIC DATAGRAM support with the given queue depths.
     pub fn enable_dgram(&mut self, recv_q: usize, send_q: usize) {
         self.dgram_recv_max_queue_len = recv_q;
@@ -492,10 +451,6 @@ impl Config {
     /// Sets the maximum pacing rate in bytes/sec.
     pub fn set_max_pacing_rate(&mut self, v: u64) {
         self.max_pacing_rate = Some(v);
-    }
-    /// Enables or disables HyStart slow-start exit algorithm.
-    pub fn enable_hystart(&mut self, v: bool) {
-        self.hystart = v;
     }
     /// Sets the initial congestion window in number of packets.
     pub fn set_initial_congestion_window_packets(&mut self, packets: usize) {
@@ -599,7 +554,6 @@ mod tests {
         assert_eq!(cfg.ack_delay_exponent, 3);
         assert_eq!(cfg.max_ack_delay, 25);
         assert!(cfg.pacing_enabled());
-        assert!(cfg.hystart);
         assert_eq!(cfg.initial_congestion_window_packets, 10);
         assert_eq!(cfg.initial_rtt_ms, 100);
         assert!(cfg.simd_enabled());

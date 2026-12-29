@@ -369,13 +369,6 @@ impl Connection {
         }
     }
 
-    /// Streams that we may still open.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub(super) fn own_streams_left(&self, uni: bool) -> u64 {
-        let own = &self.stream_limits.own;
-        own.allowed[usize::from(uni)].saturating_sub(own.opened[usize::from(uni)])
-    }
-
     /// Close the connection because the peer broke a rule.
     pub(super) fn fail_connection(&mut self, error: ConnectionError, code: u64) -> ConnectionError {
         self.record_local_error(error.clone());

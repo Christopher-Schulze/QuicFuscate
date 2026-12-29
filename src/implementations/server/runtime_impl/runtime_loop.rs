@@ -467,14 +467,6 @@ impl ServerRuntime {
                         runtime_fault = Some(fault);
                         break;
                     }
-                    let qkey_registry = self.live().qkey_registry.clone();
-                    if let Err(error) = qkey_registry
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .prune_replay_window()
-                    {
-                        log::error!("QKey replay-window pruning unavailable: {error}");
-                    }
                     let runtime_parts = self.live_parts();
                     if let Err(fault) = runtime_parts.live_state
                         .run_housekeeping_tick(

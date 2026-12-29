@@ -822,12 +822,6 @@ impl SyslogWriter {
         self.sock.send(line.as_bytes())?;
         Ok(())
     }
-
-    /// Override the syslog facility (default: 1 = user).
-    pub fn with_facility(mut self, facility: u8) -> Self {
-        self.facility = facility;
-        self
-    }
 }
 
 /// Map a `log::Level` to an RFC 5424 severity code.

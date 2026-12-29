@@ -2,23 +2,12 @@ use super::{Config, TrafficAnalysisDefense, TrafficAnalysisPolicy};
 use qf_stealth::OsFingerprintProfile;
 
 impl Config {
-    /// Sets the target OS fingerprint profile for TCP/ICMP packet normalization
-    /// on the TUN egress path (TODO-462).
-    pub fn set_fingerprint_profile(&mut self, profile: OsFingerprintProfile) {
-        self.fingerprint_profile = profile;
-    }
-
     /// Returns the currently configured OS fingerprint profile.
     pub fn fingerprint_profile(&self) -> OsFingerprintProfile {
         self.fingerprint_profile
     }
 
     // --- Stealth padding and traffic-analysis defense (TODO-455) ---
-
-    /// Sets the maximum number of active connection IDs the peer may use.
-    pub fn set_active_connection_id_limit(&mut self, v: u64) {
-        self.active_connection_id_limit = v;
-    }
 
     /// Sets the 16-byte stateless reset token for this connection.
     pub fn set_stateless_reset_token(&mut self, token: [u8; 16]) {
@@ -39,11 +28,6 @@ impl Config {
     pub fn set_stealth_timing(&mut self, enabled: bool, max_jitter_us: u32) {
         self.stealth_timing_enabled = enabled;
         self.stealth_timing_max_jitter_us = max_jitter_us;
-    }
-
-    /// Sets the timing obfuscation rate (0-100%).
-    pub fn set_stealth_timing_rate(&mut self, rate: u8) {
-        self.stealth_timing_rate = rate.min(100);
     }
 
     /// Sets ACK-eliciting threshold (packets) before emitting ACK.

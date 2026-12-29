@@ -55,15 +55,6 @@ pub fn load_server_identity(
     Ok(())
 }
 
-pub fn start_runtime_profile_rotation(
-    runtime_owner: &Arc<StealthRuntimeOwner>,
-    stealth_config: Arc<std::sync::Mutex<StealthConfig>>,
-    profiles: Vec<FingerprintProfile>,
-    profile_interval_secs: u64,
-) -> Result<(), String> {
-    runtime_owner.start(Some(stealth_config), profiles, profile_interval_secs)
-}
-
 pub(crate) fn start_runtime_profile_rotation_with_generation(
     runtime_owner: &Arc<StealthRuntimeOwner>,
     stealth_config: Arc<std::sync::Mutex<StealthConfig>>,

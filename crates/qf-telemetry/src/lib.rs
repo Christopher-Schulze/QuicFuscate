@@ -472,12 +472,6 @@ pub fn fec_instance_transition(
     }
 }
 
-/// Add one loss-controller sample to the process aggregate.
-pub fn fec_observe_loss(lost_packets: u64, observed_packets: u64) {
-    FEC_OBSERVED_LOST_PACKETS.inc_by(lost_packets.min(observed_packets));
-    FEC_OBSERVED_PACKETS.inc_by(observed_packets);
-}
-
 /// Add independently timed transport send/loss callback deltas to the process aggregate.
 pub fn fec_observe_transport_loss(lost_packets: u64, sent_packets: u64) {
     FEC_OBSERVED_LOST_PACKETS.inc_by(lost_packets);

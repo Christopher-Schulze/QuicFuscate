@@ -425,34 +425,6 @@ fn nft_output_contains_fragment(output: &str, fragment: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn verify_nft_table_rules(
-    family: &str,
-    table: &str,
-    required_fragments: &[&str],
-) -> Result<(), std::io::Error> {
-    let output = Command::new("nft")
-        .args(["list", "table", family, table])
-        .output()
-        .map_err(|error| std::io::Error::other(format!("nft table verify: {error}")))?;
-    if !output.status.success() {
-        return Err(std::io::Error::other(format!(
-            "nft table verify returned status {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim(),
-        )));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(missing) =
-        required_fragments.iter().find(|fragment| !nft_output_contains_fragment(&stdout, fragment))
-    {
-        return Err(std::io::Error::other(format!(
-            "nft table {family} {table} is missing required rule fragment {missing:?}"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
 /// Verify that every rule in an owned nftables table carries the expected marker.
 pub fn verify_nft_table_owner(
     family: &str,
@@ -664,24 +636,6 @@ pub fn cleanup_windows_firewall_rule(name: &str) -> Result<CleanupOutcome, Clean
         || {
             remove_windows_resource(
                 "Get-NetFirewallRule -DisplayName '{name}' -ErrorAction Stop | Remove-NetFirewallRule -ErrorAction Stop",
-                name,
-            )
-        },
-        std::thread::sleep,
-    )
-}
-
-#[cfg(target_os = "windows")]
-pub fn cleanup_windows_nat(name: &str) -> Result<CleanupOutcome, CleanupError> {
-    let resource =
-        cleanup::OwnedResourceId::new(cleanup::OwnedResourceKind::WindowsNat, name.to_string());
-    cleanup::cleanup_owned_resource(
-        resource,
-        cleanup::CleanupPolicy::standard(),
-        || windows_resource_exists("Get-NetNat -Name '{name}'", name),
-        || {
-            remove_windows_resource(
-                "Remove-NetNat -Name '{name}' -Confirm:$false -ErrorAction Stop",
                 name,
             )
         },

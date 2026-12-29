@@ -71,20 +71,6 @@ impl IpPool {
         }
     }
 
-    /// Allocate a specific IP (if available).
-    pub fn allocate_specific(&mut self, ip: Ipv4Addr) -> bool {
-        let ip_u32 = u32::from(ip);
-        if ip_u32 >= self.start && ip_u32 <= self.end && !self.allocated.contains(&ip_u32) {
-            self.allocated.insert(ip_u32);
-            if ip_u32 == self.next_cursor {
-                self.next_cursor = self.next_address(ip_u32);
-            }
-            true
-        } else {
-            false
-        }
-    }
-
     /// Release an IP back to the pool.
     pub fn release(&mut self, ip: Ipv4Addr) {
         let ip_u32 = u32::from(ip);

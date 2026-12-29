@@ -66,7 +66,6 @@ fn retry_reset_retires_packets_and_timers_but_preserves_cc_policy_and_callbacks(
     let mut recovery = Recovery::with_algorithm(12_000, 1200, super::cc::Algorithm::Reno);
     recovery.set_pto_backoff_cap(5);
     recovery.set_batch_size(32);
-    recovery.hystart = false;
     recovery.pacing = false;
     let sent = Arc::new(AtomicUsize::new(0));
     let lost = Arc::new(AtomicUsize::new(0));
@@ -114,7 +113,6 @@ fn retry_reset_retires_packets_and_timers_but_preserves_cc_policy_and_callbacks(
     assert_eq!(recovery.rtt, Duration::from_millis(75));
     assert_eq!(recovery.get_batch_size(), 32);
     assert_eq!(recovery.pto_deadline_growth_cap(), 5);
-    assert!(!recovery.hystart);
     assert!(!recovery.pacing);
     assert_eq!(lost.load(Ordering::Relaxed), 0);
     recovery.on_packet_sent_in_space(super::PacketSpace::Initial, 9, 1200, true, true, None, now);

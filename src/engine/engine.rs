@@ -188,11 +188,6 @@ impl QuicFuscateEngine {
         self.callbacks.lock().push(Arc::new(callback));
     }
 
-    /// Remove all callbacks.
-    pub fn clear_callbacks(&mut self) {
-        self.callbacks.lock().clear();
-    }
-
     /// Subscribe to structured engine events for control-plane integration.
     pub fn subscribe_events(&self) -> mpsc::Receiver<EngineEvent> {
         let (tx, rx) = mpsc::channel();
@@ -1030,11 +1025,6 @@ impl QuicFuscateEngine {
         self.notify_disconnected(reason);
     }
 
-    /// Check if the kill switch is currently enabled.
-    pub fn is_kill_switch_enabled(&self) -> bool {
-        self.kill_switch.as_ref().map(|ks| ks.is_enabled()).unwrap_or(false)
-    }
-
     /// Detected loss of the active connection that
     /// [`Self::service_connection_health`] has not handled yet.
     pub fn pending_connection_loss(&self) -> Option<DisconnectReason> {
@@ -1370,11 +1360,6 @@ impl QuicFuscateEngine {
         let mut candidate = self.config.clone();
         candidate.connection.enable_0rtt = enable;
         self.apply_config_candidate(candidate)
-    }
-
-    /// Get whether the engine is in client mode.
-    pub fn is_client(&self) -> bool {
-        self.config.engine.mode == EngineMode::Client
     }
 
     /// Get whether the engine is in server mode.

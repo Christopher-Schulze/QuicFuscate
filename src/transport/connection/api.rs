@@ -522,37 +522,10 @@ impl Connection {
         }
     }
 
-    /// Peeks at the front received DATAGRAM without consuming it.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn dgram_recv_peek(
-        &self,
-        buf: &mut [u8],
-        len: usize,
-    ) -> Result<usize, crate::error::ConnectionError> {
-        if self.dgram_recv_queue.is_empty() {
-            return Err(crate::error::ConnectionError::Done);
-        }
-        let front = &self.dgram_recv_queue[0];
-        let n = std::cmp::min(len, std::cmp::min(buf.len(), front.len()));
-        buf[..n].copy_from_slice(&front[..n]);
-        Ok(n)
-    }
-
-    /// Returns the byte length of the front received DATAGRAM, if any.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn dgram_recv_front_len(&self) -> Option<usize> {
-        self.dgram_recv_queue.front().map(|v| v.len())
-    }
-
     /// Number of DATAGRAMs currently in the receive queue.
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn dgram_recv_queue_len(&self) -> usize {
         self.dgram_recv_queue.len()
-    }
-    /// Total bytes across all DATAGRAMs in the receive queue.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn dgram_recv_queue_byte_size(&self) -> usize {
-        self.dgram_recv_queue.iter().map(|v| v.len()).sum()
     }
     /// Number of DATAGRAMs currently in the send queue.
     pub fn dgram_send_queue_len(&self) -> usize {
@@ -586,30 +559,6 @@ impl Connection {
         let lim = self.config.dgram_recv_max_queue_len;
         lim > 0 && self.dgram_recv_queue.len() >= lim
     }
-    /// Enqueues an owned `Vec<u8>` as a DATAGRAM for transmission (test helper).
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn dgram_send_vec(&mut self, buf: Vec<u8>) -> Result<(), crate::error::ConnectionError> {
-        if buf.len() > self.dgram_send_max_size {
-            return Err(crate::error::ConnectionError::InvalidState);
-        }
-        // Delegate to dgram_send so zero_copy path is handled uniformly
-        self.dgram_send(&buf[..])
-    }
-    /// Removes outgoing DATAGRAMs matching the predicate.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn dgram_purge_outgoing<FN: Fn(&[u8]) -> bool>(&mut self, f: FN) {
-        self.dgram_send_queue.retain(|d| !f(&d.data));
-    }
-    /// Returns the maximum DATAGRAM payload size, or `None` if the send queue is full.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn dgram_max_writable_len(&self) -> Option<usize> {
-        if self.is_dgram_send_queue_full() {
-            None
-        } else {
-            Some(self.dgram_send_max_size)
-        }
-    }
-
     /// Returns true if the connection is established
     pub fn is_established(&self) -> bool {
         self.is_established && !self.is_closed && self.tls_handshake_complete()
@@ -659,11 +608,6 @@ impl Connection {
     pub fn remote_error(&self) -> Option<&crate::error::ConnectionError> {
         self.remote_error.as_ref()
     }
-    /// Returns true if the connection has any readable streams
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn is_readable(&self) -> bool {
-        !self.readable_streams.is_empty()
-    }
     /// Returns whether this is a server-side connection
     pub fn is_server(&self) -> bool {
         self.is_server
@@ -672,11 +616,6 @@ impl Connection {
     /// Return the negotiated QUIC version used by this connection.
     pub(crate) fn config_version(&self) -> u32 {
         self.config.version()
-    }
-
-    /// Returns a mutable reference to the BBR3 recovery/congestion controller.
-    pub fn recovery_mut(&mut self) -> &mut recovery::Recovery {
-        &mut self.recovery
     }
 
     /// Loss-rate threshold above which FEC escalation is triggered.
@@ -692,11 +631,6 @@ impl Connection {
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn is_timed_out(&self) -> bool {
         self.timeout_count > 0
-    }
-    /// Returns true when a session ticket is present in config or provider state.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn is_resumed(&self) -> bool {
-        self.tls_provider.as_ref().is_some_and(|provider| provider.handshake_resumed())
     }
     /// Returns true while the transport has active 0-RTT keys before TLS completion.
     #[cfg(any(test, feature = "rust-tests"))]
@@ -965,12 +899,6 @@ impl Connection {
         self.config.stealth_padding_enabled
     }
 
-    /// Current Brain runtime permission set (test accessor).
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn brain_runtime_permissions_for_test(&self) -> crate::transport::BrainRuntimePermissions {
-        self.brain_runtime_permissions
-    }
-
     /// Set or clear the transport observer (integration hook)
     pub fn set_observer(&mut self, obs: Option<Arc<dyn TransportObserver>>) {
         self.observer = obs;
@@ -1062,36 +990,9 @@ impl Connection {
         &self.scid
     }
 
-    /// Returns the original destination connection ID bound to the Initial packet space.
-    ///
-    /// The value remains stable for the connection lifetime, including after Retry. It is
-    /// exposed read-only so higher authenticated protocols can bind context without inferring
-    /// endpoint-specific CID semantics from packet headers.
-    pub fn initial_destination_id(&self) -> &ConnectionId {
-        &self.initial_dcid
-    }
-
-    /// Returns the original client-selected Destination Connection ID, independent of Retry
-    /// Initial-key derivation on the server.
-    pub fn original_destination_id(&self) -> &ConnectionId {
-        &self.original_dcid
-    }
-
     /// Returns the current destination connection ID used for outgoing packets.
     pub fn destination_id(&self) -> &ConnectionId {
         &self.dcid
-    }
-
-    /// Return the local CID context only when all required transport IDs exist.
-    ///
-    /// The returned pair is (initial destination CID, current destination CID). A higher
-    /// protocol must combine it with the peer-authenticated role and source CID; this accessor
-    /// intentionally does not guess a cross-endpoint ordering.
-    pub fn private_protocol_local_connection_ids(&self) -> Option<(Vec<u8>, Vec<u8>)> {
-        if self.initial_dcid.is_empty() || self.dcid.is_empty() {
-            return None;
-        }
-        Some((self.initial_dcid.as_ref().to_vec(), self.dcid.as_ref().to_vec()))
     }
 
     /// Return the canonical connection-ID pair shared by both authenticated endpoints.
@@ -1114,22 +1015,6 @@ impl Connection {
         &self,
     ) -> Result<u64, crate::error::ConnectionError> {
         self.next_send_packet_number(2)
-    }
-
-    /// Returns all source IDs (minimal: only current scid)
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn source_ids(&self) -> impl Iterator<Item = &ConnectionId> {
-        std::iter::once(&self.scid)
-    }
-    /// Peer streams left (bidi)
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn peer_streams_left_bidi(&self) -> u64 {
-        self.own_streams_left(false)
-    }
-    /// Peer streams left (uni)
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn peer_streams_left_uni(&self) -> u64 {
-        self.own_streams_left(true)
     }
 
     /// Closes the connection with an application or transport close frame.

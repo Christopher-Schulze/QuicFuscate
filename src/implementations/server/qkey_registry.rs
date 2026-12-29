@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use crate::secret::{SecretBytes, SecretString};
 use qf_engine_types::QKeyToken;
 
-use super::auth_frame::AuthFrame;
 use super::qkey_registry_storage::{RegistryStorage, RewriteReason};
-use super::replay_window::ReplayWindow;
 
 pub use super::qkey_registry_storage::QKeyRegistryError;
 
@@ -81,16 +79,11 @@ pub struct QKeyRegistry {
     max_entries: usize,
     storage: Option<RegistryStorage>,
     default_ttl_secs: Option<u64>,
-    /// Sliding-window anti-replay protection for QKey auth frames.
-    replay_window: ReplayWindow,
     /// Wall-clock source for epoch metadata and expiry decisions.
     clock: crate::time_source::ProtocolClock,
     #[cfg(any(test, feature = "rust-tests"))]
     initial_lookup_count: u64,
 }
-
-/// Default replay-window size in seconds for auth-frame replay protection.
-const DEFAULT_AUTH_REPLAY_WINDOW_SECS: u64 = 300;
 
 impl QKeyRegistry {
     pub fn new_in_memory(max_entries: usize, default_ttl_secs: Option<u64>) -> Self {
@@ -112,7 +105,6 @@ impl QKeyRegistry {
             max_entries,
             storage: None,
             default_ttl_secs,
-            replay_window: ReplayWindow::new(DEFAULT_AUTH_REPLAY_WINDOW_SECS),
             clock: clock.clone(),
             #[cfg(any(test, feature = "rust-tests"))]
             initial_lookup_count: 0,
@@ -158,7 +150,6 @@ impl QKeyRegistry {
             max_entries,
             storage: Some(storage),
             default_ttl_secs,
-            replay_window: ReplayWindow::new(DEFAULT_AUTH_REPLAY_WINDOW_SECS),
             clock,
             #[cfg(any(test, feature = "rust-tests"))]
             initial_lookup_count: 0,
@@ -390,38 +381,6 @@ impl QKeyRegistry {
         self.lookup_initial_id_token(token)
     }
 
-    /// Verify a QKey auth frame end-to-end: look up the record by the frame's
-    /// `client_id`, confirm the HMAC proves possession of the QKey token, then
-    /// run the frame through the replay window so a captured frame cannot be
-    /// reused.
-    ///
-    /// Returns `true` only if the record exists, the HMAC is valid, and the
-    /// `(timestamp, nonce)` pair is fresh.
-    pub fn verify_auth_frame(&mut self, frame: &AuthFrame, qkey_token: &[u8]) -> bool {
-        let now = match current_epoch_secs(&self.clock) {
-            Ok(now) => now,
-            Err(_) => return false,
-        };
-        let exists = self
-            .entries
-            .iter()
-            .any(|entry| entry.id == frame.client_id && !is_expired(entry.expires_at, now));
-        if !exists {
-            return false;
-        }
-        if !frame.verify(&frame.client_id, qkey_token) {
-            return false;
-        }
-        self.replay_window.check_and_mark(frame.timestamp, &frame.nonce)
-    }
-
-    /// Prune replay slots against the current Unix-epoch timestamp.
-    pub fn prune_replay_window(&mut self) -> Result<(), QKeyRegistryError> {
-        let now = current_epoch_secs(&self.clock)?;
-        self.replay_window.prune(now);
-        Ok(())
-    }
-
     /// Find the record that the token of an Initial packet names: by a hidden ID, or by
     /// the plain 12-character ID of clients up to 0.6.1.
     pub fn lookup_initial_id_token(&mut self, token: &[u8]) -> Option<QKeyRecord> {
@@ -541,7 +500,6 @@ pub(super) fn is_expired(expires_at: Option<u64>, now: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::auth_frame::AuthFrame;
     use super::*;
     use qf_engine_types as qkey;
     use std::path::Path;
@@ -989,69 +947,5 @@ mod tests {
         assert!(!ids.contains(&e1.id));
         assert!(ids.contains(&e2.id));
         assert!(ids.contains(&e3.id));
-    }
-
-    #[test]
-    fn verify_auth_frame_accepts_fresh_and_rejects_replay() {
-        let token_hex = mk_token_hex('7');
-        let qkey_value = mk_qkey_with_token(&token_hex);
-        let id = qkey_id(&qkey_value);
-
-        let mut reg = QKeyRegistry::new_in_memory(200, None);
-        reg.insert(qkey_value, token_hex.clone().into(), None).expect("insert");
-
-        let token_bytes = hex::decode(token_hex.to_ascii_lowercase()).expect("decode token");
-        let mut nonce = [0u8; 16];
-        for (i, b) in nonce.iter_mut().enumerate() {
-            *b = i as u8;
-        }
-        let frame = AuthFrame::build(&id, &token_bytes, 1_700_000_000, &nonce);
-
-        // Fresh frame: HMAC valid + nonce unseen -> accepted.
-        assert!(reg.verify_auth_frame(&frame, &token_bytes));
-
-        // Replay: same (timestamp, nonce) -> rejected.
-        assert!(!reg.verify_auth_frame(&frame, &token_bytes));
-
-        // New nonce, same timestamp -> accepted.
-        let mut nonce2 = nonce;
-        nonce2[0] ^= 0xff;
-        let frame2 = AuthFrame::build(&id, &token_bytes, 1_700_000_000, &nonce2);
-        assert!(reg.verify_auth_frame(&frame2, &token_bytes));
-    }
-
-    #[test]
-    fn verify_auth_frame_rejects_unknown_client_id() {
-        let token_hex = mk_token_hex('8');
-        let qkey_value = mk_qkey_with_token(&token_hex);
-        let mut reg = QKeyRegistry::new_in_memory(200, None);
-        reg.insert(qkey_value, token_hex.clone().into(), None).expect("insert");
-
-        let token_bytes = hex::decode(token_hex.to_ascii_lowercase()).expect("decode token");
-        let nonce = [0u8; 16];
-        // Valid HMAC for a client id that is not registered.
-        let frame = AuthFrame::build("deadbeefdead", &token_bytes, 1, &nonce);
-        assert!(!reg.verify_auth_frame(&frame, &token_bytes));
-    }
-
-    #[test]
-    fn verify_auth_frame_rejects_wrong_token() {
-        let token_hex = mk_token_hex('9');
-        let qkey_value = mk_qkey_with_token(&token_hex);
-        let id = qkey_id(&qkey_value);
-        let mut reg = QKeyRegistry::new_in_memory(200, None);
-        reg.insert(qkey_value, token_hex.clone().into(), None).expect("insert");
-
-        let token_bytes = hex::decode(token_hex.to_ascii_lowercase()).expect("decode token");
-        let wrong_token = {
-            let mut t = [0u8; 32];
-            for (i, b) in t.iter_mut().enumerate() {
-                *b = (i as u8).wrapping_add(7);
-            }
-            t.to_vec()
-        };
-        let nonce = [1u8; 16];
-        let frame = AuthFrame::build(&id, &token_bytes, 1, &nonce);
-        assert!(!reg.verify_auth_frame(&frame, &wrong_token));
     }
 }

@@ -60,22 +60,6 @@ impl StealthManager {
         )
     }
 
-    /// Creates a stealth manager attached to an explicit runtime owner.
-    pub fn new_with_runtime_owner(
-        config: StealthConfig,
-        optimization_manager: Arc<OptimizationManager>,
-        crypto_manager: Arc<CryptoManager>,
-        runtime_owner: Option<Arc<StealthRuntimeOwner>>,
-    ) -> Self {
-        Self::new_with_runtime_owner_and_clock(
-            config,
-            optimization_manager,
-            crypto_manager,
-            runtime_owner,
-            crate::time_source::ProtocolClock::default(),
-        )
-    }
-
     /// Creates a stealth manager attached to an explicit runtime and protocol clock.
     pub fn new_with_runtime_owner_and_clock(
         config: StealthConfig,
@@ -174,66 +158,6 @@ impl StealthManager {
             return None;
         }
         Some(CoverTargetRotator::new(config.reality_cover_targets.clone()))
-    }
-
-    /// Debug consistency check: validates TLS fingerprint matches header profile.
-    #[cfg(debug_assertions)]
-    pub fn validate_profile_consistency(&self, tls_profile_name: &str) {
-        let fingerprint = self.fingerprint.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let expected_browser = match fingerprint.browser {
-            BrowserProfile::Chrome => "chrome",
-            BrowserProfile::Firefox => "firefox",
-            BrowserProfile::Safari => "safari",
-            BrowserProfile::Edge => "edge",
-        };
-
-        let expected_os = match fingerprint.os {
-            OsProfile::Windows => "windows",
-            OsProfile::MacOS => "macos",
-            OsProfile::Linux => "linux",
-            OsProfile::Android => "android",
-            OsProfile::IOS => "ios",
-        };
-
-        if !tls_profile_name.to_lowercase().contains(expected_browser) {
-            debug!(
-                "Profile consistency warning: TLS profile '{}' may not match browser '{}'",
-                tls_profile_name, expected_browser
-            );
-        }
-
-        if !tls_profile_name.to_lowercase().contains(expected_os) {
-            debug!(
-                "Profile consistency warning: TLS profile '{}' may not match OS '{}'",
-                tls_profile_name, expected_os
-            );
-        }
-
-        // Validate sec-ch-ua consistency for Chromium browsers
-        if matches!(fingerprint.browser, BrowserProfile::Chrome | BrowserProfile::Edge) {
-            let masquerade = Http3Masquerade::new(fingerprint.clone());
-            let sec_ch_ua = masquerade.build_sec_ch_ua();
-            let ua = &fingerprint.user_agent;
-
-            // Extract version from both and compare
-            if let (Some(ua_ver), Some(ch_ver)) = (
-                masquerade
-                    .extract_major_version(ua, "Chrome")
-                    .or_else(|| masquerade.extract_major_version(ua, "Edg")),
-                masquerade
-                    .extract_major_version(&sec_ch_ua, "Chrome")
-                    .or_else(|| masquerade.extract_major_version(&sec_ch_ua, "Edge")),
-            ) {
-                if ua_ver != ch_ver {
-                    debug!(
-                        "Profile consistency warning: UA version {} != sec-ch-ua version {}",
-                        ua_ver, ch_ver
-                    );
-                }
-            }
-        }
-
-        debug!("Profile consistency check completed for {}/{}", expected_browser, expected_os);
     }
 
     /// Builds the shared wire byte ledger for a new connection (TODO-1052).
@@ -924,12 +848,6 @@ impl StealthManager {
         if current_preference != desired_preference {
             self.prefer_masque.store(desired_preference, Ordering::Relaxed);
         }
-    }
-
-    /// Triggers Intelligent-mode MASQUE escalation logic for testing.
-    #[cfg(any(test, feature = "rust-tests"))]
-    pub fn maybe_escalate_masque_intelligent_for_test(&self) {
-        self.maybe_escalate_masque_intelligent();
     }
 
     /// Syncs MASQUE preference using a telemetry hint value (test-only).

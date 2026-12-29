@@ -33,18 +33,6 @@ pub fn native() -> NativePlatform {
     NativePlatform::new()
 }
 
-/// Detect current platform.
-pub fn current_platform() -> Platform {
-    #[cfg(target_os = "linux")]
-    return Platform::Linux;
-    #[cfg(target_os = "macos")]
-    return Platform::MacOS;
-    #[cfg(target_os = "windows")]
-    return Platform::Windows;
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    return Platform::Unsupported;
-}
-
 /// Supported platforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {

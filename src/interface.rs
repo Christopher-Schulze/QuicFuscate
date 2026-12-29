@@ -852,21 +852,6 @@ impl TunInterface {
             }
         }
     }
-
-    /// Convenience loop: repeatedly reads from TUN and invokes callback with a
-    /// borrowed slice into a pooled block. The callback may copy or process in
-    /// place; the block is returned to the pool once the callback returns.
-    ///
-    /// This compatibility wrapper runs until the device returns an error. New
-    /// callers should use [`Self::reader_loop_with_shutdown`] so the reader can
-    /// be joined deterministically.
-    pub fn reader_loop<F>(&self, mut on_packet: F) -> io::Result<()>
-    where
-        F: FnMut(&[u8]),
-    {
-        let shutdown = AtomicBool::new(false);
-        self.reader_loop_with_shutdown(&shutdown, |packet| on_packet(packet))
-    }
 }
 
 /// Reactor-integrated TUN read end (unix): wraps the nonblocking TUN

@@ -876,22 +876,6 @@ impl ClientDataPlane {
         self.physical().recv_memory_pool()
     }
 
-    pub fn validate_topology_runtime(&self) -> Result<(), EngineError> {
-        let Some(topology) = self.topology.as_ref() else {
-            return Ok(());
-        };
-        for (index, hop) in topology.hops.iter().enumerate() {
-            let expected =
-                if index + 1 == topology.hops.len() { HopRole::Exit } else { HopRole::Relay };
-            if hop.role != expected {
-                return Err(EngineError::Config(format!(
-                    "circuit hop {index} runtime role mismatch"
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// Build one independent bounded ingress queue per relay link.
     ///
     /// Each link owns private queue state; constructing entries by cloning a
