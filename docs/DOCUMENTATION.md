@@ -1606,7 +1606,8 @@ This is a separate, stronger and costly defense in `[transport.traffic_analysis]
 - Events carry direction only, not length.
 - `SendPadding` becomes QUIC PADDING paid from the wire budget. At the cap it is dropped and `quicfuscate_maybenot_padding_budget_dropped_total` rises.
 - `BlockOutgoing` is limited to a quarter of the PTO and never holds pure ACK packets.
-- Load only machines you trust. The event loop has no work limit, so a faulty machine can hang a connection (TODO-1097).
+- A machine may cause 10,000 steps per second by itself. One that triggers itself without end is turned off for that connection with a warning, and traffic goes on.
+- Packets that fail to decrypt are not reported to the machine. Received padding counts as a normal packet.
 
 ### Stealth Cover Traffic
 

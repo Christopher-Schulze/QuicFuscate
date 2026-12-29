@@ -13,6 +13,10 @@
 //! - `BlockOutgoing` opens a send block clamped to `pto / 4` (TODO-1053)
 //!   that never holds pure-ACK output.
 //!
+//! Two events differ from the upstream contract: packets that fail to decrypt are
+//! not reported, so nobody outside can drive a machine, and received padding counts
+//! as a normal packet.
+//!
 //! No machine loads by default. A machine is an operator opt-in via
 //! `stealth.maybenot_machine`, gated to stealth-family modes, and the
 //! upstream simulator numbers still decide whether `Stealth MAX` ever
@@ -54,6 +58,11 @@ struct BlockedWindow {
     bypassable: bool,
 }
 
+/// Steps per second that a machine may cause by itself: timers, blocks and padding.
+/// Useful machines need a few hundred. A machine that keeps triggering itself would
+/// otherwise hold the event loop forever.
+const MAX_OWN_STEPS_PER_SECOND: u32 = 10_000;
+
 type ConnFramework = Framework<Vec<Machine>, SmallRng, Instant>;
 
 /// Per-connection Maybenot runtime: framework plus the action and
@@ -65,6 +74,10 @@ pub(crate) struct MaybenotRuntime {
     blocked: Option<BlockedWindow>,
     pending_pad: VecDeque<PendingPad>,
     event_queue: VecDeque<TriggerEvent>,
+    /// Start of the current second and the machine's own steps in it.
+    own_steps: (Instant, u32),
+    /// The machine broke its limit. It stays off for the rest of the connection.
+    stopped: bool,
 }
 
 impl MaybenotRuntime {
@@ -85,7 +98,39 @@ impl MaybenotRuntime {
             blocked: None,
             pending_pad: VecDeque::new(),
             event_queue: VecDeque::new(),
+            own_steps: (now, 0),
+            stopped: false,
         })
+    }
+
+    /// Queue an event that the machine caused itself, within its limit.
+    fn push_own_event(&mut self, event: TriggerEvent, now: Instant) {
+        if self.may_step(now) {
+            self.event_queue.push_back(event);
+        }
+    }
+
+    /// Count one step of the machine. Beyond the limit it is stopped, and traffic
+    /// goes on without it.
+    fn may_step(&mut self, now: Instant) -> bool {
+        let (start, steps) = self.own_steps;
+        self.own_steps = if now.saturating_duration_since(start) >= Duration::from_secs(1) {
+            (now, 1)
+        } else {
+            (start, steps + 1)
+        };
+        if self.own_steps.1 > MAX_OWN_STEPS_PER_SECOND && !self.stopped {
+            log::warn!(
+                "maybenot machine triggers itself without end; it is off for this connection"
+            );
+            self.stopped = true;
+            self.event_queue.clear();
+            self.action_deadlines.clear();
+            self.internal_deadlines.clear();
+            self.pending_pad.clear();
+            self.blocked = None;
+        }
+        !self.stopped
     }
 
     /// A normal (non-padding) datagram was produced for the wire queue.
@@ -111,7 +156,7 @@ impl MaybenotRuntime {
 
     /// A machine-triggered padding frame was queued for the next seal.
     pub(crate) fn note_padding_sent(&mut self, machine: MachineId, now: Instant) {
-        self.event_queue.push_back(TriggerEvent::PaddingSent { machine });
+        self.push_own_event(TriggerEvent::PaddingSent { machine }, now);
         self.pump(now);
     }
 
@@ -128,7 +173,7 @@ impl MaybenotRuntime {
             .collect();
         for machine in expired {
             self.internal_deadlines.remove(&machine);
-            self.event_queue.push_back(TriggerEvent::TimerEnd { machine });
+            self.push_own_event(TriggerEvent::TimerEnd { machine }, now);
         }
 
         // Armed action expiry: SendPadding defers its frame to the next
@@ -143,12 +188,14 @@ impl MaybenotRuntime {
             self.action_deadlines.remove(&machine);
             match armed.kind {
                 ArmedKind::Pad { bypass } => {
-                    self.pending_pad.push_back(PendingPad { machine, bypass });
+                    if self.may_step(now) {
+                        self.pending_pad.push_back(PendingPad { machine, bypass });
+                    }
                 }
                 ArmedKind::Block { duration, bypass, replace } => {
                     let clamped = Self::clamp_shaping_delay(duration, pto);
                     self.arm_block(now + clamped, bypass, replace);
-                    self.event_queue.push_back(TriggerEvent::BlockingBegin { machine });
+                    self.push_own_event(TriggerEvent::BlockingBegin { machine }, now);
                 }
             }
         }
@@ -156,7 +203,7 @@ impl MaybenotRuntime {
         if let Some(window) = self.blocked {
             if window.until <= now {
                 self.blocked = None;
-                self.event_queue.push_back(TriggerEvent::BlockingEnd);
+                self.push_own_event(TriggerEvent::BlockingEnd, now);
             }
         }
 
@@ -203,6 +250,9 @@ impl MaybenotRuntime {
     /// answers `TimerBegin` with another `UpdateTimer` cannot build a
     /// call-stack cycle.
     fn pump(&mut self, now: Instant) {
+        if self.stopped {
+            self.event_queue.clear();
+        }
         while let Some(event) = self.event_queue.pop_front() {
             let actions: Vec<TriggerAction<Instant>> =
                 self.framework.trigger_events(&[event], now).cloned().collect();
@@ -245,7 +295,7 @@ impl MaybenotRuntime {
                         true
                     }
                     std::collections::hash_map::Entry::Occupied(mut slot) => {
-                        if replace || *slot.get() < deadline {
+                        if (replace && *slot.get() != deadline) || *slot.get() < deadline {
                             slot.insert(deadline);
                             true
                         } else {
@@ -256,7 +306,7 @@ impl MaybenotRuntime {
                 // TimerBegin fires only when the timer is created or its
                 // expiration actually moves (upstream contract).
                 if changed {
-                    self.event_queue.push_back(TriggerEvent::TimerBegin { machine });
+                    self.push_own_event(TriggerEvent::TimerBegin { machine }, now);
                 }
             }
         }
@@ -563,6 +613,74 @@ pub(crate) mod tests {
             now,
         );
         assert_eq!(rt.next_deadline(), Some(now + Duration::from_secs(2)));
+    }
+
+    fn timer_action(duration_us: f64) -> Action {
+        Action::UpdateTimer { duration: const_us(duration_us), replace: true, limit: None }
+    }
+
+    /// Two states that answer the start of a timer by setting it to another time.
+    fn endless_timer_machine() -> String {
+        let to = |state: usize| {
+            State::new(enum_map! {
+                Event::NormalSent | Event::TimerBegin => vec![Trans(state, 1.0)],
+                _ => vec![],
+            })
+        };
+        let (mut s0, mut s1) = (to(1), to(0));
+        s0.action = Some(timer_action(5_000.0));
+        s1.action = Some(timer_action(6_000.0));
+        generous_machine(vec![s0, s1])
+    }
+
+    #[test]
+    fn a_machine_that_triggers_itself_is_stopped_and_traffic_goes_on() {
+        let mut rt = runtime(&endless_timer_machine());
+        let now = Instant::now();
+        rt.note_wire_sent(now);
+        assert!(rt.stopped);
+        assert_eq!(rt.next_deadline(), None);
+
+        let later = now + Duration::from_secs(5);
+        rt.note_wire_sent(later);
+        rt.note_wire_recv(later);
+        rt.tick(later, Duration::from_millis(20));
+        assert!(!rt.blocking_active(later));
+        assert_eq!(rt.next_deadline(), None, "it must stay off");
+    }
+
+    /// A timer of zero length is due at once, so every poll would start the next one.
+    #[test]
+    fn a_timer_without_length_cannot_keep_the_connection_busy() {
+        let mut state = State::new(enum_map! {
+            Event::NormalSent | Event::TimerEnd => vec![Trans(0, 1.0)],
+            _ => vec![],
+        });
+        state.action = Some(timer_action(0.0));
+        let mut rt = runtime(&generous_machine(vec![state]));
+        let now = Instant::now();
+        rt.note_wire_sent(now);
+        let polls = (0..100_000)
+            .take_while(|_| {
+                rt.tick(now, Duration::from_millis(20));
+                rt.next_deadline().is_some()
+            })
+            .count();
+        assert!(polls > 1_000 && polls < 10_000, "{polls}");
+    }
+
+    #[test]
+    fn an_unchanged_timer_is_not_reported_as_started() {
+        let mut state = State::new(enum_map! {
+            Event::NormalSent | Event::TimerBegin => vec![Trans(0, 1.0)],
+            _ => vec![],
+        });
+        state.action = Some(timer_action(5_000.0));
+        let mut rt = runtime(&generous_machine(vec![state]));
+        let now = Instant::now();
+        rt.note_wire_sent(now);
+        assert!(!rt.stopped);
+        assert_eq!(rt.next_deadline(), Some(now + Duration::from_millis(5)));
     }
 
     #[test]
