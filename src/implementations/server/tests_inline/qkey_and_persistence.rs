@@ -29,32 +29,6 @@ fn test_normalize_qkey_name_validates_length_and_chars() {
 
 // --- SNI / cover-target helpers ---
 
-#[test]
-fn test_is_valid_sni_host_rejects_bad_values() {
-    assert!(!is_valid_sni_host(""));
-    assert!(!is_valid_sni_host("  "));
-    assert!(!is_valid_sni_host("host:443"));
-    assert!(!is_valid_sni_host("https://host.com"));
-    assert!(!is_valid_sni_host("host.com/path"));
-    assert!(!is_valid_sni_host("host?q=1"));
-    assert!(!is_valid_sni_host("user@host"));
-    assert!(is_valid_sni_host("cdn.cloudflare.com"));
-}
-
-#[test]
-fn test_extract_host_from_endpoint_various_formats() {
-    assert_eq!(extract_host_from_endpoint("example.com:4433"), Some("example.com".to_string()));
-    assert_eq!(
-        extract_host_from_endpoint("[::1]:4433"),
-        None // IPv6 addresses are not valid SNI hostnames
-    );
-    assert_eq!(extract_host_from_endpoint(""), None);
-    assert_eq!(
-        extract_host_from_endpoint("cdn.cloudflare.com"),
-        Some("cdn.cloudflare.com".to_string())
-    );
-}
-
 // --- QKeyAuthState tests ---
 
 #[test]

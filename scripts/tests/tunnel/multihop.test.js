@@ -1,6 +1,6 @@
 // A circuit over two relays: traffic of both families end to end, no hop knows more than its neighbors, no direct fallback.
 import { expect, test } from "bun:test";
-import { executable, FRONT_DOMAIN, waitFor } from "../../tooling/product.js";
+import { executable, SERVER_NAME, waitFor } from "../../tooling/product.js";
 import { INTERNET, PORT, qkeyParts, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 /** Links from the client to the exit. On each one the server side is host 2. */
@@ -21,7 +21,7 @@ const relayTo = (next) => ({
  * @param {import("../../tooling/netns.js").Network} net @param {import("../../tooling/netns.js").Node} client
  * @param {import("../../tooling/netns.js").TunnelServer[]} servers @param {string} [exitName] name that the certificate of the exit must have
  */
-async function circuit(net, client, servers, exitName = FRONT_DOMAIN) {
+async function circuit(net, client, servers, exitName = SERVER_NAME) {
   /** @type {Record<string, string>} */
   const tokens = {};
   let hops = "";
@@ -32,7 +32,7 @@ async function circuit(net, client, servers, exitName = FRONT_DOMAIN) {
 [[circuit.hops]]
 label = "${server.node.name}"
 endpoint = "${LINKS[index].v4}.2:${PORT}"
-sni = "${server === servers.at(-1) ? exitName : FRONT_DOMAIN}"
+sni = "${server === servers.at(-1) ? exitName : SERVER_NAME}"
 verify_peer = true
 ca_file = "${net.path("ca.crt")}"
 qkey_id = "${id}"

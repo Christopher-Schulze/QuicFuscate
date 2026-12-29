@@ -240,7 +240,13 @@ pub(super) async fn run_client(
         }
     }
 
-    let target = resolve_client_target(url, remote_addr_str)?;
+    // A QKey knows the name of its server. Only an explicit URL overrides it.
+    let qkey_url = qkey.and_then(|raw| {
+        let name = quicfuscate::engine::qkey::parse(raw.trim()).ok()?.server_name();
+        let host = if name.contains(':') { format!("[{name}]") } else { name };
+        (!host.is_empty()).then(|| format!("https://{host}/"))
+    });
+    let target = resolve_client_target(url.or(qkey_url.as_deref()), remote_addr_str)?;
     let server_addr = target.transport_destination;
     let alternate_server_ip = target.alternate_transport_ip;
 

@@ -1454,55 +1454,6 @@ pub(super) fn drain_server_tun_packets(
 
 pub const QKEY_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const FINAL_CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
-/// Cover-SNI strategy values embedded in issued QKeys. The string values are a
-/// stable wire contract (`df_sni_mode` JSON); the Rust names moved off the
-/// removed domain-fronting terminology in TODO-1048.
-pub const COVER_SNI_MODE_FIXED: &str = "fixed";
-pub const COVER_SNI_MODE_AUTO_ROTATING: &str = "auto_rotating";
-/// No cover rotation: the issued QKey names the server's own listen host.
-pub const COVER_SNI_MODE_OFF: &str = "off";
-
-/// Allowlist of cover names an issued QKey may ask the client to present. Each
-/// entry is a host whose certificate the deployment's hop presents or relays.
-pub(super) const BUILTIN_COVER_SNI_ALLOWLIST: &[&str] = &[
-    "cdn.cloudflare.com",
-    "cloudflare-dns.com",
-    "one.one.one.one",
-    "warp.plus",
-    "workers.dev",
-    "cdn.fastly.net",
-    "fastly.com",
-    "fastlylb.net",
-    "fsly.net",
-    "akamaized.net",
-    "akamai.net",
-    "akamaihd.net",
-    "akamaitechnologies.com",
-    "edgesuite.net",
-    "cloudfront.net",
-    "amazonaws.com",
-    "aws.amazon.com",
-    "awsstatic.com",
-    "googleapis.com",
-    "googleusercontent.com",
-    "googlevideo.com",
-    "gstatic.com",
-    "google.com",
-    "azureedge.net",
-    "azure.microsoft.com",
-    "windows.net",
-    "msecnd.net",
-    "stackpathdns.com",
-    "stackpathcdn.com",
-    "bootstrapcdn.com",
-    "kxcdn.com",
-    "keycdn.com",
-    "b-cdn.net",
-    "bunnycdn.com",
-    "incapdns.net",
-    "imperva.com",
-];
-
 #[cfg(test)]
 mod scheduled_tun_telemetry_tests {
     use super::*;

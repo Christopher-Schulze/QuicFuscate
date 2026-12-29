@@ -93,6 +93,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "tls1
 rustls-native-certs = "0.8"
 rcgen = { version = "0.13", optional = true }
 webpki-roots = "0.26"
+# Same crate that rustls verifies with; reads the names of the own certificate.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
 rand = "0.9"
 fastrand = "2"
 log = "0.4"

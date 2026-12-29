@@ -10,7 +10,7 @@ import { UsageError } from "./errors.js";
 const WINDOWS = process.platform === "win32";
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
 const STOP_TIMEOUT = 15_000;
-export const FRONT_DOMAIN = "cloudflare-dns.com";
+export const SERVER_NAME = "vpn.example.org";
 
 /**
  * Path of a built executable: QF_BINARY for the product, its neighbors for the test probes.
@@ -264,13 +264,13 @@ export function writeTlsIdentity(directory) {
   const issuer = "QuicFuscate Test CA";
   const [authority, server] = [0, 1].map(() => generateKeyPairSync("ec", { namedCurve: "P-256" }));
   const signer = authority.privateKey;
-  const names = [...[FRONT_DOMAIN, "localhost"].map((name) => der(0x82, Buffer.from(name))), der(0x87, [127, 0, 0, 1])];
+  const names = [...[SERVER_NAME, "localhost"].map((name) => der(0x82, Buffer.from(name))), der(0x87, [127, 0, 0, 1])];
   const ca = certificate({
     subject: issuer, issuer, publicKey: authority.publicKey, signer,
     extensions: [extension(19, der(SEQUENCE, CRITICAL, der(INTEGER, [0])), CRITICAL), extension(15, der(BITS, [1, 0x06]), CRITICAL)],
   });
   const leaf = certificate({
-    subject: FRONT_DOMAIN, issuer, publicKey: server.publicKey, signer,
+    subject: SERVER_NAME, issuer, publicKey: server.publicKey, signer,
     extensions: [
       extension(19, der(SEQUENCE), CRITICAL),
       extension(15, der(BITS, [7, 0x80]), CRITICAL),
@@ -382,7 +382,7 @@ async function serverLaunch(directory, { config = serverConfig(), env = {}, webP
   const admin = new AdminClient(`http://${web}`, password);
   const command = [
     "quicfuscate", "server", "--listen", `127.0.0.1:${port}`, "--public-address", "127.0.0.1", "--metrics-port", String(metricsPort),
-    "--cert", path("server.crt"), "--key", path("server.key"), "--front-domain", FRONT_DOMAIN,
+    "--cert", path("server.crt"), "--key", path("server.key"),
     "--config", path("server.toml"), "--qkey-store", path("qkeys.json"), "--audit-log", path("audit.ndjson"),
     "--admin-web", web, "--admin-web-root", path("web"),
     "--admin-web-user", admin.user, "--admin-web-password", admin.password,
@@ -470,7 +470,7 @@ export async function startServer(directory, options = {}) {
  */
 export function startClient(directory, server, qkey) {
   return startProduct(directory, [
-    "quicfuscate", "client", "--remote", `127.0.0.1:${server.port}`, "--url", `https://${FRONT_DOMAIN}/`, "--qkey", qkey,
+    "quicfuscate", "client", "--remote", `127.0.0.1:${server.port}`, "--qkey", qkey,
     "--ca-file", join(directory, "ca.crt"), "--no-utls", "--verify-peer", "--disable-doh", "--disable-fronting",
   ]);
 }

@@ -5,19 +5,6 @@ pub fn require_qkey_for_new_clients() -> bool {
     true
 }
 
-/// Cover-SNI policy embedded in an issued QKey (TODO-1048).
-///
-/// `qkey_sni` is the SNI the client presents on the outer hop; it must name a
-/// host whose certificate that hop legitimately presents or relays. The
-/// `df_sni_*` JSON keys in `extra_json` are a stable wire contract consumed by
-/// already-shipped clients and stay unchanged; only the Rust-side naming moved
-/// off the removed domain-fronting terminology.
-#[derive(Debug, Clone)]
-pub struct QKeyCoverSniPolicy {
-    pub qkey_sni: String,
-    pub extra_json: String,
-}
-
 /// Why no QKey can name this server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QKeyAddressError {
@@ -99,168 +86,18 @@ impl QKeyAuthState {
     }
 }
 
-pub fn default_qkey_cover_sni_policy(nonce_hex: &str) -> QKeyCoverSniPolicy {
-    QKeyCoverSniPolicy {
-        qkey_sni: BUILTIN_COVER_SNI_ALLOWLIST[0].to_string(),
-        extra_json: serde_json::json!({
-            "nonce": nonce_hex,
-            "df_sni_mode": COVER_SNI_MODE_AUTO_ROTATING,
-            "df_sni_pool": [BUILTIN_COVER_SNI_ALLOWLIST[0]],
-        })
-        .to_string(),
-    }
-}
-
-/// Resolve the cover-SNI policy for an issued QKey.
-///
-/// The returned SNI names a cover host whose certificate the hop presents or
-/// relays; `cover_domains` is the configured cover-target list used as the
-/// rotation pool. Entries outside the built-in allowlist are dropped so an
-/// issued QKey never asks a client to present an SNI the hop cannot serve.
-/// `server_endpoint` is the endpoint clients dial.
-pub fn resolve_qkey_cover_sni_policy(
-    cover_domains: &[String],
-    server_endpoint: &str,
-    requested_strategy: Option<&str>,
-    requested_domain: Option<&str>,
-    nonce_hex: &str,
-) -> Result<QKeyCoverSniPolicy, String> {
-    let allowlist: Vec<String> =
-        BUILTIN_COVER_SNI_ALLOWLIST.iter().map(|d| (*d).to_string()).collect();
-    let default_domain =
-        allowlist.first().cloned().ok_or_else(|| "Missing SNI allowlist defaults".to_string())?;
-    let mode_raw = requested_strategy.unwrap_or("").trim().to_ascii_lowercase();
-    let mode = if mode_raw.is_empty()
-        || mode_raw == "auto"
-        || mode_raw == "rotating"
-        || mode_raw == COVER_SNI_MODE_AUTO_ROTATING
-    {
-        COVER_SNI_MODE_AUTO_ROTATING
-    } else if mode_raw == COVER_SNI_MODE_FIXED {
-        COVER_SNI_MODE_FIXED
-    } else if mode_raw == COVER_SNI_MODE_OFF {
-        COVER_SNI_MODE_OFF
-    } else {
-        return Err("Invalid cover SNI strategy. Valid: fixed, auto_rotating, off".to_string());
-    };
-    let server_host = extract_host_from_endpoint(server_endpoint);
-
-    if mode == COVER_SNI_MODE_OFF {
-        // "off" means no cover rotation at all: the issued QKey names the
-        // server's own public host so the client SNI equals the certificate
-        // name of the hop it dials.
-        let host = server_host
-            .clone()
-            .ok_or_else(|| "Cover SNI 'off' requires a public DNS server name".to_string())?;
-        return Ok(QKeyCoverSniPolicy {
-            qkey_sni: host.clone(),
-            extra_json: serde_json::json!({
-                "nonce": nonce_hex,
-                "df_sni_mode": COVER_SNI_MODE_OFF,
-                "server_host": host,
-            })
-            .to_string(),
-        });
-    }
-
-    if mode == COVER_SNI_MODE_FIXED {
-        let requested = requested_domain
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| "Cover SNI fixed mode requires a domain".to_string())?;
-        let domain =
-            normalize_sni_host(requested).ok_or_else(|| "Invalid cover SNI domain".to_string())?;
-        if !allowlist.iter().any(|v| v == &domain) {
-            return Err("Cover SNI domain is not allowlisted".to_string());
-        }
-        let domain_for_json = domain.clone();
-        return Ok(QKeyCoverSniPolicy {
-            qkey_sni: domain,
-            extra_json: serde_json::json!({
-                "nonce": nonce_hex,
-                "df_sni_mode": COVER_SNI_MODE_FIXED,
-                "df_sni_domain": domain_for_json,
-                "server_host": server_host,
-            })
-            .to_string(),
-        });
-    }
-
-    let mut pool: Vec<String> = cover_domains
-        .iter()
-        .filter_map(|raw| normalize_sni_host(raw))
-        .filter(|raw| allowlist.iter().any(|v| v == raw))
-        .collect();
-    if pool.is_empty() {
-        pool = allowlist;
-    }
-    let qkey_sni = pool.first().cloned().unwrap_or(default_domain);
-    Ok(QKeyCoverSniPolicy {
-        qkey_sni,
-        extra_json: serde_json::json!({
-            "nonce": nonce_hex,
-            "df_sni_mode": COVER_SNI_MODE_AUTO_ROTATING,
-            "df_sni_pool": pool,
-            "server_host": server_host,
-        })
-        .to_string(),
-    })
-}
-
-pub(super) fn is_valid_sni_host(value: &str) -> bool {
-    let s = value.trim();
-    if s.is_empty() {
-        return false;
-    }
-    if s.chars().any(char::is_whitespace) {
-        return false;
-    }
-    if s.contains(':') {
-        return false;
-    }
-    if s.contains('/') || s.contains('?') || s.contains('#') || s.contains('@') {
-        return false;
-    }
-    true
-}
-
-fn normalize_sni_host(value: &str) -> Option<String> {
-    let lower = value.trim().to_ascii_lowercase();
-    if is_valid_sni_host(&lower) {
-        Some(lower)
-    } else {
-        None
-    }
-}
-
-pub(super) fn extract_host_from_endpoint(endpoint: &str) -> Option<String> {
-    let trimmed = endpoint.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        let end = rest.find(']')?;
-        let host = &rest[..end];
-        return normalize_sni_host(host);
-    }
-    if let Some((host, _port)) = trimmed.rsplit_once(':') {
-        if !host.is_empty() {
-            return normalize_sni_host(host);
-        }
-    }
-    normalize_sni_host(trimmed)
-}
-
 pub fn issue_unix_admin_qkey(
     registry: &mut QKeyRegistry,
     listen_addr: &str,
     public_address: &str,
+    certificate: Option<&CertificateNames>,
     cover_domains: &[String],
 ) -> Result<String, String> {
     let entry = issue_qkey(
         registry,
         listen_addr,
         public_address,
+        certificate,
         cover_domains,
         IssueQKeyParams {
             name: None,
@@ -268,7 +105,7 @@ pub fn issue_unix_admin_qkey(
             ttl_seconds: None,
             stealth: Some("dynamic"),
             fec: None,
-            sni_strategy: Some(COVER_SNI_MODE_AUTO_ROTATING),
+            sni_strategy: None,
             sni_domain: None,
             bandwidth_policy: None,
             traffic_analysis_policy: None,
@@ -282,6 +119,7 @@ pub fn issue_http_admin_qkey(
     registry: &mut QKeyRegistry,
     listen_addr: &str,
     public_address: &str,
+    certificate: Option<&CertificateNames>,
     cover_domains: &[String],
     req: &IssueQKeyRequest,
 ) -> Result<IssuedQKey, String> {
@@ -289,6 +127,7 @@ pub fn issue_http_admin_qkey(
         registry,
         listen_addr,
         public_address,
+        certificate,
         cover_domains,
         IssueQKeyParams {
             name: req.name.as_deref(),
@@ -321,6 +160,7 @@ fn issue_qkey(
     registry: &mut QKeyRegistry,
     listen_addr: &str,
     public_address: &str,
+    certificate: Option<&CertificateNames>,
     cover_domains: &[String],
     params: IssueQKeyParams<'_>,
     rng_context: &str,
@@ -337,20 +177,22 @@ fn issue_qkey(
     let remote = resolve_qkey_remote(listen_addr, public_address, params.port)
         .map_err(|error| error.to_string())?;
     let nonce_hex = random_hex_8(&format!("{rng_context}::nonce"));
-    let sni_policy = resolve_qkey_cover_sni_policy(
+    let server_name = resolve_server_name(
+        certificate,
         cover_domains,
         &remote,
         params.sni_strategy,
         params.sni_domain,
-        &nonce_hex,
     )?;
+    // "off" tells every client, also released ones, to expect exactly this name.
+    let extra = serde_json::json!({ "nonce": nonce_hex, "df_sni_mode": "off" }).to_string();
     let token = random_qkey_token(&format!("{rng_context}::token"));
     let stealth = normalize_qkey_stealth(params.stealth)?;
     let fec = normalize_qkey_fec(params.fec)?;
-    let mut config = qkey::QKeyConfig::new(&remote, &sni_policy.qkey_sni)
+    let mut config = qkey::QKeyConfig::new(&remote, &server_name)
         .with_stealth(stealth)
         .with_fec(fec)
-        .with_extra(&sni_policy.extra_json)
+        .with_extra(&extra)
         .with_owned_token(token);
     let qkey_value = qkey::generate(&config);
     let token = config.token.take().ok_or_else(|| "Generated QKey missing token".to_string())?;

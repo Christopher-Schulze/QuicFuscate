@@ -6,7 +6,7 @@ import { connect, createServer, isIPv6 } from "node:net";
 import { join } from "node:path";
 import { CheckFailure, UsageError } from "./errors.js";
 import { runHeavy } from "./heavy.js";
-import { AdminClient, adminSocket, executable, FRONT_DOMAIN, OwnedProcess, parseMetrics, temporaryDirectory, waitFor, writeTlsIdentity } from "./product.js";
+import { AdminClient, adminSocket, executable, OwnedProcess, parseMetrics, temporaryDirectory, waitFor, writeTlsIdentity } from "./product.js";
 import { REPO_ROOT } from "./repo.js";
 
 const TESTS = join(REPO_ROOT, "scripts/tests/tunnel");
@@ -527,7 +527,7 @@ export class Network {
   /** Start a client without waiting for its tunnel. @param {Node} node @param {string} qkey @param {ClientOptions} [options] */
   startClient(node, qkey, { args = [], env = {}, doh, remote = `${SERVER_ADDRESS}:${PORT}`, tun = TUN } = {}) {
     const owned = node.start([
-      executable(), "--telemetry", "client", "--remote", remote, "--url", `https://${FRONT_DOMAIN}/`, "--qkey", qkey,
+      executable(), "--telemetry", "client", "--remote", remote, "--qkey", qkey,
       "--ca-file", this.path("ca.crt"), "--verify-peer", "--no-utls", "--disable-fronting", ...(doh ? ["--doh-provider", doh] : ["--disable-doh"]),
       "--tun", "--tun-name", tun, ...args,
     ], { QUICFUSCATE_METRICS_ADDR: "127.0.0.1:9898", ...env });

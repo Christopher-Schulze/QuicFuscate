@@ -1018,6 +1018,9 @@ impl ServerRuntime {
                 actions: self.admin_actions_sender(),
                 listen_addr: self.local_addr().to_string(),
                 public_address: Arc::clone(&self.public_address),
+                certificate: crate::qftls::preloaded_server_certificate()
+                    .and_then(|certificate| CertificateNames::new(certificate).ok())
+                    .map(Arc::new),
                 stealth_settings: self
                     .live()
                     .standalone_runtime_metadata

@@ -766,6 +766,8 @@ pub(super) struct ServerAdminControlPlane {
     pub(super) listen_addr: String,
     /// Effective public address; a configuration reload can change it.
     pub(super) public_address: Arc<parking_lot::RwLock<String>>,
+    /// Names that clients accept for this server.
+    pub(super) certificate: Option<Arc<CertificateNames>>,
     /// Written stealth settings; a configuration reload can change them.
     pub(super) stealth_settings: Arc<std::sync::Mutex<qf_engine_types::StealthSettings>>,
     pub(super) qkeys: Arc<std::sync::Mutex<QKeyRegistry>>,
@@ -1162,6 +1164,7 @@ impl ServerAdminCore {
             &mut registry,
             &self.control_plane.listen_addr,
             &public_address,
+            self.control_plane.certificate.as_deref(),
             &self.written_cover_targets(),
         ) {
             Ok(qkey) => AdminResponse::ok_with_data(serde_json::json!({ "qkey": qkey })),
@@ -1179,6 +1182,7 @@ impl ServerAdminCore {
             &mut registry,
             &self.control_plane.listen_addr,
             &public_address,
+            self.control_plane.certificate.as_deref(),
             &self.written_cover_targets(),
             req,
         ) {

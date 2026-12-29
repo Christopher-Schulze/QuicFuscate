@@ -3,7 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { AdminClient, adminSocket, FRONT_DOMAIN, freePort, OwnedProcess, parseMetrics, temporaryDirectory, waitFor, writeTlsIdentity } from "./product.js";
+import { AdminClient, adminSocket, SERVER_NAME, freePort, OwnedProcess, parseMetrics, temporaryDirectory, waitFor, writeTlsIdentity } from "./product.js";
 
 /** @param {string} source */
 const script = (source) => [process.execPath, "-e", source];
@@ -57,7 +57,7 @@ test("the TLS identity is accepted by a verifying client and only for its names"
   const read = (name) => readFileSync(join(directory.path, name), "utf8");
   const [ca, leaf] = [new X509Certificate(read("ca.crt")), new X509Certificate(read("server.crt"))];
   expect([ca.ca, leaf.ca, leaf.checkIssued(ca), leaf.verify(ca.publicKey)]).toEqual([true, false, true, true]);
-  expect(leaf.checkHost(FRONT_DOMAIN)).toBe(FRONT_DOMAIN);
+  expect(leaf.checkHost(SERVER_NAME)).toBe(SERVER_NAME);
   expect(leaf.checkHost("example.com")).toBeUndefined();
 
   using server = Bun.serve({ port: 0, hostname: "127.0.0.1", tls: { cert: read("server.crt"), key: read("server.key") }, fetch: () => new Response("ok") });

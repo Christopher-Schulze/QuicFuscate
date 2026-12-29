@@ -45,14 +45,13 @@ async function startScenario(directory, blockSeconds) {
     failUntilBlocked: async () => {
       await scenario.attack();
       await counts("failed_total", 1);
-      await scenario.attack();
+      // The second packet follows within milliseconds, so it always meets the delay of the first.
+      await scenario.attack(2);
       await counts("failed_total", 2);
-      await scenario.attack();
       await counts("backoff_rejected_total", 1);
       await Bun.sleep(600);
-      await scenario.attack();
+      await scenario.attack(2);
       await counts("failed_total", 3);
-      await scenario.attack();
       await counts("backoff_rejected_total", 2);
       await Bun.sleep(1100);
       await scenario.attack();

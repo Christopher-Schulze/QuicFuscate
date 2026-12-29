@@ -47,12 +47,13 @@ struct QKeyCreatePayload {
     stealth: Option<String>,
     #[serde(default)]
     fec: Option<String>,
-    /// Cover-SNI strategy for the issued QKey: `auto_rotating` (default),
-    /// `fixed` (requires `sni_domain`), or `off` (client SNI = listen host).
+    /// How the TLS name of the QKey is chosen: `auto_rotating` (default) takes the
+    /// first configured cover target, dialed host or certificate name that the server
+    /// certificate covers, `fixed` takes `sni_domain`, `off` the dialed host.
     /// Field names are a stable admin-API contract (TODO-1048).
     #[serde(default)]
     sni_strategy: Option<String>,
-    /// Cover-SNI domain for `sni_strategy = "fixed"`; must be allowlisted.
+    /// TLS name for `sni_strategy = "fixed"`; the server certificate must cover it.
     #[serde(default)]
     sni_domain: Option<String>,
     #[serde(default)]
@@ -71,7 +72,7 @@ pub struct IssueQKeyRequest {
     /// Cover-SNI strategy (`auto_rotating` | `fixed` | `off`); see the wire
     /// struct above for the field contract (TODO-1048).
     pub sni_strategy: Option<String>,
-    /// Cover-SNI domain for `sni_strategy = "fixed"`; must be allowlisted.
+    /// TLS name for `sni_strategy = "fixed"`; the server certificate must cover it.
     pub sni_domain: Option<String>,
     pub bandwidth_policy: Option<BandwidthPolicy>,
     pub traffic_analysis_policy: Option<crate::transport::config::TrafficAnalysisPolicy>,

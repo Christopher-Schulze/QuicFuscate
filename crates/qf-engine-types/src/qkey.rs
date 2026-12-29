@@ -171,6 +171,27 @@ impl QKeyConfig {
         config
     }
 
+    /// TLS name the client has to expect.
+    ///
+    /// Servers up to 0.6.1 put a name of a public CDN into the key, which their own
+    /// certificate does not cover. Such a key is recognized by its rotation mode, and
+    /// the dialed host is used instead.
+    pub fn server_name(&self) -> String {
+        let mode = self
+            .extra
+            .as_deref()
+            .and_then(|extra| serde_json::from_str::<serde_json::Value>(extra).ok())
+            .and_then(|extra| Some(extra.get("df_sni_mode")?.as_str()?.trim().to_string()));
+        if !matches!(mode.as_deref(), Some("fixed" | "auto_rotating")) {
+            return self.sni.clone();
+        }
+        let remote = self.remote.trim();
+        match remote.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+            Some((address, _)) => address.to_string(),
+            None => remote.rsplit_once(':').map_or(remote, |(host, _)| host).to_string(),
+        }
+    }
+
     /// Set stealth mode and refresh the checksum.
     pub fn with_stealth(mut self, mode: &str) -> Self {
         self.stealth = Some(mode.to_string());

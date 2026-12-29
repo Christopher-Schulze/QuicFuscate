@@ -383,6 +383,13 @@ pub fn preload_tls_server_identity(
     Ok(status)
 }
 
+/// End-entity certificate of the preloaded server identity.
+pub(crate) fn preloaded_server_certificate() -> Option<rustls::pki_types::CertificateDer<'static>> {
+    use rustls::pki_types::pem::PemObject;
+    let identity = TLS_SERVER_IDENTITY_OVERRIDE.get()?;
+    rustls::pki_types::CertificateDer::pem_slice_iter(&identity.cert_pem).next()?.ok()
+}
+
 // ===============================
 // Core Types and Trait
 // ===============================

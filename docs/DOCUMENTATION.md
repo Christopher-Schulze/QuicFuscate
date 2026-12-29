@@ -241,7 +241,7 @@ ExecStart=/usr/local/bin/quicfuscate server --tun \
 
 The client always verifies the server certificate. The certificate must be an end-entity certificate, not a CA certificate, and must contain the name or IP address the client uses as SNI.
 
-- The CLI client takes the SNI from the host in `--url`, not from `--remote`. For your own server pass `--url https://vpn.example.com/`. Without `--url` the client expects a certificate for `cloudflare-dns.com`.
+- The CLI client takes the server name from the QKey. `--url` overrides it, and `--remote` never sets it. Without a QKey and without `--url` the client expects a certificate for `cloudflare-dns.com`.
 - Trust roots are the operating system store, or the bundled web roots if that store is empty. `--ca-file` adds a private CA for this client.
 - The server reads and validates certificate and key before the privilege drop and keeps them in memory. A reload does not read them again. After a renewal, restart the service.
 
@@ -298,7 +298,7 @@ A QKey authenticates one client. The server creates it, and there is no supporte
 
 Endpoint: every QKey contains the address that clients dial. The server takes it from `--public-address`, else from `[connection] public_address`, else from the listen address. A missing port means the listen port. A server that listens on a wildcard or loopback address refuses to issue a QKey until a public address is set. Clients reject QKeys with the endpoint `0.0.0.0` or `[::]` before they dial.
 
-SNI limitation: the default strategy `auto_rotating` stores a CDN name from a built-in list. `fixed` needs a name from that list, and `off` stores the listen host. No check compares this name with your certificate.
+Server name: a QKey contains only a TLS name that the server certificate covers. `auto_rotating`, the default, takes the first covered name among the configured cover targets, the public address and the names in the certificate. `fixed` takes `sni_domain`, `off` the public address. If the certificate covers none of them, the server refuses to issue and lists the names it covers.
 
 #### Encrypted QKey Registry
 
@@ -398,12 +398,11 @@ sudo systemctl restart quicfuscate
 ```bash
 sudo quicfuscate client \
   --remote 203.0.113.1:4433 \
-  --url https://vpn.example.com/ \
   --qkey "QKey-..." \
   --tun
 ```
 
-`--remote` is the UDP destination. The host in `--url` is the SNI and the name checked in the server certificate. The server rejects clients without a valid QKey. Add `--ca-file ca.crt` for a private CA and `--kill-switch` to block other traffic; read [Client DNS Proxy](#client-dns-proxy) first for the DoH address it needs.
+`--remote` is the UDP destination. The QKey contains the name that is checked in the server certificate. The server rejects clients without a valid QKey. Add `--ca-file ca.crt` for a private CA and `--kill-switch` to block other traffic; read [Client DNS Proxy](#client-dns-proxy) first for the DoH address it needs.
 
 **Routes:** `--tun` sends all IPv4 and IPv6 traffic and DNS through the tunnel. The CLI, the engine and the desktop app behave the same.
 
@@ -591,7 +590,7 @@ Persona combinations that do not exist, such as Safari on Windows, are rejected.
 |------|---------|---------|
 | `--remote HOST:PORT` | required | Server UDP address |
 | `--local ADDR` | `0.0.0.0:0` | Local UDP address |
-| `-u`, `--url URL` | `https://cloudflare-dns.com/` | HTTPS URL that defines SNI, HTTP/3 authority and path |
+| `-u`, `--url URL` | server name of the QKey, else `https://cloudflare-dns.com/` | HTTPS URL that defines SNI, HTTP/3 authority and path |
 | `--qkey QKEY` | none | QKey string |
 | `--ca-file PATH` | none | Additional trust root (PEM) |
 | `--no-utls` | off | Plain TLS client without the browser persona |
@@ -1369,7 +1368,7 @@ Symptoms: `TLS error`, `TLS alert` or an unknown issuer on the client.
 | Private CA | Pass `--ca-file` |
 | Certificate marked as CA | Create a leaf certificate, see [Server TLS Certificates](#server-tls-certificates) |
 | Expired certificate | `openssl x509 -in server.crt -noout -dates -ext subjectAltName`. Restart the server after a renewal |
-| Desktop app | It uses the endpoint host as SNI. The certificate must contain that name or IP address |
+| QKey of a server up to 0.6.1 | The client uses the endpoint host as SNI. The certificate must contain that name or IP address, or issue a new QKey |
 
 Verification cannot be switched off in release builds. `QUICFUSCATE_ALLOW_INVALID_CERTS=1` and `connection.verify_peer = false` work only in debug builds.
 
@@ -1806,11 +1805,11 @@ rustls is the only TLS implementation. It owns the ClientHello, certificate chec
 
 ### SNI and Certificate Relation
 
-The engine client sends `connection.sni`. If it is empty, it uses the host of the remote endpoint. The standalone client sends the host of `--url`; without `--url` that is `cloudflare-dns.com`, so set `--url` to a name your server certificate covers. rustls then checks the certificate against the sent name, and a mismatch fails the connection.
+The engine client sends `connection.sni`. If it is empty, it uses the host of the remote endpoint. The standalone client sends the host of `--url`, or without it the server name of the QKey. rustls then checks the certificate against the sent name, and a mismatch fails the connection.
 
 QuicFuscate has no domain fronting. The SNI must be a name that the server certificate covers.
 
-Known limit: QKeys issued with the default cover-SNI policy contain a name from a fixed CDN list. The server does not check this name against its own certificate. Desktop replaces the name with the endpoint host for direct connections. Desktop circuit hops keep it, and then verification fails unless the certificate covers the name (TODO-1092). Issue QKeys with a name you own.
+A QKey names a host that the certificate of its server covers, see [QKey Lifecycle](#qkey-lifecycle). Keys of servers up to 0.6.1 may contain a name of a public CDN instead. Clients recognize them and use the host of the endpoint.
 
 ### TLS Cover Overlay
 
@@ -2006,7 +2005,6 @@ QPACK follows RFC 9204:
 - Unknown unidirectional stream types are ignored.
 - If the peer breaks HTTP/3 or QPACK rules, the connection closes once with the matching code of RFC 9114 or RFC 9204, for example `H3_FRAME_UNEXPECTED` (`0x105`) for DATA on the control stream.
 - Server Push does not exist. A push stream closes the connection with `H3_ID_ERROR` (`0x108`) on the client and `H3_STREAM_CREATION_ERROR` (`0x103`) on the server.
-- Known limit: other protocol errors return an error locally but do not send a coded close to the peer (TODO-1117).
 - Known limit: `SETTINGS_ENABLE_CONNECT_PROTOCOL` and `SETTINGS_H3_DATAGRAM` are advertised only when WebTransport cover is on. MASQUE works between QuicFuscate peers without them. Interoperability with other MASQUE implementations is not claimed.
 
 ### CONNECT-UDP
@@ -2097,7 +2095,7 @@ If a carrier rejects an inner packet as too large, the runtime treats it like an
 - Under backpressure one finished packet per hop is kept and retried.
 - The PTO backoff of nested connections is capped at factor 3 (default 16), so that several layers do not add up to long pauses.
 - The circuit is ready only after every hop is authenticated and the exit has assigned addresses.
-- When the first hop closes during assignment, the client sends one close packet with a limit of 500 ms and then reports the error. A close of an inner hop does not reach its peer yet (TODO-1135).
+- When a hop closes during assignment, the client sends the queued close within 500 ms, also from an inner hop through the relays before it. The error names the hop and the cause.
 
 ### Relay Service Policy
 
@@ -2245,7 +2243,7 @@ The transport is a QUIC v1/v2 implementation in this repository. `src/transport/
 - A packet that does not open is dropped without any effect, and the packets behind it are still processed. The same holds for an Initial with invalid frames, because anyone can forge one.
 - Any other opened packet comes from the peer. If it breaks a rule, for example with an ACK for a packet that was never sent, the connection closes once with the matching error code.
 - CRYPTO, STREAM and DATAGRAM frame data is limited to 64 KiB per frame.
-- `preflight_frame_payload` checks the syntax and packet-space legality of all frames before the first one is dispatched. Later semantic errors can still occur after earlier frames of the same packet were applied (TODO-1129).
+- `preflight_frame_payload` checks the syntax and packet-space legality of all frames before the first one is dispatched. A later semantic error closes the connection.
 - All varint work uses the codec in `crates/qf-transport-pn/src/varint.rs`.
 
 ### Handshake CRYPTO Limits

@@ -322,17 +322,6 @@ const MAX_REMOTE_CHARS: usize = 256;
 const MAX_SNI_CHARS: usize = 256;
 const MAX_LOCATION_CHARS: usize = 128;
 const MAX_QKEY_CHARS: usize = 16 * 1024;
-const QKEY_COVER_SNI_MODE_FIXED: &str = "fixed";
-const QKEY_COVER_SNI_MODE_AUTO_ROTATING: &str = "auto_rotating";
-const BUILTIN_COVER_SNI_ALLOWLIST: [&str; 6] = [
-    "cdn.cloudflare.com",
-    "cloudflare-dns.com",
-    "akamai.net",
-    "cloudfront.net",
-    "googleapis.com",
-    "azureedge.net",
-];
-
 fn is_valid_token_hex_32(token: &str) -> bool {
     let token = token.trim();
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
@@ -376,63 +365,6 @@ fn normalize_sni_host(value: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-fn extract_host_from_remote(remote: &str) -> Option<String> {
-    let trimmed = remote.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        let end = rest.find(']')?;
-        return normalize_sni_host(&rest[..end]);
-    }
-    if let Some((host, _port)) = trimmed.rsplit_once(':') {
-        if !host.is_empty() {
-            return normalize_sni_host(host);
-        }
-    }
-    normalize_sni_host(trimmed)
-}
-
-/// Cover-SNI policy parsed from an issued QKey's extra JSON (TODO-1048).
-/// The `df_sni_*` keys are the stable wire contract emitted by the server;
-/// `df_sni_mode = "off"` intentionally yields `None` so the caller keeps the
-/// QKey's own SNI (the server's listen host).
-#[derive(Debug, Clone)]
-enum CoverSniPolicy {
-    Fixed(String),
-    AutoRotating(Vec<String>),
-}
-
-fn parse_qkey_cover_sni_policy(extra: Option<&str>) -> Option<CoverSniPolicy> {
-    let raw = extra?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let obj = parsed.as_object()?;
-    let mode = obj.get("df_sni_mode")?.as_str()?.trim().to_ascii_lowercase();
-    if mode == QKEY_COVER_SNI_MODE_FIXED {
-        let domain = obj.get("df_sni_domain")?.as_str()?;
-        let normalized = normalize_sni_host(domain)?;
-        return Some(CoverSniPolicy::Fixed(normalized));
-    }
-    if mode == QKEY_COVER_SNI_MODE_AUTO_ROTATING {
-        let mut pool: Vec<String> = obj
-            .get("df_sni_pool")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flat_map(|arr| arr.iter())
-            .filter_map(|v| v.as_str())
-            .filter_map(normalize_sni_host)
-            .collect();
-        if pool.is_empty() {
-            pool = BUILTIN_COVER_SNI_ALLOWLIST.iter().map(|v| (*v).to_string()).collect();
-        }
-        return Some(CoverSniPolicy::AutoRotating(pool));
-    }
-    None
 }
 
 /// Count Unicode scalar values, which is what the `MAX_*_CHARS` limits mean.
@@ -1349,8 +1281,8 @@ fn build_client_engine_config_with_circuit(
     let qk = qkey::parse(qkey_trimmed).map_err(|e| e.to_string())?;
     let mut cfg = EngineConfig::default();
     cfg.engine.mode = quicfuscate::engine::EngineMode::Client;
+    cfg.connection.sni = qk.server_name();
     cfg.connection.remote = qk.remote;
-    cfg.connection.sni = qk.sni;
     cfg.connection.qkey_id = Some(qkey::id(qkey_trimmed));
     let token_hex = qk
         .token
@@ -1395,18 +1327,6 @@ fn build_client_engine_config_with_circuit(
         };
     }
 
-    if let Some(policy) = parse_qkey_cover_sni_policy(qk.extra.as_deref()) {
-        let endpoint_host = extract_host_from_remote(&cfg.connection.remote)
-            .unwrap_or_else(|| cfg.connection.sni.clone());
-        cfg.connection.sni = endpoint_host;
-        // TODO-1048: the cover-SNI pool maps onto reality_cover_targets; the
-        // client rotates through names the hop legitimately serves or relays.
-        cfg.stealth.reality_cover_targets = Some(match policy {
-            CoverSniPolicy::Fixed(domain) => vec![domain],
-            CoverSniPolicy::AutoRotating(pool) => pool,
-        });
-    }
-
     if let Some(raw_override) = sni_override {
         let trimmed = raw_override.trim();
         if !trimmed.is_empty() {
@@ -1430,8 +1350,8 @@ fn build_client_engine_config_with_circuit(
                 .ok_or_else(|| format!("Circuit hop '{}' QKey is missing its token", hop.label))?;
             hops.push(quicfuscate::engine::HopConfig {
                 label: hop.label.clone(),
+                sni: parsed.server_name(),
                 endpoint: parsed.remote,
-                sni: parsed.sni,
                 verify_peer: hop.verify_peer,
                 ca_file: hop.ca_file.clone(),
                 qkey_id: qkey::id(raw_qkey),
@@ -2746,7 +2666,8 @@ mod tests {
                     .with_stealth(mode.as_str()),
             );
             let cfg = build_client_engine_config(&qk, None, None).expect("cfg");
-            let runtime = cfg.stealth.to_runtime_config(&cfg.fingerprint_rotation).expect("runtime");
+            let runtime =
+                cfg.stealth.to_runtime_config(&cfg.fingerprint_rotation).expect("runtime");
             assert_eq!(runtime, StealthConfig::from_mode(mode));
         }
     }
@@ -3985,10 +3906,7 @@ mod tests {
                 "async function typedError<T, E>(result: Promise<T>): Promise<{ status: \"ok\"; data: T } | { status: \"error\"; error: E }> {\n    try {\n        return { status: \"ok\", data: await result };\n    } catch (e) {\n        if (e instanceof Error) throw e;\n        return { status: \"error\", error: e as any };\n    }\n}",
                 "async function typedError<T, E>(result: Promise<T>): Promise<{ status: \"ok\"; data: T } | { status: \"error\"; error: E }> {\n    return wrapSpectaInvoke<T, E>(result);\n}",
             );
-        assert!(
-            !patched.contains("as any"),
-            "generated Specta helper still contains as any"
-        );
+        assert!(!patched.contains("as any"), "generated Specta helper still contains as any");
         assert!(
             patched.contains("wrapSpectaInvoke"),
             "generated Specta helper was not rewritten onto wrapSpectaInvoke"
