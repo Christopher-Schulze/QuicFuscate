@@ -13,6 +13,15 @@ use qf_memory_pool::MemoryPool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+/// What one source caused.
+pub enum Coded {
+    /// No repair is due.
+    Nothing,
+    /// A repair is due but was not coded, because the caller cannot send it.
+    Unaffordable,
+    Repair(FecPacket),
+}
+
 /// Adaptive FEC controller and encoder of one connection.
 pub struct AdaptiveFec {
     /// Kept for policy changes. The packet path never reads it.
@@ -110,46 +119,37 @@ impl AdaptiveFec {
         }
     }
 
-    /// Pass one source on and code the repair that is due with it. Its ID is its
-    /// sequence number, which starts at 0 after [`Self::restart_send_window`].
+    /// Learn one source and code the repair that is due with it. The ID of the
+    /// source is its sequence number, which starts at 0 after
+    /// [`Self::restart_send_window`].
     ///
-    /// `output` is cleared and then holds the source and at most one repair. With
-    /// `may_repair` false a due repair is not coded: the caller knows what it may
-    /// send, and computing a repair only to drop it can stall the data path.
-    /// Returns whether a due repair was left out.
-    pub fn encode_into(
-        &mut self,
-        source: FecPacket,
-        may_repair: bool,
-        output: &mut Vec<FecPacket>,
-    ) -> bool {
-        output.clear();
+    /// With `may_repair` false a due repair is not coded: the caller knows what it
+    /// may send, and computing a repair only to drop it can stall the data path.
+    pub fn encode(&mut self, source: FecPacket, may_repair: bool) -> Coded {
         if self.mode == FecMode::Zero {
-            output.push(source);
-            return false;
+            return Coded::Nothing;
         }
         if self.next_source != Some(source.id) {
             if self.next_source.take().is_some() {
                 self.encoder_generation = self.encoder_generation.wrapping_add(1);
             }
-            output.push(source);
-            return false;
+            return Coded::Nothing;
         }
         self.next_source = Some(source.id + 1);
-        output.push(source.clone());
         self.encoder.take_packet(source);
         self.sources_since_repair += 1;
         if self.sources_since_repair < self.stream_every {
-            return false;
+            return Coded::Nothing;
         }
         self.sources_since_repair = 0;
         if !may_repair {
-            return true;
+            return Coded::Unaffordable;
         }
         let ordinal = (self.next_ordinal % REPAIR_ORDINALS) as u16;
         self.next_ordinal = self.next_ordinal.wrapping_add(1);
-        output.extend(self.encoder.generate_repair_packet(ordinal, &self.mem_pool));
-        false
+        self.encoder
+            .generate_repair_packet(ordinal, &self.mem_pool)
+            .map_or(Coded::Nothing, Coded::Repair)
     }
 
     /// Change the mode at once. The code needs no block boundary, and every repair
@@ -415,6 +415,7 @@ mod tests {
     use super::*;
     use crate::wire::WirePacketMeta;
     use crate::WireFecReceiver;
+    use qf_memory_pool::PooledBlock;
 
     /// Independent random losses from SplitMix64.
     struct RandomLoss {
@@ -448,12 +449,10 @@ mod tests {
         let (mut epoch, mut generation, mut sequence) = (0, u64::MAX, 0u64);
         let (mut link_lost, mut delivered, mut repairs) = (0u64, 0u64, 0u64);
         let mut credit = 0.0;
-        let mut coded = Vec::new();
-        let mut output = Vec::new();
+        let mut recovered = Vec::new();
         let mut report = (0usize, 0usize);
         for id in 0..sources {
-            let content = vec![id as u8; 200 + (id % 7) as usize];
-            let datagram = [&(content.len() as u16).to_be_bytes()[..], &content[..]].concat();
+            let packet = vec![id as u8; 200 + (id % 7) as usize];
             let profile = fec.wire_profile(epoch.max(1)).ok();
             if profile.is_some() && fec.encoder_generation() != generation {
                 epoch += 1;
@@ -461,46 +460,50 @@ mod tests {
                 fec.restart_send_window();
                 generation = fec.encoder_generation();
             }
-            let mut lost_packets = Vec::new();
+            let source_lost = link.next();
+            let mut lost_packets = vec![source_lost];
+            link_lost += u64::from(source_lost);
+            delivered += u64::from(!source_lost);
             if let Some(profile) = profile {
-                let profile = wire::WireProfile { epoch, ..profile };
-                let mut symbol = pool.alloc();
-                let len = wire::write_source_symbol(&datagram, &mut symbol).unwrap();
-                let source =
-                    FecPacket::new(sequence, Some(symbol), len, true, None, 0, Arc::clone(&pool));
+                let profile = WireProfile { epoch, ..profile };
+                let symbol = || {
+                    let mut block = PooledBlock::new(Arc::clone(&pool));
+                    block[..2].copy_from_slice(&(packet.len() as u16).to_be_bytes());
+                    block[2..2 + packet.len()].copy_from_slice(&packet);
+                    block
+                };
+                let len = 2 + packet.len();
+                let source = FecPacket::from_pooled_blocks(
+                    sequence,
+                    Some(symbol()),
+                    len,
+                    true,
+                    None,
+                    0,
+                    Arc::clone(&pool),
+                )
+                .unwrap();
+                if !source_lost {
+                    let meta = WirePacketMeta { profile, sequence, repair: None };
+                    receiver.receive_source_symbol(meta, symbol(), len, &mut recovered).unwrap();
+                    delivered += recovered.len() as u64;
+                }
                 credit = f64::min(credit + budget, 32.0);
-                fec.encode_into(source, credit >= 1.0, &mut coded);
-                for packet in coded.drain(..) {
-                    let meta = WirePacketMeta {
-                        profile,
-                        sequence: packet.id,
-                        repair: (!packet.is_systematic).then_some(packet.seq as u16),
-                    };
-                    let body = match packet.payload_slice().unwrap() {
-                        symbol if packet.is_systematic => &symbol[wire::SOURCE_LENGTH_LEN..],
-                        symbol => symbol,
-                    };
-                    let mut frame = vec![0u8; 512];
-                    let len = wire::write_packet(meta, body, &mut frame).unwrap();
+                if let Coded::Repair(repair) = fec.encode(source, credit >= 1.0) {
+                    repairs += 1;
+                    credit -= 1.0;
+                    let meta =
+                        WirePacketMeta { profile, sequence, repair: Some(repair.seq as u16) };
+                    let header = wire::encode_repair_header(meta).unwrap();
+                    let frame = [&header[..], repair.payload_slice().unwrap()].concat();
                     let lost = link.next();
                     lost_packets.push(lost);
-                    if packet.is_systematic {
-                        link_lost += u64::from(lost);
-                    } else {
-                        repairs += 1;
-                        credit -= 1.0;
-                    }
                     if !lost {
-                        receiver.receive(&frame[..len], &mut output).unwrap();
-                        delivered += output.len() as u64;
+                        receiver.receive_repair_symbol(&frame, &mut recovered).unwrap();
+                        delivered += recovered.len() as u64;
                     }
                 }
                 sequence += 1;
-            } else {
-                let lost = link.next();
-                lost_packets.push(lost);
-                link_lost += u64::from(lost);
-                delivered += u64::from(!lost);
             }
             report.0 += lost_packets.len();
             report.1 += lost_packets.iter().filter(|lost| **lost).count();
@@ -561,24 +564,17 @@ mod tests {
 
     /// Which of the next `count` sources are followed by a repair.
     fn repairs_after(fec: &mut AdaptiveFec, count: u64) -> Vec<u64> {
-        let mut output = Vec::new();
         fec.restart_send_window();
         (0..count)
-            .filter(|&id| {
-                assert!(!fec.encode_into(source(fec, id), true, &mut output));
-                assert!(output[0].is_systematic);
-                output.len() == 2 && !output[1].is_systematic
-            })
+            .filter(|&id| matches!(fec.encode(source(fec, id), true), Coded::Repair(_)))
             .collect()
     }
 
     #[test]
-    fn a_clean_link_passes_the_packet_itself_and_has_no_profile() {
+    fn a_clean_link_codes_nothing_and_has_no_profile() {
         let mut fec = fec(FecConfig::product_default(), []);
-        let mut output = Vec::new();
-        assert!(!fec.encode_into(source(&fec, 1), true, &mut output));
-        // The sole owner can decrypt in place.
-        assert!(output.len() == 1 && output[0].payload_mut_unique().is_some());
+        assert!(repairs_after(&mut fec, 100).is_empty());
+        assert_eq!(fec.encoder.packets_in_window(), 0, "no source is kept");
         assert_eq!(fec.wire_profile(1), Err(WireError::ZeroModeMustRemainRaw));
     }
 
@@ -608,9 +604,8 @@ mod tests {
         let mut fec = fec(FecConfig::product_default(), []);
         fec.transition_to_mode(FecMode::Streaming);
         fec.set_stream_every(1);
-        let mut output = Vec::new();
-        assert!(fec.encode_into(source(&fec, 0), false, &mut output));
-        assert_eq!((output.len(), fec.next_ordinal), (1, 0));
+        assert!(matches!(fec.encode(source(&fec, 0), false), Coded::Unaffordable));
+        assert_eq!(fec.next_ordinal, 0);
     }
 
     #[test]
@@ -619,12 +614,13 @@ mod tests {
         fec.transition_to_mode(FecMode::Streaming);
         fec.set_stream_every(1);
         let profile = fec.wire_profile(3).expect("profile");
-        let mut output = Vec::new();
         for id in 0..3 * REPAIR_ORDINALS as u64 {
-            fec.encode_into(source(&fec, id), true, &mut output);
-            let repair = Some(output[1].seq as u16);
-            let meta = WirePacketMeta { profile, sequence: output[1].id, repair };
-            assert_eq!((output[1].id, meta.validate()), (id, Ok(meta)));
+            let Coded::Repair(repair) = fec.encode(source(&fec, id), true) else {
+                panic!("source {id} must be followed by a repair");
+            };
+            let ordinal = Some(repair.seq as u16);
+            let meta = WirePacketMeta { profile, sequence: repair.id, repair: ordinal };
+            assert_eq!((repair.id, meta.validate()), (id, Ok(meta)));
         }
     }
 
@@ -635,16 +631,13 @@ mod tests {
         let mut fec = fec(FecConfig::product_default(), []);
         fec.transition_to_mode(FecMode::Streaming);
         fec.set_stream_every(1);
-        let mut output = Vec::new();
         let generation = fec.encoder_generation();
-        for (id, packets) in [(0, 2), (1, 2), (3, 1), (4, 1), (2, 1)] {
-            fec.encode_into(source(&fec, id), true, &mut output);
-            assert_eq!(output.len(), packets, "source {id}");
+        for (id, repaired) in [(0, true), (1, true), (3, false), (4, false), (2, false)] {
+            let coded = fec.encode(source(&fec, id), true);
+            assert_eq!(matches!(coded, Coded::Repair(_)), repaired, "source {id}");
         }
         assert_eq!(fec.encoder_generation(), generation + 1, "one new epoch is enough");
-        fec.restart_send_window();
-        fec.encode_into(source(&fec, 0), true, &mut output);
-        assert_eq!(output.len(), 2);
+        assert_eq!(repairs_after(&mut fec, 1), [0]);
     }
 
     #[test]

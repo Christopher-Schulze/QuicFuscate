@@ -235,7 +235,6 @@ pub(crate) struct AdmittedShortHeader {
     pub(super) pmtu_probe_bypassed_congestion: bool,
     pub(super) staged_bulk: bool,
     pub(super) fec: crate::transport::FecRole,
-    pub(super) datagram_overhead: usize,
     pub(super) now: std::time::Instant,
 }
 

@@ -148,24 +148,8 @@ impl QuicFuscateConnection {
     /// redistribution gain. No-op when stealth timing is disabled, the
     /// packet is not bulk-only, or the drain phase is active.
     pub(crate) fn reorder_window_tick(&self, send_info: &crate::transport::SendInfo, now: Instant) {
-        // In-QUIC sources are the counterpart of framed wrapper sources (TODO-1022).
+        // Protected packets shape the train like bulk ones do (TODO-1022).
         if !send_info.bulk_only && !matches!(send_info.fec, FecRole::Source { .. }) {
-            return;
-        }
-        self.reorder_window_apply(now);
-    }
-
-    /// TODO-1022 Option A: framed systematic sources under a committed
-    /// wire profile may arm the gather window. `bulk_only` is the raw-path
-    /// gate and also strips FEC, so the wire branch never sees it.
-    /// Congestion-controlled app data is the framed equivalent. Path
-    /// control never arms, and repairs never call this.
-    pub(crate) fn reorder_window_tick_framed_source(
-        &self,
-        send_info: &crate::transport::SendInfo,
-        now: Instant,
-    ) {
-        if send_info.path_control || !send_info.congestion_controlled {
             return;
         }
         self.reorder_window_apply(now);
@@ -253,83 +237,24 @@ impl QuicFuscateConnection {
         }
     }
 
-    /// FIFO emission - the queue order already carries any reorder
-    /// permutation (see `pair_swap_on_join`).
-    pub(crate) fn next_emit_index(&self) -> Option<usize> {
-        self.outgoing_fec_packets.front().map(|_| 0)
-    }
-
-    /// TODO-1006 repair-ACK producer (receiver side): drains the wire
-    /// receiver's recovered-source log into one bounded report datagram
-    /// and front-queues it. The datagram is already a complete wire
-    /// frame, so `wire_meta: None` emits the bytes raw through
-    /// `to_raw` - it consumes no `fec_tx_sequence` slot, carries no
-    /// systematic position the decoder could confuse, and is marked
-    /// non-bulk so the reorder permutation never displaces it (its CC
-    /// signal is latency-relevant). Best-effort like an ACK: a lost
-    /// report is covered by the next recovery burst.
-    pub(crate) fn enqueue_repair_ack_report(
-        &mut self,
-    ) -> Result<(), crate::error::ConnectionError> {
+    /// Report recovered sources to the peer (TODO-1006). Like an ACK this is best
+    /// effort: a report that the budget denies or the network loses is covered by
+    /// the next one.
+    fn report_recovered_sources(&mut self) -> Result<(), crate::error::ConnectionError> {
         let Some(epoch) = self.fec_wire_receiver.last_rx_epoch() else {
             return Ok(());
         };
-        let mut entries = [wire::RepairAckEntry::default(); wire::MAX_REPAIR_ACK_ENTRIES];
+        let mut entries = [wire::RecoveredSource::default(); wire::MAX_REPORT_ENTRIES];
         let count = self.fec_wire_receiver.drain_recovered(&mut entries);
         if count == 0 {
             return Ok(());
         }
-        let mut block = PooledBlock::new(self.optimization_manager.memory_pool());
-        let len = wire::write_repair_ack(epoch, &entries[..count], &mut block)
+        let mut report = [0u8; wire::MAX_REPORT_LEN];
+        let len = wire::write_report(epoch, &entries[..count], &mut report)
             .map_err(|error| crate::error::ConnectionError::Transport(error.to_string()))?;
-        if self.fec_framing() == crate::engine::FecFraming::QuicFrame {
-            // TODO-1052: repair-class spend gates before the datagram is
-            // queued. A denied report stays unsent - it is best-effort by
-            // design, and the next recovery burst covers the loss.
-            if self.queue_budgeted_fec_frame(&[], &block[..len]) {
-                crate::telemetry::FEC_REPAIR_ACK_ENTRIES_SENT.inc_by(count as u64);
-            }
-            return Ok(());
+        if self.queue_budgeted_fec_frame(&[], &report[..len]) {
+            crate::telemetry::FEC_REPAIR_ACK_ENTRIES_SENT.inc_by(count as u64);
         }
-        // TODO-1052: same ledger gate on the raw-wire path — the report
-        // debits `len` wire bytes (its exact `to_raw` size) at production.
-        if !self.conn.try_spend_wire_repair(len as u64) {
-            crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
-            return Ok(());
-        }
-        let send_pool = block.pool();
-        let packet = FecPacket::from_pooled_blocks(
-            self.packet_id_counter,
-            Some(block),
-            len,
-            false,
-            None,
-            0,
-            send_pool,
-        )
-        .map_err(crate::error::ConnectionError::Transport)?;
-        self.packet_id_counter = self.packet_id_counter.wrapping_add(1);
-        // TODO-1061: this datagram bypasses `conn.send`, so the queued
-        // report is where the wire decides to send it (NormalSent).
-        if let Some(runtime) = self.maybenot.as_mut() {
-            runtime.note_wire_sent(self.clock.now());
-        }
-        self.outgoing_fec_packets.push_front(OutgoingFecPacket {
-            packet,
-            wire_meta: None,
-            send_info: crate::transport::SendInfo {
-                from: self.local_addr,
-                to: self.peer_addr,
-                at: self.clock.now(),
-                congestion_controlled: false,
-                path_control: false,
-                bulk_only: false,
-                fec: FecRole::None,
-            },
-            congestion_controlled: false,
-            paired: false,
-        });
-        crate::telemetry::FEC_REPAIR_ACK_ENTRIES_SENT.inc_by(count as u64);
         Ok(())
     }
 
@@ -364,24 +289,13 @@ impl QuicFuscateConnection {
         if previous_policy == policy {
             return ActiveFecPolicyChange {
                 controller: self.fec.set_control_policy(policy),
-                queued_sources_preserved: self
-                    .outgoing_fec_packets
-                    .iter()
-                    .filter(|packet| packet.wire_meta.is_none_or(|meta| meta.is_source()))
-                    .count(),
+                queued_sources_preserved: self.outgoing_fec_packets.len(),
                 queued_repairs_discarded: 0,
             };
         }
 
-        let queued_before = self.outgoing_fec_packets.len();
-        self.outgoing_fec_packets
-            .retain(|packet| packet.wire_meta.is_none_or(|meta| meta.is_source()));
         let queued_sources_preserved = self.outgoing_fec_packets.len();
-        let queued_repairs_discarded = queued_before.saturating_sub(queued_sources_preserved)
-            + self.conn.discard_queued_fec_frames();
-
-        self.fec_send_scratch.clear();
-        self.fec_receive_scratch.clear();
+        let queued_repairs_discarded = self.conn.discard_queued_fec_frames();
         self.fec_wire_receiver =
             WireFecReceiver::new(self.optimization_manager.memory_pool().clone());
         self.fec_capture_budget = 0;
@@ -400,31 +314,21 @@ impl QuicFuscateConnection {
     /// margin covers the packets that one send call seals together.
     const LAST_EPOCH_SEQUENCE: u64 = u32::MAX as u64 - Self::PRODUCE_BATCH_MAX as u64;
 
-    /// Commit the codec shape and epoch for the next packets. The result is the
-    /// outer wrapper profile; in-QUIC framing has none and tags its packets
-    /// through [`Self::next_source_tag`] instead.
-    fn prepare_fec_wire_profile(
-        &mut self,
-    ) -> Result<Option<WireProfile>, crate::error::ConnectionError> {
-        let in_quic = self.fec_framing() == crate::engine::FecFraming::QuicFrame;
-        if in_quic && self.fec_peer != FecPeerSupport::Ready {
+    /// Decide whether the next packets are protected, and start a new epoch if the
+    /// encoder lost its window.
+    fn prepare_fec_epoch(&mut self) {
+        if self.fec_peer != FecPeerSupport::Ready {
             self.fec_tx_active = false;
-            return Ok(None);
+            return;
         }
         let candidate = match self.fec.wire_profile(self.fec_tx_epoch.max(1)) {
             Ok(profile) => profile,
             Err(wire::WireError::ZeroModeMustRemainRaw) => {
                 self.fec_tx_active = false;
-                return Ok(None);
+                return;
             }
-            Err(error) => {
-                self.abandon_fec_window(&error);
-                return Ok(None);
-            }
+            Err(error) => return self.abandon_fec_window(&error),
         };
-        // Comparing shapes is not enough: the encoder can leave a shape and
-        // return to it between two packets, and its window is empty then while
-        // the sequence still points into the old one.
         let encoder_replaced = self.fec.encoder_generation() != self.fec_tx_generation;
         let sequence_exhausted = self.fec_tx_sequence > Self::LAST_EPOCH_SEQUENCE;
         if !self.fec_tx_active || encoder_replaced || sequence_exhausted {
@@ -433,22 +337,19 @@ impl QuicFuscateConnection {
             self.fec.restart_send_window();
             self.fec_tx_generation = self.fec.encoder_generation();
         }
-        if in_quic && !self.fec_tx_active {
+        if !self.fec_tx_active {
             // The peer copies packets only while FEC is active, so tell it
             // before the first source leaves. A lost announcement costs that
             // one source, because its tag announces FEC as well.
             self.queue_budgeted_fec_frame(&[], &[]);
         }
         self.fec_tx_active = true;
-        let profile = WireProfile { epoch: self.fec_tx_epoch, ..candidate };
-        self.fec_tx_profile = Some(profile);
-        Ok((!in_quic).then_some(profile))
+        self.fec_tx_profile = Some(WireProfile { epoch: self.fec_tx_epoch, ..candidate });
     }
 
-    /// Tag for the next in-QUIC source, or `None` while this connection does
-    /// not code its packets that way.
+    /// Tag for the next source, or `None` while packets are not protected.
     fn next_source_tag(&self) -> Option<SourceTag> {
-        if !self.fec_tx_active || self.fec_framing() != crate::engine::FecFraming::QuicFrame {
+        if !self.fec_tx_active {
             return None;
         }
         let sequence = u32::try_from(self.fec_tx_sequence).ok()?;
@@ -486,17 +387,8 @@ impl QuicFuscateConnection {
         self.fec_tx_active = false;
     }
 
-    /// Code one source and the repair that is due with it if the wire budget can
-    /// pay for one.
-    fn encode_fec_source(&mut self, source: FecPacket, coded: &mut Vec<FecPacket>) {
-        let affordable = self.conn.affordable_wire_repairs(source.data_len as u64) > 0;
-        if self.fec.encode_into(source, affordable, coded) {
-            crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
-        }
-    }
-
-    /// Code one sealed packet that carries a source tag and queue the repairs
-    /// it completes.
+    /// Code one sealed packet that carries a source tag and queue the repair that
+    /// is due with it.
     fn protect_quic_packet(&mut self, packet: &[u8], role: FecRole) {
         let (FecRole::Source { sequence }, Some(profile), true) =
             (role, self.fec_tx_profile, self.fec_tx_active)
@@ -512,29 +404,25 @@ impl QuicFuscateConnection {
             .and_then(|(symbol, len)| {
                 FecPacket::from_pooled_blocks(sequence, Some(symbol), len, true, None, 0, pool)
             });
-        let mut source = match source {
+        let source = match source {
             Ok(source) => source,
             Err(error) => return self.abandon_fec_window(&error),
         };
-        source.seq = sequence;
-        let mut coded = std::mem::take(&mut self.fec_send_scratch);
-        self.encode_fec_source(source, &mut coded);
-        for repair in coded.drain(..).filter(|packet| !packet.is_systematic) {
-            let header = Self::repair_meta(profile, &repair).and_then(wire::encode_repair_header);
-            match header {
-                Ok(header) => {
-                    self.queue_budgeted_fec_frame(
-                        &header,
-                        repair.payload_slice().unwrap_or_default(),
-                    );
-                }
-                Err(error) => {
-                    self.abandon_fec_window(&error);
-                    break;
-                }
+        // Computing a repair that the wire budget cannot pay would be wasted.
+        let affordable = self.conn.affordable_wire_repairs(source.data_len as u64) > 0;
+        let repair = match self.fec.encode(source, affordable) {
+            crate::fec::Coded::Nothing => return,
+            crate::fec::Coded::Unaffordable => {
+                return crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc()
             }
+            crate::fec::Coded::Repair(repair) => repair,
+        };
+        match Self::repair_meta(profile, &repair).and_then(wire::encode_repair_header) {
+            Ok(header) => {
+                self.queue_budgeted_fec_frame(&header, repair.payload_slice().unwrap_or_default());
+            }
+            Err(error) => self.abandon_fec_window(&error),
         }
-        self.fec_send_scratch = coded;
     }
 
     /// Wire identity of a repair that the encoder emitted.
@@ -547,39 +435,19 @@ impl QuicFuscateConnection {
         WirePacketMeta { profile, sequence: repair.id, repair: Some(ordinal) }.validate()
     }
 
-    /// Strips the FEC framing headroom for a packet that must go on the wire
-    /// unframed: path-control packets (peer parses Initials before FEC exists)
-    /// and `bulk_only` packets (TODO-1011: inner protocol owns reliability).
-    pub(super) fn strip_framing_headroom(
-        wire_profile: Option<WireProfile>,
-        unframed: bool,
-        send_buffer: &mut [u8],
-        write: usize,
-    ) -> Result<Option<WireProfile>, crate::error::ConnectionError> {
-        if wire_profile.is_none() || !unframed {
-            return Ok(wire_profile);
-        }
-
-        let quic_offset = 2 * wire::SOURCE_LENGTH_LEN;
-        let quic_end = quic_offset
-            .checked_add(write)
-            .filter(|end| *end <= send_buffer.len())
-            .ok_or_else(buffer_too_short)?;
-        send_buffer.copy_within(quic_offset..quic_end, 0);
-        Ok(None)
-    }
-
     /// Queue one opaque datagram. `valid: false` makes its send fail like an
     /// internal transport error.
     #[cfg(test)]
     pub(crate) fn queue_wire_datagram_for_test(&mut self, datagram: &[u8], valid: bool) {
-        let profile = WireProfile { epoch: 1, source_count: 4, total_count: 6 };
-        let outside_profile = WirePacketMeta { profile, sequence: 3, repair: Some(u16::MAX) };
         let pool = self.optimization_manager.memory_pool();
-        let packet = FecPacket::from_block(0, datagram, pool).expect("test datagram");
+        let packet = if valid {
+            FecPacket::from_block(0, datagram, pool)
+        } else {
+            FecPacket::from_pooled_blocks(0, None, 0, true, None, 0, pool)
+        }
+        .expect("test datagram");
         self.outgoing_fec_packets.push_back(OutgoingFecPacket {
             packet,
-            wire_meta: (!valid).then_some(outside_profile),
             send_info: crate::transport::SendInfo {
                 from: self.local_addr,
                 to: self.peer_addr,
@@ -646,11 +514,11 @@ impl QuicFuscateConnection {
         // The wire receiver logged decoder recoveries for the sender:
         // drain them into one bounded report datagram and front-queue it
         // so it emits on this call (or the next emit pass if a deferral
-        // window is open - queued entries emit through emit_ripe_or_yield
+        // window is open - queued entries emit through emit_queued_packet
         // while production stalls). Reports ride the normal emission path
         // - no extra socket writes, no FEC sequence slot consumed.
         if established && self.fec_wire_receiver.has_pending_recovered() {
-            if let Err(error) = self.enqueue_repair_ack_report() {
+            if let Err(error) = self.report_recovered_sources() {
                 self.count_fec_coding_failure(&error);
             }
         }
@@ -707,19 +575,7 @@ impl QuicFuscateConnection {
                 // holds the backlog as honest backpressure; the drain
                 // phase after the edge materializes it exempt from
                 // new jitter draws. A queued drain leftover still emits.
-                return self.emit_ripe_or_yield(
-                    buf,
-                    now,
-                    crate::transport::SendInfo {
-                        from: self.local_addr,
-                        to: self.peer_addr,
-                        at: now,
-                        congestion_controlled: false,
-                        path_control: false,
-                        bulk_only: false,
-                        fec: FecRole::None,
-                    },
-                );
+                return self.emit_queued_packet(buf, now);
             }
         }
         // The budgeted burst drain bypasses the delivery-rate pacer: the
@@ -759,50 +615,7 @@ impl QuicFuscateConnection {
         // new send() call would generate another FEC packet and push it onto
         // outgoing_fec_packets without ever draining the buffer.
         if !path_control_pending && !self.outgoing_fec_packets.is_empty() {
-            let Some(emit_idx) = self.next_emit_index() else {
-                self.send_yield_counts[2].set(self.send_yield_counts[2].get() + 1);
-                // Every queued packet still waits inside its reorder hold
-                // window (TODO-1015). The runtime re-polls at the deadline
-                // merged from earliest_reorder_hold(). Nothing is produced
-                // while a hold is open (TODO-1016): the transport's own
-                // datagram queue is the window accumulator, so held
-                // packets never inflate QUIC's in-flight clock.
-                return self.emit_ripe_or_yield(
-                    buf,
-                    now,
-                    crate::transport::SendInfo {
-                        from: self.local_addr,
-                        to: self.peer_addr,
-                        at: now,
-                        congestion_controlled: false,
-                        path_control: false,
-                        bulk_only: false,
-                        fec: FecRole::None,
-                    },
-                );
-            };
-            // Write from the queued item without removing it. A capacity or serialization
-            // failure must leave the packet exactly where it was, in order, for the next
-            // send; popping first silently discarded a locally queued packet that was never
-            // emitted while backpressure counters stayed at zero.
-            let (len, mut send_info, shape, congestion_controlled) = {
-                let packet = self
-                    .outgoing_fec_packets
-                    .get(emit_idx)
-                    .ok_or_else(|| "buffered FEC queue emptied unexpectedly".to_string())?;
-                let len = packet.write_to(buf)?;
-                (len, packet.send_info, packet.telemetry_shape(), packet.congestion_controlled)
-            };
-            // Commit: the bytes are in the caller's buffer, so ownership transfers now.
-            // Dropping the removed packet recycles its pool block.
-            self.outgoing_fec_packets.remove(emit_idx);
-            send_info.at = now;
-            if self.fec.telemetry_enabled() {
-                let (systematic, source_payload_bytes) = shape;
-                self.fec.observe_wire_send(systematic, source_payload_bytes, len);
-            }
-            self.record_paced_packet(now, len, congestion_controlled);
-            return Ok((len, send_info));
+            return self.emit_queued_packet(buf, now);
         }
 
         // Cover PING (TODO-1054): no fixed grid. The persona trace inside
@@ -829,7 +642,11 @@ impl QuicFuscateConnection {
             }
         }
 
-        let wire_profile = if fec_wire_ready { self.prepare_fec_wire_profile()? } else { None };
+        if fec_wire_ready {
+            self.prepare_fec_epoch();
+        } else {
+            self.fec_tx_active = false;
+        }
 
         let batch_n = self.admitted_seal_count();
         if batch_n > 1
@@ -837,52 +654,19 @@ impl QuicFuscateConnection {
             && !path_control_pending
             && !self.deferral_window_open(now)
         {
-            self.produce_admitted_batch(batch_n, now, established, wire_profile)?;
-        } else if wire_profile.is_none()
-            && self.outgoing_fec_packets.is_empty()
-            && !self.burst_draining.get()
-        {
-            // Raw (non-FEC) emit: conn.send writes straight into the caller's
-            // buffer. The burst path above is the one that seal-batches.
+            self.produce_admitted_batch(batch_n, now, established)?;
+        } else if self.outgoing_fec_packets.is_empty() && !self.burst_draining.get() {
+            // conn.send writes straight into the caller's buffer. The burst path
+            // above is the one that seal-batches.
             return self.send_with_info_raw(buf, now, established);
         } else {
             // TODO-1016: materialize a held backlog. A non-deferred packet
             // stops the loop so the no-stealth hot path keeps one packet
             // when the admitted seal batch did not run.
-            self.produce_while_held(now, established, wire_profile)?;
+            self.produce_while_held(now, established)?;
         }
 
-        // Pop the first ripe packet from the buffer to send it now.
-        if !self.outgoing_fec_packets.is_empty() {
-            let Some(emit_idx) = self.next_emit_index() else {
-                return Ok((
-                    0,
-                    crate::transport::SendInfo {
-                        from: self.local_addr,
-                        to: self.peer_addr,
-                        at: now,
-                        congestion_controlled: false,
-                        path_control: false,
-                        bulk_only: false,
-                        fec: FecRole::None,
-                    },
-                ));
-            };
-            self.emit_queued_packet(buf, now, emit_idx)
-        } else {
-            Ok((
-                0,
-                crate::transport::SendInfo {
-                    from: self.local_addr,
-                    to: self.peer_addr,
-                    at: now,
-                    congestion_controlled: false,
-                    path_control: false,
-                    bulk_only: false,
-                    fec: FecRole::None,
-                },
-            ))
-        }
+        self.emit_queued_packet(buf, now)
     }
 
     /// TODO-1016: maximum transport datagrams materialized into the
@@ -918,7 +702,6 @@ impl QuicFuscateConnection {
         &mut self,
         now: Instant,
         established: bool,
-        wire_profile: Option<WireProfile>,
     ) -> Result<(), crate::error::ConnectionError> {
         for _ in 0..Self::PRODUCE_BATCH_MAX {
             if self.outgoing_fec_packets.len() >= Self::DEFER_QUEUE_CAP {
@@ -944,7 +727,7 @@ impl QuicFuscateConnection {
                     }
                 }
             }
-            match self.produce_one_queued(now, established, wire_profile)? {
+            match self.produce_one_queued(now, established)? {
                 ProduceOutcome::Done => break,
                 ProduceOutcome::Ready => {
                     if !self.burst_draining.get() {
@@ -1101,27 +884,16 @@ impl QuicFuscateConnection {
         count: usize,
         now: Instant,
         established: bool,
-        wire_profile: Option<WireProfile>,
     ) -> Result<(), crate::error::ConnectionError> {
         if count == 0 {
             return Ok(());
         }
         let pool = self.optimization_manager.memory_pool();
-        let head = if wire_profile.is_some() { 2 * wire::SOURCE_LENGTH_LEN } else { 0 };
-        let overhead = if wire_profile.is_some() { wire::MAX_DATAGRAM_OVERHEAD } else { 0 };
-        let mut blocks = Vec::with_capacity(count);
-        for _ in 0..count {
-            let block = PooledBlock::new(pool.clone());
-            if block.len() <= head {
-                return Err(buffer_too_short());
-            }
-            blocks.push(block);
-        }
+        let mut blocks: Vec<_> = (0..count).map(|_| PooledBlock::new(pool.clone())).collect();
         let produced = {
-            let mut refs: Vec<&mut [u8]> =
-                blocks.iter_mut().map(|block| &mut block[head..]).collect();
+            let mut refs: Vec<&mut [u8]> = blocks.iter_mut().map(|block| &mut block[..]).collect();
             let source_tag = self.next_source_tag();
-            self.conn.send_admitted_batch(&mut refs, overhead, source_tag).map_err(|error| {
+            self.conn.send_admitted_batch(&mut refs, source_tag).map_err(|error| {
                 if matches!(error, crate::error::ConnectionError::BufferTooShort) {
                     error
                 } else if matches!(error, crate::error::ConnectionError::Done) {
@@ -1136,7 +908,7 @@ impl QuicFuscateConnection {
             let Some(block) = blocks.next() else {
                 return Err(crate::error::ConnectionError::InvalidState);
             };
-            self.finish_produced_packet(block, write, send_info, wire_profile, established, now)?;
+            self.finish_produced_packet(block, write, send_info, established, now)?;
         }
         Ok(())
     }
@@ -1150,20 +922,9 @@ impl QuicFuscateConnection {
         &mut self,
         now: Instant,
         established: bool,
-        wire_profile: Option<WireProfile>,
     ) -> Result<ProduceOutcome, crate::error::ConnectionError> {
         let mut send_buffer = PooledBlock::new(self.optimization_manager.memory_pool());
-        let send_result = if wire_profile.is_some() {
-            if send_buffer.len() <= 2 * wire::SOURCE_LENGTH_LEN {
-                return Err(buffer_too_short());
-            }
-            self.conn.send_with_datagram_overhead(
-                &mut send_buffer[2 * wire::SOURCE_LENGTH_LEN..],
-                wire::MAX_DATAGRAM_OVERHEAD,
-            )
-        } else {
-            self.conn.send_packet(&mut send_buffer, 0, self.next_source_tag())
-        };
+        let send_result = self.conn.send_packet(&mut send_buffer, self.next_source_tag());
         let (write, send_info) = match send_result {
             Ok(v) => v,
             Err(crate::error::ConnectionError::Done) => {
@@ -1202,62 +963,37 @@ impl QuicFuscateConnection {
             return Ok(ProduceOutcome::Done);
         }
 
-        self.finish_produced_packet(send_buffer, write, send_info, wire_profile, established, now)
+        self.finish_produced_packet(send_buffer, write, send_info, established, now)
     }
 
-    /// Queue one already-sealed transport datagram, including FEC framing.
+    /// Queue one already-sealed transport datagram and code it if it is protected.
     fn finish_produced_packet(
         &mut self,
         mut send_buffer: PooledBlock,
         write: usize,
         send_info: crate::transport::SendInfo,
-        wire_profile: Option<WireProfile>,
         established: bool,
         now: Instant,
     ) -> Result<ProduceOutcome, crate::error::ConnectionError> {
-        // Path-control packets must reach the peer before a Core-side FEC
-        // context exists; bulk-only packets skip framing because their inner
-        // protocol already retransmits (TODO-1011). Only path-control bypasses
-        // stealth scheduling and front-queues - bulk traffic stays shaped.
-        let unframed = send_info.path_control || send_info.bulk_only;
-        let wire_profile =
-            Self::strip_framing_headroom(wire_profile, unframed, &mut send_buffer, write)?;
-
         // The buffer may be larger than the written data; the length is tracked separately.
         // Stealth padding may be applied by the transport configuration; do not mutate the
         // sealed datagram here to preserve AEAD integrity and FEC compatibility.
 
         // Obfuscate payload if enabled (includes timing/flow shaping)
         // NON-BLOCKING: If delay needed, we schedule it and yield zero bytes.
-        let quic_range = if wire_profile.is_some() {
-            2 * wire::SOURCE_LENGTH_LEN..2 * wire::SOURCE_LENGTH_LEN + write
-        } else {
-            0..write
-        };
         let delay_opt = if send_info.path_control {
             None
         } else {
             self.stealth_manager.process_outgoing_packet(
-                &mut send_buffer[quic_range.clone()],
+                &mut send_buffer[..write],
                 !send_info.congestion_controlled,
             )
         };
 
-        self.protect_quic_packet(&send_buffer[quic_range], send_info.fec);
+        self.protect_quic_packet(&send_buffer[..write], send_info.fec);
 
-        let (packet_id, fec_data_len) = if wire_profile.is_some() {
-            let quic_len =
-                u16::try_from(write).map_err(|_| crate::error::ConnectionError::BufferTooShort)?;
-            let source_len = quic_len
-                .checked_add(wire::SOURCE_LENGTH_LEN as u16)
-                .ok_or_else(buffer_too_short)?;
-            send_buffer[..wire::SOURCE_LENGTH_LEN].copy_from_slice(&source_len.to_be_bytes());
-            send_buffer[wire::SOURCE_LENGTH_LEN..2 * wire::SOURCE_LENGTH_LEN]
-                .copy_from_slice(&quic_len.to_be_bytes());
-            (self.fec_tx_sequence, write + 2 * wire::SOURCE_LENGTH_LEN)
-        } else {
-            (self.packet_id_counter, write)
-        };
+        let packet_id = self.packet_id_counter;
+        self.packet_id_counter = self.packet_id_counter.wrapping_add(1);
 
         // Transfer the checked-out block only after every pre-FEC fallible operation has passed.
         let send_pool = send_buffer.pool();
@@ -1266,7 +1002,7 @@ impl QuicFuscateConnection {
         let mut fec_packet = FecPacket::from_pooled_blocks(
             packet_id,
             Some(send_buffer),
-            fec_data_len,
+            write,
             // FEC-only packets count as repair bytes in the wire telemetry.
             send_info.fec != FecRole::Repair,
             None,
@@ -1277,84 +1013,19 @@ impl QuicFuscateConnection {
         .map_err(crate::error::ConnectionError::Transport)?;
         fec_packet.seq = packet_id;
 
-        // Initial and Handshake datagrams must remain raw because the server parses
-        // the first Initial before a Core connection exists. FEC starts only after
-        // this endpoint has entered 1-RTT. Zero mode retains raw zero-overhead output.
-        if let Some(profile) = wire_profile {
-            // Tick before materializing the FEC drain so a lone train head
-            // still sees an empty outgoing queue, matching the raw path.
-            // Repairs generated below inherit the source send_info but are
-            // forced non-bulk and never retick this window.
-            self.reorder_window_tick_framed_source(&send_info, now);
-            let source_sequence = self.fec_tx_sequence;
-            let mut drained = std::mem::take(&mut self.fec_send_scratch);
-            if self.fec_tx_active {
-                self.encode_fec_source(fec_packet, &mut drained);
-            } else {
-                // The window was abandoned inside this batch.
-                drained.push(fec_packet);
-            }
-            for packet in drained.drain(..) {
-                let is_systematic = packet.is_systematic;
-                let wire_meta = if is_systematic {
-                    WirePacketMeta { profile, sequence: source_sequence, repair: None }
-                } else {
-                    match Self::repair_meta(profile, &packet) {
-                        Ok(meta) => meta,
-                        Err(error) => {
-                            self.abandon_fec_window(&error);
-                            break;
-                        }
-                    }
-                };
-                let packet_send_info = if is_systematic {
-                    send_info
-                } else {
-                    crate::transport::SendInfo { bulk_only: false, ..send_info }
-                };
-                // TODO-1052: raw-mode repairs are repair-class spend too.
-                // The debit happens at production — before any later
-                // padding or cover question sees the ledger — using the
-                // exact serialized size (HEADER_LEN + payload).
-                if !is_systematic {
-                    let wire_len =
-                        wire::HEADER_LEN + packet.payload_slice().map(|s| s.len()).unwrap_or(0);
-                    if !self.conn.try_spend_wire_repair(wire_len as u64) {
-                        crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
-                        continue;
-                    }
-                    // TODO-1061: a freshly coded repair never passed
-                    // `conn.send`; queueing is its send decision.
-                    if let Some(runtime) = self.maybenot.as_mut() {
-                        runtime.note_wire_sent(now);
-                    }
-                }
-                self.outgoing_fec_packets.push_back(OutgoingFecPacket {
-                    wire_meta: Some(wire_meta),
-                    packet,
-                    send_info: packet_send_info,
-                    congestion_controlled: packet_send_info.congestion_controlled,
-                    paired: !is_systematic,
-                });
-                self.pair_swap_on_join();
-            }
-            self.fec_tx_sequence = self.fec_tx_sequence.wrapping_add(1);
+        self.reorder_window_tick(&send_info, now);
+        let outgoing = OutgoingFecPacket {
+            packet: fec_packet,
+            send_info,
+            congestion_controlled: send_info.congestion_controlled,
+            paired: false,
+        };
+        // Path control must reach the peer first. All other traffic stays shaped.
+        if send_info.path_control {
+            self.outgoing_fec_packets.push_front(outgoing);
         } else {
-            self.packet_id_counter = self.packet_id_counter.wrapping_add(1);
-            self.reorder_window_tick(&send_info, now);
-            let outgoing = OutgoingFecPacket {
-                packet: fec_packet,
-                wire_meta: None,
-                send_info,
-                congestion_controlled: send_info.congestion_controlled,
-                paired: false,
-            };
-            if send_info.path_control {
-                self.outgoing_fec_packets.push_front(outgoing);
-            } else {
-                self.outgoing_fec_packets.push_back(outgoing);
-                self.pair_swap_on_join();
-            }
+            self.outgoing_fec_packets.push_back(outgoing);
+            self.pair_swap_on_join();
         }
 
         // Single outbound stealth timing owner: core merges StealthManager shaping delay
@@ -1386,23 +1057,33 @@ impl QuicFuscateConnection {
         Ok(ProduceOutcome::Ready)
     }
 
-    /// Emit the queued packet at `emit_idx`: transactional write into the
-    /// caller buffer, ownership transfer only after the bytes are committed.
+    /// Emit the oldest queued packet, if there is one. The queue order already
+    /// carries any reordering, see [`Self::pair_swap_on_join`]. A packet that does
+    /// not fit into `buf` stays queued.
     fn emit_queued_packet(
         &mut self,
         buf: &mut [u8],
         now: Instant,
-        emit_idx: usize,
     ) -> Result<(usize, crate::transport::SendInfo), crate::error::ConnectionError> {
-        let (len, mut send_info, shape, congestion_controlled) = {
-            let packet = self
-                .outgoing_fec_packets
-                .get(emit_idx)
-                .ok_or_else(|| "FEC queue emptied unexpectedly".to_string())?;
-            let len = packet.write_to(buf)?;
-            (len, packet.send_info, packet.telemetry_shape(), packet.congestion_controlled)
+        let Some(packet) = self.outgoing_fec_packets.front() else {
+            return Ok((
+                0,
+                crate::transport::SendInfo {
+                    from: self.local_addr,
+                    to: self.peer_addr,
+                    at: now,
+                    congestion_controlled: false,
+                    path_control: false,
+                    bulk_only: false,
+                    fec: FecRole::None,
+                },
+            ));
         };
-        self.outgoing_fec_packets.remove(emit_idx);
+        let len = packet.packet.to_raw(buf)?;
+        let is_source = packet.packet.is_systematic;
+        let congestion_controlled = packet.congestion_controlled;
+        let mut send_info = packet.send_info;
+        self.outgoing_fec_packets.pop_front();
         if self.burst_draining.get() {
             self.send_yield_counts[4].set(self.send_yield_counts[4].get() + 1);
         }
@@ -1414,8 +1095,7 @@ impl QuicFuscateConnection {
             self.outgoing_fec_packets.len()
         );
         if self.fec.telemetry_enabled() {
-            let (systematic, source_payload_bytes) = shape;
-            self.fec.observe_wire_send(systematic, source_payload_bytes, len);
+            self.fec.observe_wire_send(is_source, if is_source { len } else { 0 }, len);
         }
         if let Some(runtime) = self.maybenot.as_mut() {
             runtime.note_wire_emit(now);
@@ -1424,23 +1104,7 @@ impl QuicFuscateConnection {
         Ok((len, send_info))
     }
 
-    /// A newly deferred datagram must not starve the drain: when another
-    /// queued packet is already ripe, emit it instead of yielding empty so
-    /// the send pipeline keeps flowing at drain rate rather than
-    /// serializing into one packet per poll tick.
-    fn emit_ripe_or_yield(
-        &mut self,
-        buf: &mut [u8],
-        now: Instant,
-        zero_send_info: crate::transport::SendInfo,
-    ) -> Result<(usize, crate::transport::SendInfo), crate::error::ConnectionError> {
-        match self.next_emit_index() {
-            Some(emit_idx) => self.emit_queued_packet(buf, now, emit_idx),
-            None => Ok((0, zero_send_info)),
-        }
-    }
-
-    /// Raw wire emit for connections without a FEC wire profile: the transport
+    /// Direct emit while no packet is queued: the transport
     /// writes the datagram straight into the caller's buffer. A stealth or jitter
     /// deferral is the only case that pays a copy - the bytes are materialized
     /// into a pooled block and queued exactly like the pooled path would.
@@ -1479,7 +1143,7 @@ impl QuicFuscateConnection {
             return Ok((0, zero_send_info(now)));
         }
         let source_tag = self.next_source_tag();
-        let (write, mut send_info) = match self.conn.send_packet(buf, 0, source_tag) {
+        let (write, mut send_info) = match self.conn.send_packet(buf, source_tag) {
             Ok(v) => v,
             Err(crate::error::ConnectionError::Done) => {
                 // `Done` also covers congestion gating while datagrams are
@@ -1555,7 +1219,6 @@ impl QuicFuscateConnection {
                 fec_packet.seq = packet_id;
                 self.outgoing_fec_packets.push_back(OutgoingFecPacket {
                     packet: fec_packet,
-                    wire_meta: None,
                     send_info,
                     congestion_controlled: send_info.congestion_controlled,
                     paired: false,
@@ -1564,7 +1227,7 @@ impl QuicFuscateConnection {
                 // A datagram materialized inside a drain epoch spends one
                 // unit of its budget.
                 self.drain_budget.set(self.drain_budget.get().saturating_sub(1));
-                return self.emit_ripe_or_yield(buf, now, zero_send_info(now));
+                return self.emit_queued_packet(buf, now);
             }
         }
 

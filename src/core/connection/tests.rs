@@ -403,14 +403,6 @@ fn fec_packet(id: u64, payload: &[u8], coefficients: Option<&[u8]>) -> FecPacket
     FecPacket::new(id, Some(data), payload.len(), coefficients.is_none(), coeffs, coeff_len, pool)
 }
 
-/// Wire source-symbol layout: u16 length prefix + datagram payload.
-fn protected_datagram(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(wire::SOURCE_LENGTH_LEN + payload.len());
-    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-    out.extend_from_slice(payload);
-    out
-}
-
 fn test_send_info() -> crate::transport::SendInfo {
     crate::transport::SendInfo {
         from: "127.0.0.1:29101".parse().unwrap(),
@@ -982,88 +974,6 @@ fn peer_connect_ip_flow_active_ignores_relay_flows() {
     assert!(connection.peer_connect_ip_flow_active());
 }
 
-#[test]
-fn outgoing_zero_mode_packet_preserves_raw_quic_datagram() {
-    let payload = [0x40, 0x11, 0x22, 0x33];
-    let outgoing = OutgoingFecPacket {
-        packet: fec_packet(7, &payload, None),
-        wire_meta: None,
-        send_info: test_send_info(),
-        congestion_controlled: true,
-        paired: false,
-    };
-    let mut wire = [0u8; 64];
-
-    let written = outgoing.write_to(&mut wire).expect("raw packet must serialize");
-
-    assert_eq!(&wire[..written], &payload);
-}
-
-#[test]
-fn outgoing_repair_packet_preserves_fec_wire_metadata() {
-    let payload = [0x91, 0x82, 0x73, 0x64];
-    let coefficients = [1, 3, 5, 7];
-    let mut packet = fec_packet(43, &payload, Some(&coefficients));
-    packet.seq = 2 << 4;
-    let meta = WirePacketMeta {
-        profile: WireProfile { epoch: 1, source_count: 4, total_count: 7 },
-        sequence: 43,
-        repair: Some(2),
-    };
-    let outgoing = OutgoingFecPacket {
-        packet,
-        wire_meta: Some(meta),
-        send_info: test_send_info(),
-        congestion_controlled: true,
-        paired: false,
-    };
-    let mut wire = [0u8; 128];
-
-    let written = outgoing.write_to(&mut wire).expect("FEC packet must serialize");
-    let decoded = wire::parse_packet(&wire[..written]).expect("FEC packet must parse");
-
-    assert_eq!(written, wire::HEADER_LEN + payload.len());
-    assert_eq!(decoded.meta, meta);
-    assert_eq!(decoded.payload, payload);
-}
-
-#[test]
-fn outgoing_systematic_packet_preserves_protected_quic_datagram() {
-    let quic_payload = [0x40, 0x11, 0x22, 0x33];
-    let mut protected_payload = Vec::with_capacity(wire::SOURCE_LENGTH_LEN + quic_payload.len());
-    protected_payload.extend_from_slice(&(quic_payload.len() as u16).to_be_bytes());
-    protected_payload.extend_from_slice(&quic_payload);
-    let mut source_symbol = Vec::with_capacity(wire::SOURCE_LENGTH_LEN + protected_payload.len());
-    source_symbol.extend_from_slice(&(protected_payload.len() as u16).to_be_bytes());
-    source_symbol.extend_from_slice(&protected_payload);
-    let meta = WirePacketMeta {
-        profile: WireProfile { epoch: 1, source_count: 4, total_count: 7 },
-        sequence: 0,
-        repair: None,
-    };
-    let outgoing = OutgoingFecPacket {
-        packet: fec_packet(0, &source_symbol, None),
-        wire_meta: Some(meta),
-        send_info: test_send_info(),
-        congestion_controlled: true,
-        paired: false,
-    };
-    let mut wire_datagram = [0u8; 128];
-
-    let written = outgoing.write_to(&mut wire_datagram).expect("FEC packet must serialize");
-    let decoded = wire::parse_packet(&wire_datagram[..written]).expect("FEC packet must parse");
-    let mut receiver = WireFecReceiver::new(crate::optimize::global_pool());
-    let mut output = Vec::new();
-    let report =
-        receiver.receive(&wire_datagram[..written], &mut output).expect("FEC packet must decode");
-
-    assert_eq!(decoded.meta, meta);
-    assert_eq!(decoded.payload, protected_payload);
-    assert_eq!(report.source_payload_bytes, quic_payload.len());
-    assert_eq!(output.len(), 1);
-    assert_eq!(output[0].payload_slice(), Some(&quic_payload[..]));
-}
-
 /// A queued FEC packet must survive a failed write instead of being silently discarded.
 ///
 /// The send path previously popped the packet before `write_to()` could fail, so an
@@ -1076,14 +986,12 @@ fn buffered_fec_packet_survives_an_output_capacity_failure() {
     let payload = [0x40, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07];
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(7, &payload, None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
     });
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(8, &payload, None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -1127,7 +1035,6 @@ fn pending_path_control_preempts_buffered_fec_datagram() {
     let new_peer: SocketAddr = "127.0.0.1:29104".parse().unwrap();
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(99, &[0x40, 0x01, 0x02, 0x03], None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -1157,228 +1064,46 @@ fn pending_path_control_preempts_buffered_fec_datagram() {
         ),
         (new_local, new_peer, true, false, 1)
     );
-    assert!(!wire::is_framed(&wire[..written]));
 }
 
-/// TODO-1006 end-to-end at connection scope: a decoder recovery on the
-/// reporter side drains into one repair-ACK wire datagram, and the peer
-/// consumes it as an unmasked wire loss for congestion control and the
-/// adaptive-FEC callback counters.
+/// A report counts as loss only while its sequence numbers are the current ones.
 #[test]
-fn repair_ack_round_trip_reports_masked_wire_loss_to_cc() {
-    let mut reporter = test_connection_with(StealthConfig::performance());
-    let mut sender = test_connection_with(StealthConfig::performance());
-    let profile = WireProfile { epoch: 11, source_count: 4, total_count: 6 };
-    let pool = reporter.optimization_manager.memory_pool();
-    let sources = [vec![0x10u8; 31], vec![0x20; 47], vec![0x30; 63], vec![0x40; 79]];
-    let protected: Vec<Vec<u8>> = sources.iter().map(|source| protected_datagram(source)).collect();
-    let mut encoder = crate::fec::Encoder::new(4);
-    for (id, protected_source) in protected.iter().enumerate() {
-        // The encoder codes source symbols (length prefix + protected
-        // datagram); the wire carries only the protected datagram.
-        let mut symbol_buf = vec![0u8; wire::SOURCE_LENGTH_LEN + protected_source.len()];
-        let symbol_len =
-            wire::write_source_symbol(protected_source, &mut symbol_buf).expect("source symbol");
-        encoder.take_packet(fec_packet(id as u64, &symbol_buf[..symbol_len], None));
-    }
-    let repair = encoder.generate_repair_packet(0, &pool).expect("repair packet");
-
-    // Sources 0, 2, 3 arrive framed; source 1 is the wire loss the
-    // decoder repairs - exactly the masked-loss case from TODO-1006.
-    // `framed_wire_report` drives the wire receiver directly so the test
-    // does not need deliverable QUIC payloads.
-    let mut wire_buf = vec![0u8; 256];
-    let mut scratch = Vec::new();
-    for source_id in [0usize, 2, 3] {
-        let meta = WirePacketMeta { profile, sequence: source_id as u64, repair: None };
-        let written =
-            wire::write_packet(meta, &protected[source_id], &mut wire_buf).expect("source wire");
-        reporter.framed_wire_report(&wire_buf[..written], &mut scratch).expect("source receive");
-    }
-    let repair_meta = WirePacketMeta { profile, sequence: repair.id, repair: Some(0) };
-    let repair_payload = repair.payload_slice().expect("repair payload").to_vec();
-    let written = wire::write_packet(repair_meta, &repair_payload, &mut wire_buf).expect("repair");
-    let mut decoded = Vec::new();
-    reporter.fec_wire_receiver.receive(&wire_buf[..written], &mut decoded).expect("repair receive");
-
-    assert!(reporter.fec_wire_receiver.has_pending_recovered());
-
-    // The production call site gates on `is_established`, which needs a
-    // completed TLS handshake the bench pair does not have; the enqueue +
-    // emission mechanics under test are identical.
-    reporter.enqueue_repair_ack_report().expect("enqueue report");
-    assert!(!reporter.fec_wire_receiver.has_pending_recovered());
-
-    let mut out = [0u8; 2048];
-    let mut report_len = None;
-    for _ in 0..8 {
-        let (written, _info) = reporter.send_with_info(&mut out).expect("send poll");
-        if wire::is_repair_ack(&out[..written]) {
-            report_len = Some(written);
-            break;
-        }
-    }
-    let written = report_len.expect("emitted datagrams must include the repair-ACK report");
-    let parsed = wire::parse_repair_ack(&out[..written]).expect("report parses");
-    assert_eq!(
-        parsed.entries().collect::<Vec<_>>(),
-        [wire::RepairAckEntry { id: 1, payload_len: sources[1].len() as u16 }]
-    );
-
-    // Sender side: the report's epoch must match the active send profile.
-    // Baseline first: the bench pair's own recovery can already hold
-    // declared losses - the report must add exactly the one recovery.
-    sender.fec_tx_profile = Some(profile);
-    let baseline = sender.conn.take_fec_callback_feedback().lost_packets;
-    sender
-        .recv_on_path(&out[..written], sender.peer_addr, sender.local_addr)
-        .expect("repair-ack consume");
-    let feedback = sender.conn.take_fec_callback_feedback();
-    assert_eq!(
-        feedback.lost_packets,
-        baseline + 1,
-        "the recovered wire loss must reach the sender-side loss accounting"
-    );
-}
-
-/// A report stamped with an epoch the sender already rotated away from
-/// must be dropped without touching loss accounting (TODO-1006).
-#[test]
-fn repair_ack_stale_epoch_is_dropped() {
+fn only_a_report_of_the_current_epoch_counts_as_loss() {
     let mut sender = test_connection_with(StealthConfig::performance());
     sender.fec_tx_profile = Some(WireProfile { epoch: 12, source_count: 4, total_count: 6 });
-    let mut out = [0u8; 128];
-    let entries = [wire::RepairAckEntry { id: 1, payload_len: 1200 }];
-    let written = wire::write_repair_ack(11, &entries, &mut out).expect("repair ack");
-    let baseline = sender.conn.take_fec_callback_feedback().lost_packets;
-    sender
-        .recv_on_path(&out[..written], sender.peer_addr, sender.local_addr)
-        .expect("stale consume");
-    assert_eq!(sender.conn.take_fec_callback_feedback().lost_packets, baseline);
+    let entries = [wire::RecoveredSource { sequence: 1, packet_len: 1200 }; 3];
+    let mut frame = [0u8; wire::MAX_REPORT_LEN];
+    sender.conn.take_fec_callback_feedback();
+    for (epoch, lost) in [(11, 0), (12, 3), (13, 0)] {
+        let len = wire::write_report(epoch, &entries, &mut frame).expect("report");
+        sender.receive_fec_frame(&frame[..len], &mut Vec::new());
+        assert_eq!(sender.conn.take_fec_callback_feedback().lost_packets, lost, "epoch {epoch}");
+    }
 }
 
 #[test]
-fn path_control_metadata_survives_raw_fec_queueing() {
-    let payload = [0x40, 0x01, 0x02, 0x03];
-    let mut send_info = test_send_info();
-    send_info.path_control = true;
-    let outgoing = OutgoingFecPacket {
-        packet: fec_packet(99, &payload, None),
-        wire_meta: None,
-        send_info,
-        congestion_controlled: true,
-        paired: false,
-    };
-    let mut wire = [0u8; 64];
-
-    let written = outgoing.write_to(&mut wire).expect("path control packet must serialize");
-
-    assert_eq!(&wire[..written], &payload);
-    assert!(!wire::is_framed(&wire[..written]));
-    assert!(outgoing.send_info.path_control);
-}
-
-#[test]
-fn path_control_bypass_moves_reserved_quic_datagram_and_disables_fec() {
-    let profile = WireProfile { epoch: 1, source_count: 4, total_count: 7 };
-    let payload = [0x40, 0x01, 0x02, 0x03];
-    let mut send_buffer = [0xAA; 64];
-    let quic_offset = 2 * wire::SOURCE_LENGTH_LEN;
-    send_buffer[quic_offset..quic_offset + payload.len()].copy_from_slice(&payload);
-    let mut send_info = test_send_info();
-    send_info.path_control = true;
-
-    let effective_profile = QuicFuscateConnection::strip_framing_headroom(
-        Some(profile),
-        send_info.path_control || send_info.bulk_only,
-        &mut send_buffer,
-        payload.len(),
-    )
-    .expect("path control bypass");
-
-    assert!(effective_profile.is_none());
-    assert_eq!(&send_buffer[..payload.len()], &payload);
-}
-
-#[test]
-fn bulk_only_strips_framing_headroom_and_disables_fec() {
-    let profile = WireProfile { epoch: 1, source_count: 4, total_count: 7 };
-    let payload = [0x40, 0x01, 0x02, 0x03];
-    let mut send_buffer = [0xAA; 64];
-    let quic_offset = 2 * wire::SOURCE_LENGTH_LEN;
-    send_buffer[quic_offset..quic_offset + payload.len()].copy_from_slice(&payload);
-    let mut send_info = test_send_info();
-    send_info.bulk_only = true;
-
-    let effective_profile = QuicFuscateConnection::strip_framing_headroom(
-        Some(profile),
-        send_info.path_control || send_info.bulk_only,
-        &mut send_buffer,
-        payload.len(),
-    )
-    .expect("bulk-only unframing");
-
-    assert!(effective_profile.is_none());
-    assert_eq!(&send_buffer[..payload.len()], &payload);
-}
-
-#[test]
-fn active_fec_off_preserves_queued_sources_and_discards_only_repairs() {
+fn turning_fec_off_keeps_queued_packets_and_resets_the_send_state() {
     let mut connection = test_connection();
-    let profile = WireProfile { epoch: 9, source_count: 4, total_count: 7 };
-    for (id, systematic) in [(10, true), (11, false), (12, true)] {
+    for id in [10, 11, 12] {
         connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
-            packet: fec_packet(id, &[id as u8; 8], (!systematic).then_some(&[1, 2, 3, 4])),
-            wire_meta: Some(WirePacketMeta {
-                profile,
-                sequence: id,
-                repair: (!systematic).then_some(0),
-            }),
+            packet: fec_packet(id, &[id as u8; 8], None),
             send_info: test_send_info(),
             congestion_controlled: true,
             paired: false,
         });
     }
-    connection.fec_tx_profile = Some(profile);
+    connection.fec_tx_profile = Some(WireProfile { epoch: 9, source_count: 4, total_count: 7 });
     connection.fec_tx_sequence = 13;
     connection.fec_tx_active = true;
-    let expected_sources = connection
-        .outgoing_fec_packets
-        .iter()
-        .filter(|packet| packet.wire_meta.is_some_and(|meta| meta.is_source()))
-        .map(|packet| {
-            (
-                packet.packet.id,
-                packet.packet.payload_slice().expect("queued source payload").to_vec(),
-            )
-        })
-        .collect::<Vec<_>>();
 
     let change = connection.set_fec_control_policy(crate::fec::FecControlPolicy::Off);
 
-    assert_eq!(change.queued_sources_preserved, 2);
-    assert_eq!(change.queued_repairs_discarded, 1);
-    assert_eq!(connection.outgoing_fec_packets.len(), 2);
-    assert!(connection
-        .outgoing_fec_packets
-        .iter()
-        .all(|packet| packet.wire_meta.is_some_and(|meta| meta.is_source())));
-    let retained_sources = connection
-        .outgoing_fec_packets
-        .iter()
-        .map(|packet| {
-            (
-                packet.packet.id,
-                packet.packet.payload_slice().expect("retained source payload").to_vec(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(retained_sources, expected_sources);
-    assert_eq!(connection.fec.control_policy(), crate::fec::FecControlPolicy::Off);
+    assert_eq!((change.queued_sources_preserved, change.queued_repairs_discarded), (3, 0));
+    let queued: Vec<_> = connection.outgoing_fec_packets.iter().map(|p| p.packet.id).collect();
+    assert_eq!(queued, [10, 11, 12]);
     assert_eq!(connection.fec.current_mode(), crate::fec::FecMode::Zero);
-    assert!(connection.fec_tx_profile.is_none());
+    assert!(connection.fec_tx_profile.is_none() && !connection.fec_tx_active);
     assert_eq!(connection.fec_tx_sequence, 0);
-    assert!(!connection.fec_tx_active);
 }
 
 #[test]
@@ -1665,7 +1390,6 @@ fn reorder_window_permutates_ripe_bulk_run() {
         for id in 0..6u64 {
             connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
                 packet: fec_packet(id, &[id as u8; 8], None),
-                wire_meta: None,
                 send_info: bulk_send_info(),
                 congestion_controlled: true,
                 paired: false,
@@ -1695,7 +1419,6 @@ fn reorder_paired_member_never_swaps_twice() {
     for (id, paired) in [(0u64, true), (1, true)] {
         connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
             packet: fec_packet(id, &[id as u8; 8], None),
-            wire_meta: None,
             send_info: bulk_send_info(),
             congestion_controlled: true,
             paired,
@@ -1704,7 +1427,6 @@ fn reorder_paired_member_never_swaps_twice() {
     for _ in 0..64 {
         connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
             packet: fec_packet(99, &[0x99; 8], None),
-            wire_meta: None,
             send_info: bulk_send_info(),
             congestion_controlled: true,
             paired: false,
@@ -1727,7 +1449,6 @@ fn reorder_window_control_head_keeps_fifo_priority() {
     // the non-bulk entry never leaves its absolute position.
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(1, &[0xAA; 8], None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -1735,7 +1456,6 @@ fn reorder_window_control_head_keeps_fifo_priority() {
     for id in 2..6u64 {
         connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
             packet: fec_packet(id, &[id as u8; 8], None),
-            wire_meta: None,
             send_info: bulk_send_info(),
             congestion_controlled: true,
             paired: false,
@@ -1793,7 +1513,6 @@ fn reorder_window_tick_arms_gather_timer_not_packet_hold() {
     // Disabled stealth timing never arms a window, even inside a burst.
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(9, &[0xCC; 8], None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -1816,7 +1535,6 @@ fn reorder_window_tick_arms_gather_timer_not_packet_hold() {
     // draw legitimately arms nothing (~1/3001 chance), so retry ticks.
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(10, &[0xDD; 8], None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -1861,7 +1579,6 @@ fn reorder_quiet_phase_blocks_immediate_rearming() {
     let now = Instant::now();
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(10, &[0xDD; 8], None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -1990,63 +1707,35 @@ fn empty_transport_backlog_ends_the_drain_epoch() {
 }
 
 #[test]
-fn reorder_window_tick_arms_under_committed_wire_fec() {
+fn protected_packets_arm_the_reorder_window_but_repairs_never_do() {
     let mut connection = test_connection();
     connection.conn.set_external_pacing_for_test(false);
     connection.conn.set_stealth_timing_for_test(true, 5_000);
     let now = Instant::now();
-    let framed = test_send_info();
-    assert!(!framed.bulk_only);
-    assert!(framed.congestion_controlled);
-
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(10, &[0xDD; 8], None),
-        wire_meta: Some(WirePacketMeta {
-            profile: WireProfile { epoch: 1, source_count: 4, total_count: 8 },
-            sequence: 0,
-            repair: None,
-        }),
-        send_info: framed,
+        send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
     });
-
-    connection.reorder_window_tick(&framed, now);
-    assert!(
-        connection.bulk_window_release.get().is_none(),
-        "raw-path bulk_only gate must not arm framed FEC traffic"
-    );
-
-    let mut armed_at = None;
-    for _ in 0..64 {
-        if connection.bulk_window_release.get().is_none() {
-            connection.reorder_window_tick_framed_source(&framed, now);
+    let with_role = |fec| crate::transport::SendInfo { fec, ..test_send_info() };
+    for role in [crate::transport::FecRole::None, crate::transport::FecRole::Repair] {
+        for _ in 0..64 {
+            connection.reorder_window_tick(&with_role(role), now);
         }
-        if let Some(edge) = connection.bulk_window_release.get() {
-            armed_at = Some(edge);
-            break;
-        }
+        assert!(connection.bulk_window_release.get().is_none(), "{role:?}");
     }
-    let edge = armed_at.expect("committed wire-FEC systematic burst must arm the gather window");
+
+    // A random hold can be zero, so one of many draws must arm the window.
+    let source = with_role(crate::transport::FecRole::Source { sequence: 0 });
+    let edge = (0..64)
+        .find_map(|_| {
+            connection.reorder_window_tick(&source, now);
+            connection.bulk_window_release.get()
+        })
+        .expect("a burst of protected packets must arm the gather window");
     assert!(edge > now);
     assert!(edge - now <= Duration::from_micros(QuicFuscateConnection::REORDER_HOLD_MAX_US));
-
-    connection.bulk_window_release.set(None);
-    let mut path_control = framed;
-    path_control.path_control = true;
-    connection.reorder_window_tick_framed_source(&path_control, now);
-    assert!(
-        connection.bulk_window_release.get().is_none(),
-        "path-control framed packets must never arm a reorder window"
-    );
-
-    let mut repair_like = framed;
-    repair_like.congestion_controlled = false;
-    connection.reorder_window_tick_framed_source(&repair_like, now);
-    assert!(
-        connection.bulk_window_release.get().is_none(),
-        "repairs must never arm or extend the gather window"
-    );
 }
 
 fn enqueue_dgrams(connection: &mut QuicFuscateConnection, n: usize) {
@@ -2064,7 +1753,6 @@ fn deferral_window_skips_arm_under_dgram_pressure() {
     let now = Instant::now();
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(10, &[0xDD; 8], None),
-        wire_meta: None,
         send_info: test_send_info(),
         congestion_controlled: true,
         paired: false,
@@ -2133,21 +1821,6 @@ fn open_window_aborts_when_dgram_queue_hits_abort_depth() {
     assert!(connection.bulk_window_release.get().is_none());
     assert!(connection.burst_draining.get());
     assert!(connection.drain_budget.get() > 0);
-}
-
-#[test]
-fn stealth_drops_cleartext_fec_wrapper() {
-    let mut conn = test_connection();
-    assert_eq!(conn.fec_framing(), crate::engine::FecFraming::QuicFrame);
-    let packet = [0xF1u8, 0xEC, 0x01, 0x00];
-    conn.recv_on_path(&packet, conn.peer_addr, conn.local_addr).expect("drop wrapper");
-    assert_eq!(conn.fec_wrapper_drops(), 1);
-    let mut performance = test_connection_with(StealthConfig::performance());
-    assert_eq!(performance.fec_framing(), crate::engine::FecFraming::Wrapper);
-    performance
-        .recv_on_path(&packet, performance.peer_addr, performance.local_addr)
-        .expect("wrapper mode still accepts the prefix");
-    assert_eq!(performance.fec_wrapper_drops(), 0);
 }
 
 // ---- TODO-1061: Maybenot wire-defense adapter ----
@@ -2823,8 +2496,7 @@ impl FecPair {
         self.settle();
     }
 
-    /// Fill the open window with payloads that [`Self::received`] ignores. The
-    /// wrapper codes ACKs and PINGs as well, so timing can leave it half full.
+    /// Fill the open window with payloads that [`Self::received`] ignores.
     fn close_window(&mut self, window: usize) {
         self.send_window(&vec![vec![0; Self::FILLER_LEN]; window], &[]);
     }

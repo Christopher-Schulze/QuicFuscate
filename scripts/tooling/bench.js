@@ -74,9 +74,9 @@ export const BENCHMARKS = {
     cells: ["recovery_ack_steady/", "recovery_ack_loss_64$", "pnspace_ack_emit/", "frame_ack_parse/", "frame_ack_emit/"],
   },
   fec: {
-    summary: "Protected and clean send path, receiver under loss, framing",
+    summary: "Protected and clean send path, receiver under loss",
     target: FEC,
-    cells: ["fec_send/", "fec_receive/", "fec_framing/"],
+    cells: ["fec_send/", "fec_receive/"],
   },
   stealth: {
     summary: "Padding decision and Brain policy",

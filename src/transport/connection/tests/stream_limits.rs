@@ -58,6 +58,9 @@ fn finished_streams_are_freed_and_give_their_credit_back() {
         Err(ConnectionError::InvalidStreamState(0))
     );
 
+    // The last stream may still wait for its acknowledgement and be announced.
+    while pair.server.stream_readable_next().is_some() {}
+
     // A late copy of a finished stream changes nothing.
     let stored = pair.server.streams.len();
     assert_eq!(deliver(&mut pair, &stream_frame(0, 0, 7, true)), Ok(()));

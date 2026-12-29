@@ -32,7 +32,7 @@ pub mod state;
 pub mod wire;
 
 #[doc(hidden)]
-pub use adaptive::AdaptiveFec;
+pub use adaptive::{AdaptiveFec, Coded};
 #[doc(hidden)]
 pub use cadence::{repair_interval, ADAPTIVE_WINDOW, MAX_REPAIR_INTERVAL};
 #[doc(hidden)]
@@ -46,6 +46,6 @@ pub use loss::LossEstimator;
 #[doc(hidden)]
 pub use policy::FecRuntimePolicy;
 #[doc(hidden)]
-pub use receiver::{WireDelivery, WireFecReceiver};
+pub use receiver::WireFecReceiver;
 #[doc(hidden)]
 pub use state::{ActiveFecPolicyChange, FecPolicyChange, FecTelemetrySnapshot};

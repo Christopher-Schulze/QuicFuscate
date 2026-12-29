@@ -688,7 +688,7 @@ pub(super) struct ServerTunContext {
 /// Admit downlink frames against the opened inner TUN MTU.
 ///
 /// `effective_tunnel_mtu()` floors at 1280 until DPLPMTUD confirms the path.
-/// The server TUN is already opened at `inner_tun_mtu(path)` (1390 on a 1500
+/// The server TUN is already opened at `inner_tun_mtu(path)` (1392 on a 1500
 /// path). Re-clamping to the pre-confirm floor rejects the kernel's MSS-sized
 /// segments and blackholes TCP downlink.
 pub(super) fn tun_downlink_admit_mtu(tun_mtu: Option<u16>, connection_effective: usize) -> usize {

@@ -2,20 +2,12 @@ use super::dns_and_packets::test_ipv4_udp_packet;
 use super::*;
 
 #[test]
-fn stateless_version_negotiation_skips_fec_envelopes() {
-    let meta = crate::fec::wire::WirePacketMeta {
-        profile: crate::fec::wire::WireProfile { epoch: 1, source_count: 4, total_count: 5 },
-        sequence: 3,
-        repair: Some(0),
-    };
-    let payload = vec![0; crate::transport::MIN_CLIENT_INITIAL_LEN - crate::fec::wire::HEADER_LEN];
+fn stateless_version_negotiation_skips_the_envelope_of_old_releases() {
     let mut datagram = vec![0; crate::transport::MIN_CLIENT_INITIAL_LEN];
-    let written = crate::fec::wire::write_packet(meta, &payload, &mut datagram)
-        .expect("FEC envelope must serialize");
-    let datagram = &datagram[..written];
+    datagram[..4].copy_from_slice(&[0xF1, 0xEC, 1, 1]);
+    let datagram = &datagram[..];
     let supported_versions = [crate::transport::PROTOCOL_VERSION];
 
-    assert!(crate::fec::wire::is_framed(datagram));
     assert!(crate::transport::packet::server_version_negotiation_response(
         datagram,
         &supported_versions,

@@ -18,7 +18,7 @@ impl Connection {
         &mut self,
         out: &mut [u8],
     ) -> Result<(usize, SendInfo), crate::error::ConnectionError> {
-        self.send_with_datagram_overhead(out, 0)
+        self.send_packet(out, None)
     }
 
     /// Emit a transport close at a level the peer can decrypt before version validation.
@@ -110,17 +110,6 @@ impl Connection {
         ))
     }
 
-    /// Generates an outgoing packet while reserving bytes for an outer datagram
-    /// envelope. Non-zero overhead is valid only after the QUIC handshake.
-    #[inline(always)]
-    pub fn send_with_datagram_overhead(
-        &mut self,
-        out: &mut [u8],
-        datagram_overhead: usize,
-    ) -> Result<(usize, SendInfo), crate::error::ConnectionError> {
-        self.send_packet(out, datagram_overhead, None)
-    }
-
     /// Generates an outgoing packet. With `fec_source`, a 1-RTT packet that
     /// carries application data or control frames worth protecting is tagged
     /// with it and keeps room for its repair; [`SendInfo::fec`] tells whether
@@ -128,7 +117,6 @@ impl Connection {
     pub(crate) fn send_packet(
         &mut self,
         out: &mut [u8],
-        datagram_overhead: usize,
         fec_source: Option<SourceTag>,
     ) -> Result<(usize, SendInfo), crate::error::ConnectionError> {
         use crate::error::ConnectionError;
@@ -144,9 +132,6 @@ impl Connection {
                     .iter()
                     .any(|frame| matches!(frame, Frame::ConnectionClose { .. }))
             {
-                if datagram_overhead != 0 {
-                    return Err(ConnectionError::InvalidState);
-                }
                 return self.send_pre_validation_close(out);
             }
             if !self.pending_control.iter().any(|frame| {
@@ -154,9 +139,6 @@ impl Connection {
             }) {
                 return Err(ConnectionError::Done);
             }
-        }
-        if unlikely(datagram_overhead != 0 && !self.post_handshake_datagram_ready()?) {
-            return Err(ConnectionError::InvalidState);
         }
         // Never emit a QUIC packet larger than the negotiated max UDP payload size.
         // The caller's buffer may be larger than the path MTU (e.g. a pooled 2 KiB block),
@@ -201,13 +183,12 @@ impl Connection {
             });
         let dedicated_pmtu_probe = available_probe_target.is_some();
         let packetization_mtu = available_probe_target.unwrap_or(pmtu).max(pmtu);
-        let outer_mtu_cap = out
+        let mtu_cap = out
             .len()
             .min(self.dgram_send_max_size.max(MIN_CLIENT_INITIAL_LEN))
             .min(packetization_mtu.max(MIN_CLIENT_INITIAL_LEN));
-        let mtu_cap = outer_mtu_cap.saturating_sub(datagram_overhead);
-        log::trace!("send_with_datagram_overhead: out_len={} dgram_send_max_size={} pmtu={} packetization_mtu={} outer_mtu_cap={} datagram_overhead={} mtu_cap={} dgram_queue_len={} bytes_in_flight={} cwnd={}",
-            out.len(), self.dgram_send_max_size, pmtu, packetization_mtu, outer_mtu_cap, datagram_overhead, mtu_cap, self.dgram_send_queue.len(), self.bytes_in_flight, self.cwnd);
+        log::trace!("send_packet: out_len={} dgram_send_max_size={} pmtu={} packetization_mtu={} mtu_cap={} dgram_queue_len={} bytes_in_flight={} cwnd={}",
+            out.len(), self.dgram_send_max_size, pmtu, packetization_mtu, mtu_cap, self.dgram_send_queue.len(), self.bytes_in_flight, self.cwnd);
         if unlikely(mtu_cap == 0) {
             return Err(buffer_too_short());
         }
@@ -219,7 +200,7 @@ impl Connection {
         let congestion_blocked = !self
             .recovery
             .can_send(self.dgram_send_max_size.saturating_add(self.admitted_batch_reserved));
-        log::trace!("send_with_datagram_overhead congestion gate: recovery.bytes_in_flight={} recovery.cwnd={} dgram_send_max_size={} congestion_blocked={}",
+        log::trace!("send_packet congestion gate: recovery.bytes_in_flight={} recovery.cwnd={} dgram_send_max_size={} congestion_blocked={}",
             self.recovery.bytes_in_flight, self.recovery.cwnd, self.dgram_send_max_size, congestion_blocked);
         let mut congestion_bypass = congestion_blocked && self.has_pending_application_ack();
         let mut pmtu_probe_bypassed_congestion = false;
@@ -244,7 +225,7 @@ impl Connection {
             pmtu_probe_bypassed_congestion = true;
         }
         if congestion_blocked && !congestion_bypass {
-            log::trace!("send_with_datagram_overhead: early Done congestion_blocked congestion_bypass={} dgram_queue_len={}", congestion_bypass, self.dgram_send_queue.len());
+            log::trace!("send_packet: early Done congestion_blocked congestion_bypass={} dgram_queue_len={}", congestion_bypass, self.dgram_send_queue.len());
             return Err(ConnectionError::Done);
         }
         self.poll_path_validation_timeout(now);
@@ -460,7 +441,10 @@ impl Connection {
                         return self.send_zero_rtt_packet(out, now);
                     }
                 }
-                log::trace!("send_with_datagram_overhead: early Done handshake_incomplete dgram_queue_len={}", self.dgram_send_queue.len());
+                log::trace!(
+                    "send_packet: early Done handshake_incomplete dgram_queue_len={}",
+                    self.dgram_send_queue.len()
+                );
                 return Err(ConnectionError::Done);
             }
         }
@@ -490,7 +474,7 @@ impl Connection {
                 .as_ref()
                 .is_some_and(|scheduler| scheduler.has_pending_chaff());
         if !has_pending_data && !congestion_bypass && !dedicated_pmtu_probe {
-            log::trace!("send_with_datagram_overhead: early Done has_pending_data=false dgram_queue_len={} pending_control={} app_ack={} sendable_stream={} probe_spaces={} congestion_bypass={} pmtu_probe={}",
+            log::trace!("send_packet: early Done has_pending_data=false dgram_queue_len={} pending_control={} app_ack={} sendable_stream={} probe_spaces={} congestion_bypass={} pmtu_probe={}",
                 self.dgram_send_queue.len(), self.pending_control.is_empty(), self.has_pending_application_ack(), self.has_sendable_stream_frame(), self.pending_probe_spaces.iter().any(|s| *s == recovery::PacketSpace::Application), congestion_bypass, dedicated_pmtu_probe);
             return Err(ConnectionError::Done);
         }
@@ -542,7 +526,7 @@ impl Connection {
         // An FEC frame gets a packet of its own, so it can use the full path
         // MTU and never becomes a source itself.
         let path_limit = pmtu.min(self.dgram_send_max_size).max(MIN_CLIENT_INITIAL_LEN);
-        self.drop_datagrams_beyond_path(path_limit.saturating_sub(datagram_overhead));
+        self.drop_datagrams_beyond_path(path_limit);
         let frame_capacity = out.len().saturating_sub(off + self.tag_reserve_1rtt());
         let sends_fec_frame = !dedicated_pmtu_probe
             && !congestion_bypass
@@ -670,7 +654,7 @@ impl Connection {
         let mut pmtu_probe_size = None;
         if dedicated_pmtu_probe
             && !wrote_ack_eliciting
-            && outer_mtu_cap >= available_probe_target.unwrap_or(0)
+            && mtu_cap >= available_probe_target.unwrap_or(0)
         {
             // The recorded probe size is the clamped emit size, not the raw
             // target: `on_probe_sent` must reflect what actually reached the
@@ -684,9 +668,8 @@ impl Connection {
                 packet_contents.control = true;
                 // Pad the remainder of the probe region with PADDING frames.
                 let tag_reserve = self.tag_reserve_1rtt();
-                let transport_probe_size = probe_size.saturating_sub(datagram_overhead);
                 let avail = out.len().saturating_sub(off + tag_reserve);
-                let needed = transport_probe_size.saturating_sub(off + tag_reserve);
+                let needed = probe_size.saturating_sub(off + tag_reserve);
                 let pad_len = needed.min(avail);
                 if pad_len > 0 {
                     off += crate::transport::frames::write_padding(pad_len, &mut out[off..])?;
@@ -733,7 +716,7 @@ impl Connection {
             }
         }
         if off == pn_off + pn_len {
-            log::trace!("send_with_datagram_overhead: off==pn_off+pn_len, returning Done; dgram_queue_len={} pending_control={} application_ack={} writable_streams={} probe_spaces={}",
+            log::trace!("send_packet: off==pn_off+pn_len, returning Done; dgram_queue_len={} pending_control={} application_ack={} writable_streams={} probe_spaces={}",
                 self.dgram_send_queue.len(), self.pending_control.len(), self.has_pending_application_ack(), self.writable_streams.len(), self.pending_probe_spaces.len());
             return Err(ConnectionError::Done);
         }
@@ -773,7 +756,6 @@ impl Connection {
             pmtu_probe_bypassed_congestion,
             staged_bulk,
             fec,
-            datagram_overhead,
             now,
         };
         if self.admitted_batch_defer {
@@ -821,7 +803,6 @@ impl Connection {
     pub(crate) fn send_admitted_batch(
         &mut self,
         outs: &mut [&mut [u8]],
-        datagram_overhead: usize,
         fec_source: Option<SourceTag>,
     ) -> Result<Vec<(usize, SendInfo)>, crate::error::ConnectionError> {
         const MAX_ADMITTED_SEAL: usize = 8;
@@ -847,7 +828,7 @@ impl Connection {
                 .count();
             let source =
                 fec_source.map(|tag| SourceTag { sequence: tag.sequence + tagged as u32, ..tag });
-            match self.send_packet(out, datagram_overhead, source) {
+            match self.send_packet(out, source) {
                 Ok((len, info)) => {
                     if self.admitted_batch_frames.len() > before {
                         if self
@@ -1096,9 +1077,8 @@ impl Connection {
                     frame.now,
                 );
             }
-            let outer_datagram_size = total.saturating_add(frame.datagram_overhead);
-            self.pmtu.on_packet_sent(outer_datagram_size, frame.now);
-            if outer_datagram_size > self.pmtu.min_mtu() {
+            self.pmtu.on_packet_sent(total, frame.now);
+            if total > self.pmtu.min_mtu() {
                 self.pmtu_above_floor_pns.insert(frame.pn);
             }
             self.cwnd = self.recovery.cwnd;

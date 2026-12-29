@@ -91,11 +91,10 @@ pub struct QuicFuscateConnection {
     // derived at dequeue time.
     outgoing_fec_packets: VecDeque<OutgoingFecPacket>,
     // Reused FEC emission scratch to avoid allocating a Vec for every packet on the send path.
-    fec_send_scratch: Vec<FecPacket>,
     // Reused FEC recovery scratch to avoid allocating a Vec for every packet on the receive path.
-    fec_receive_scratch: Vec<FecPacket>,
     // Reused delivery scratch for the borrowed-range receive path.
-    fec_delivery_scratch: Vec<wire::WireDelivery>,
+    /// Reused list of the packets that one FEC symbol recovers.
+    fec_recovered_scratch: Vec<FecPacket>,
     fec_wire_receiver: WireFecReceiver,
     fec_tx_profile: Option<WireProfile>,
     fec_tx_epoch: u32,
@@ -107,7 +106,6 @@ pub struct QuicFuscateConnection {
     /// every in-QUIC FEC frame of the peer, zero on a link without FEC.
     fec_capture_budget: u32,
     fec_source_copies: u64,
-    fec_wrapper_drops: u64,
     fec_epoch_rejects: u64,
     /// Encoder state the current epoch describes.
     fec_tx_generation: u64,
@@ -232,16 +230,13 @@ fn quic_source_symbol(
 ) -> Option<(PooledBlock, usize)> {
     let first = packet.first()?;
     let protected = packet.get(1 + connection_id_len..)?;
-    let source = 2 * wire::SOURCE_LENGTH_LEN;
-    let quic_len = u16::try_from(1 + protected.len()).ok()?;
-    let source_len = quic_len.checked_add(wire::SOURCE_LENGTH_LEN as u16)?;
-    let symbol_len = source + usize::from(quic_len);
+    let packet_len = u16::try_from(1 + protected.len()).ok()?;
+    let symbol_len = wire::SOURCE_LENGTH_LEN + usize::from(packet_len);
     let mut block = PooledBlock::new(pool);
     let symbol = block.get_mut(..symbol_len)?;
-    symbol[..wire::SOURCE_LENGTH_LEN].copy_from_slice(&source_len.to_be_bytes());
-    symbol[wire::SOURCE_LENGTH_LEN..source].copy_from_slice(&quic_len.to_be_bytes());
-    symbol[source] = *first;
-    symbol[source + 1..].copy_from_slice(protected);
+    symbol[..wire::SOURCE_LENGTH_LEN].copy_from_slice(&packet_len.to_be_bytes());
+    symbol[wire::SOURCE_LENGTH_LEN] = *first;
+    symbol[wire::SOURCE_LENGTH_LEN + 1..].copy_from_slice(protected);
     Some((block, symbol_len))
 }
 
@@ -692,9 +687,7 @@ impl QuicFuscateConnection {
             stats: ConnectionStats::default(),
             packet_id_counter: 0,
             outgoing_fec_packets: VecDeque::new(),
-            fec_send_scratch: Vec::with_capacity(1),
-            fec_receive_scratch: Vec::with_capacity(1),
-            fec_delivery_scratch: Vec::with_capacity(1),
+            fec_recovered_scratch: Vec::new(),
             fec_wire_receiver: WireFecReceiver::new(fec_mem_pool),
             fec_tx_profile: None,
             fec_tx_epoch: 0,
@@ -703,7 +696,6 @@ impl QuicFuscateConnection {
             fec_peer: FecPeerSupport::Unknown,
             fec_capture_budget: 0,
             fec_source_copies: 0,
-            fec_wrapper_drops: 0,
             fec_epoch_rejects: 0,
             fec_tx_generation: 0,
             fec_coding_failures: 0,
@@ -925,70 +917,34 @@ impl QuicFuscateConnection {
         self.sync_poll_intelligent_runtime_controls(intelligent_level);
     }
 
-    /// Processes an incoming raw buffer, parsing it into an FEC packet and handling recovery.
-    /// This now avoids any serialization overhead.
+    /// Process one datagram of the active path.
     pub fn recv(&mut self, data: &[u8]) -> Result<usize, crate::error::ConnectionError> {
         self.recv_on_path(data, self.peer_addr, self.local_addr)
     }
 
-    /// Mutable-buffer receive: framed systematic payloads are delivered by
-    /// slicing `data` in place (zero-copy - `conn.recv` decrypts in place), and
-    /// non-framed datagrams skip the pool-block copy entirely. Callers holding
-    /// a mutable receive buffer should prefer this over [`Self::recv`].
+    /// Like [`Self::recv`], but decrypts in the buffer of the caller instead of a
+    /// copy. Use it whenever the buffer may change.
     pub fn recv_mut(&mut self, data: &mut [u8]) -> Result<usize, crate::error::ConnectionError> {
         self.recv_on_path_mut(data, self.peer_addr, self.local_addr)
     }
 
-    /// Processes an incoming raw datagram on its observed network path.
+    /// Process one datagram on the network path where it arrived.
     pub fn recv_on_path(
         &mut self,
         data: &[u8],
         from: SocketAddr,
         to: SocketAddr,
     ) -> Result<usize, crate::error::ConnectionError> {
-        // Framed wire datagrams only need a slice read - skip the pool block
-        // checkout + copy + free round-trip entirely for the common FEC path.
-        if wire::is_framed(data) {
-            if self.reject_cleartext_fec_wrapper() {
-                return Ok(data.len());
-            }
-            // TODO-1006: a repair-ACK report is sender feedback, not a
-            // coded packet - consume it before the decoder sees it.
-            if wire::is_repair_ack(data) {
-                self.consume_repair_ack(data);
-                return Ok(data.len());
-            }
-            let mut recovered_packets = std::mem::take(&mut self.fec_receive_scratch);
-            let receive_report = match self.framed_wire_report(data, &mut recovered_packets) {
-                Ok(report) => report,
-                Err(()) => {
-                    self.fec_receive_scratch = recovered_packets;
-                    return Ok(data.len());
-                }
-            };
-            return self.finish_wire_receive(
-                receive_report,
-                recovered_packets,
-                data.len(),
-                from,
-                to,
-            );
-        }
-
         let mut block = self.optimization_manager.alloc_block();
         if data.len() > block.len() {
-            // Avoid silent truncation; return a clear error and recycle the block.
             self.optimization_manager.free_block(block);
             return Err(Self::buffer_too_short());
         }
-        let copy_len = data.len();
-        block[..copy_len].copy_from_slice(&data[..copy_len]);
-        self.recv_pooled_block_on_path(block, copy_len, from, to)
+        block[..data.len()].copy_from_slice(data);
+        self.recv_pooled_block_on_path(block, data.len(), from, to)
     }
 
-    /// Mutable-buffer variant of [`Self::recv_on_path`]: framed systematic
-    /// payloads are delivered by slicing `data` in place (zero-copy), and raw
-    /// datagrams reach `conn.recv` without the pool-block copy.
+    /// Like [`Self::recv_on_path`], but decrypts in the buffer of the caller.
     pub fn recv_on_path_mut(
         &mut self,
         data: &mut [u8],
@@ -996,87 +952,52 @@ impl QuicFuscateConnection {
         to: SocketAddr,
     ) -> Result<usize, crate::error::ConnectionError> {
         let len = data.len();
-        if wire::is_framed(data) {
-            if self.reject_cleartext_fec_wrapper() {
-                return Ok(len);
-            }
-            if wire::is_repair_ack(data) {
-                self.consume_repair_ack(data);
-                return Ok(len);
-            }
-            let mut deliveries = std::mem::take(&mut self.fec_delivery_scratch);
-            let receive_report = match self.framed_wire_report_borrowed(data, &mut deliveries) {
-                Ok(report) => report,
-                Err(()) => {
-                    self.fec_delivery_scratch = deliveries;
-                    return Ok(len);
-                }
-            };
-            return self.finish_wire_receive_borrowed(
-                receive_report,
-                deliveries,
-                data,
-                len,
-                from,
-                to,
-            );
-        }
-
-        self.deliver_raw_packet(data, from, to)?;
+        let Some(packet) = self.quic_packet_range(data) else {
+            return Ok(len);
+        };
+        self.deliver_raw_packet(&mut data[packet], from, to)?;
         self.conn
             .do_tls_handshake(self.tls_ch_override_template.as_deref())
             .map_err(|e| crate::error::ConnectionError::Transport(e.to_string()))?;
         Ok(len)
     }
 
-    /// TODO-1006 repair-ACK consumer (sender side): the peer reports which
-    /// wire sources its FEC decoder recovered - exactly the slice of wire
-    /// loss our loss detector never saw because recovered QUIC packets get
-    /// ACKed normally (RFC 9265 masking). Each reported entry feeds
-    /// congestion control as a real loss event and the FEC callback
-    /// counters so the adaptive controller's sender-side estimate tracks
-    /// wire truth instead of only post-recovery declared loss. Reports
-    /// stamped with a stale epoch are dropped: a profile rotation already
-    /// reset the sequence space they refer to. Malformed reports are
-    /// logged and ignored - feedback never tears down the connection.
-    fn consume_repair_ack(&mut self, data: &[u8]) {
-        let report = match wire::parse_repair_ack(data) {
+    /// Where QUIC finds its packet in a datagram. Only peers up to 0.6.1 in the
+    /// modes without stealth put something around it.
+    fn quic_packet_range(&self, datagram: &[u8]) -> Option<std::ops::Range<usize>> {
+        use qf_stealth::StealthMode::{Off, Performance};
+        if matches!(self.stealth_mode(), Off | Performance) {
+            wire::strip_old_envelope(datagram)
+        } else {
+            Some(0..datagram.len())
+        }
+    }
+
+    /// Count the sources that the peer recovered as lost (TODO-1006). Recovered
+    /// packets are acknowledged like received ones, so without this congestion
+    /// control and the FEC controller would never learn about that loss (RFC 9265).
+    /// A report of another epoch refers to other sequence numbers and is ignored,
+    /// and so is a malformed one: feedback never ends the connection.
+    fn consume_recovery_report(&mut self, frame: &[u8]) {
+        let (epoch, entries) = match wire::parse_report(frame) {
             Ok(report) => report,
             Err(error) => {
-                debug!("dropping malformed FEC repair-ack datagram: {error}");
+                debug!("dropping malformed FEC recovery report: {error}");
                 return;
             }
         };
-        if self.fec_tx_profile.map(|profile| profile.epoch) != Some(report.epoch) {
+        if self.fec_tx_profile.map(|profile| profile.epoch) != Some(epoch) {
             crate::telemetry::FEC_REPAIR_ACK_STALE.inc();
             return;
         }
         let now = self.clock.now();
-        let mut count = 0u64;
-        for entry in report.entries() {
-            self.conn.record_fec_wire_loss(entry.payload_len as usize, now);
-            count += 1;
+        crate::telemetry::FEC_REPAIR_ACK_ENTRIES_RECEIVED.inc_by(entries.len() as u64);
+        for entry in entries {
+            self.conn.record_fec_wire_loss(usize::from(entry.packet_len), now);
         }
-        crate::telemetry::FEC_REPAIR_ACK_ENTRIES_RECEIVED.inc_by(count);
     }
 
-    /// Parse a framed wire datagram through the FEC receiver. Returns `Err(())`
-    /// for malformed/unsupported datagrams (caller treats them as consumed).
-    fn framed_wire_report(
-        &mut self,
-        data: &[u8],
-        recovered_packets: &mut Vec<FecPacket>,
-    ) -> Result<wire::WireReceiveReport, ()> {
-        let result = if self.fec.control_policy() == crate::fec::FecControlPolicy::Off {
-            self.fec_wire_receiver.receive_source_only(data, recovered_packets)
-        } else {
-            self.fec_wire_receiver.receive(data, recovered_packets)
-        };
-        self.count_fec_admission(result)
-    }
-
-    /// Count one admission outcome. Rejected symbols are consumed here, so FEC
-    /// bytes never reach the probe fallback.
+    /// Count one admission outcome.
     fn count_fec_admission(
         &mut self,
         result: Result<wire::WireReceiveReport, wire::WireError>,
@@ -1105,21 +1026,6 @@ impl QuicFuscateConnection {
         }
     }
 
-    /// Borrowed-range variant of [`Self::framed_wire_report`]: systematic
-    /// payloads are emitted as ranges into `data` rather than pooled copies.
-    fn framed_wire_report_borrowed(
-        &mut self,
-        data: &[u8],
-        deliveries: &mut Vec<wire::WireDelivery>,
-    ) -> Result<wire::WireReceiveReport, ()> {
-        let result = if self.fec.control_policy() == crate::fec::FecControlPolicy::Off {
-            self.fec_wire_receiver.receive_source_only_borrowed(data, deliveries)
-        } else {
-            self.fec_wire_receiver.receive_borrowed(data, deliveries)
-        };
-        self.count_fec_admission(result)
-    }
-
     /// Processes an incoming packet that already resides in a pooled block.
     pub fn recv_pooled_block(
         &mut self,
@@ -1129,9 +1035,7 @@ impl QuicFuscateConnection {
         self.recv_pooled_block_on_path(block, len, self.peer_addr, self.local_addr)
     }
 
-    /// Processes a pooled incoming datagram on its observed network path.
-    /// Borrowed deliveries slice the block in place; the block is recycled only
-    /// after every delivery has been consumed.
+    /// Process a datagram in a pooled block on the network path where it arrived.
     pub fn recv_pooled_block_on_path(
         &mut self,
         mut block: AlignedBox<[u8]>,
@@ -1139,53 +1043,12 @@ impl QuicFuscateConnection {
         from: SocketAddr,
         to: SocketAddr,
     ) -> Result<usize, crate::error::ConnectionError> {
-        if len > block.len() {
-            self.optimization_manager.free_block(block);
-            return Err(Self::buffer_too_short());
-        }
-
-        if wire::is_framed(&block[..len]) {
-            if self.reject_cleartext_fec_wrapper() {
-                self.optimization_manager.free_block(block);
-                return Ok(len);
-            }
-            if wire::is_repair_ack(&block[..len]) {
-                self.consume_repair_ack(&block[..len]);
-                self.optimization_manager.free_block(block);
-                return Ok(len);
-            }
-            let mut deliveries = std::mem::take(&mut self.fec_delivery_scratch);
-            let receive_report =
-                match self.framed_wire_report_borrowed(&block[..len], &mut deliveries) {
-                    Ok(report) => report,
-                    Err(()) => {
-                        self.fec_delivery_scratch = deliveries;
-                        self.optimization_manager.free_block(block);
-                        return Ok(len);
-                    }
-                };
-            let result = self.finish_wire_receive_borrowed(
-                receive_report,
-                deliveries,
-                &mut block[..len],
-                len,
-                from,
-                to,
-            );
-            self.optimization_manager.free_block(block);
-            return result;
-        }
-
-        // Raw datagram: decrypt in place inside the pooled block - no
-        // FecPacket wrap, no second buffer.
-        let result = self.deliver_raw_packet(&mut block[..len], from, to);
+        let result = match block.get_mut(..len) {
+            Some(data) => self.recv_on_path_mut(data, from, to),
+            None => Err(Self::buffer_too_short()),
+        };
         self.optimization_manager.free_block(block);
-        result?;
-
-        self.conn
-            .do_tls_handshake(self.tls_ch_override_template.as_deref())
-            .map_err(|e| crate::error::ConnectionError::Transport(e.to_string()))?;
-        Ok(len)
+        result
     }
 
     /// How many packets without in-QUIC FEC data end the capture of sources.
@@ -1205,7 +1068,7 @@ impl QuicFuscateConnection {
         // FEC frames are observed one by one below, not as a source packet.
         let mut packet_report =
             next_frame.is_none().then(|| wire::WireReceiveReport::raw_source(data.len()));
-        let mut recovered = std::mem::take(&mut self.fec_delivery_scratch);
+        let mut recovered = std::mem::take(&mut self.fec_recovered_scratch);
         if (tag.is_some() || next_frame.is_some())
             && self.fec.control_policy() != crate::fec::FecControlPolicy::Off
         {
@@ -1232,7 +1095,7 @@ impl QuicFuscateConnection {
             self.deliver_recovered_quic_packets(&mut recovered, from, to)?;
             next_frame = self.conn.take_received_fec_frame();
         }
-        self.fec_delivery_scratch = recovered;
+        self.fec_recovered_scratch = recovered;
         Ok(())
     }
 
@@ -1249,12 +1112,12 @@ impl QuicFuscateConnection {
     }
 
     /// Empty content announces FEC; every other frame is a report or a repair.
-    fn receive_fec_frame(&mut self, frame: &[u8], recovered: &mut Vec<wire::WireDelivery>) {
+    fn receive_fec_frame(&mut self, frame: &[u8], recovered: &mut Vec<FecPacket>) {
         if frame.is_empty() || self.fec.control_policy() == crate::fec::FecControlPolicy::Off {
             return;
         }
-        if wire::is_repair_ack(frame) {
-            self.consume_repair_ack(frame);
+        if wire::is_report(frame) {
+            self.consume_recovery_report(frame);
             return;
         }
         let result = self.fec_wire_receiver.receive_repair_symbol(frame, recovered);
@@ -1269,14 +1132,11 @@ impl QuicFuscateConnection {
     /// again nor passed to the probe fallback.
     fn deliver_recovered_quic_packets(
         &mut self,
-        recovered: &mut Vec<wire::WireDelivery>,
+        recovered: &mut Vec<FecPacket>,
         from: SocketAddr,
         to: SocketAddr,
     ) -> Result<(), crate::error::ConnectionError> {
-        for delivery in recovered.drain(..) {
-            let wire::WireDelivery::Owned(packet) = delivery else {
-                continue;
-            };
+        for packet in recovered.drain(..) {
             let Some((first, protected)) = packet.payload_slice().and_then(<[u8]>::split_first)
             else {
                 continue;
@@ -1342,120 +1202,6 @@ impl QuicFuscateConnection {
                 Ok(())
             }
         }
-    }
-
-    /// Shared receive tail: telemetry observe, dispatch of recovered/source
-    /// packets through stealth processing + `conn.recv`, then TLS handshake.
-    fn finish_wire_receive(
-        &mut self,
-        receive_report: wire::WireReceiveReport,
-        mut recovered_packets: Vec<FecPacket>,
-        len: usize,
-        from: SocketAddr,
-        to: SocketAddr,
-    ) -> Result<usize, crate::error::ConnectionError> {
-        if self.fec.telemetry_enabled() {
-            self.fec.observe_wire_receive(receive_report);
-        }
-
-        let mut terminal_receive_error = None;
-        for mut packet in recovered_packets.drain(..) {
-            // payload_mut_unique() returns None when the FEC decoder still
-            // holds an Arc clone of the shared buffer. In that case, copy the
-            // payload into a fresh pooled buffer so conn.recv() can mutate it
-            // (header protection removal + AEAD decryption are in-place).
-            let result = if let Some(data) = packet.payload_mut_unique() {
-                self.deliver_wire_payload(data, from, to, true)
-            } else if let Some(slice) = packet.payload_slice() {
-                let mut buf = PooledBlock::new(self.optimization_manager.memory_pool());
-                let n = slice.len().min(buf.len());
-                buf[..n].copy_from_slice(&slice[..n]);
-                self.deliver_wire_payload(&mut buf[..n], from, to, true)
-            } else {
-                Ok(())
-            };
-            if let Err(error) = result {
-                terminal_receive_error = Some(error);
-                break;
-            }
-            if self.conn.is_closed() {
-                break;
-            }
-        }
-        self.fec_receive_scratch = recovered_packets;
-
-        if let Some(error) = terminal_receive_error {
-            return Err(error);
-        }
-
-        self.conn
-            .do_tls_handshake(self.tls_ch_override_template.as_deref())
-            .map_err(|e| crate::error::ConnectionError::Transport(e.to_string()))?;
-
-        Ok(len)
-    }
-
-    /// Borrowed-delivery receive tail: systematic payloads are sliced in place
-    /// from `base` (the original socket/pool buffer - zero-copy), while decoder
-    /// recoveries arrive as pooled owned packets on the same dispatch path.
-    fn finish_wire_receive_borrowed(
-        &mut self,
-        receive_report: wire::WireReceiveReport,
-        mut deliveries: Vec<wire::WireDelivery>,
-        base: &mut [u8],
-        len: usize,
-        from: SocketAddr,
-        to: SocketAddr,
-    ) -> Result<usize, crate::error::ConnectionError> {
-        if self.fec.telemetry_enabled() {
-            self.fec.observe_wire_receive(receive_report);
-        }
-
-        let mut terminal_receive_error = None;
-        for delivery in deliveries.drain(..) {
-            let result = match delivery {
-                wire::WireDelivery::Borrowed { start, len: payload_len, .. } => {
-                    let end = start + payload_len;
-                    if end <= base.len() {
-                        self.deliver_wire_payload(&mut base[start..end], from, to, true)
-                    } else {
-                        // Ranges are validated at parse time; out-of-bounds
-                        // here would indicate receiver corruption - skip safely.
-                        Ok(())
-                    }
-                }
-                wire::WireDelivery::Owned(mut packet) => {
-                    if let Some(data) = packet.payload_mut_unique() {
-                        self.deliver_wire_payload(data, from, to, false)
-                    } else if let Some(slice) = packet.payload_slice() {
-                        let mut buf = PooledBlock::new(self.optimization_manager.memory_pool());
-                        let n = slice.len().min(buf.len());
-                        buf[..n].copy_from_slice(&slice[..n]);
-                        self.deliver_wire_payload(&mut buf[..n], from, to, false)
-                    } else {
-                        Ok(())
-                    }
-                }
-            };
-            if let Err(error) = result {
-                terminal_receive_error = Some(error);
-                break;
-            }
-            if self.conn.is_closed() {
-                break;
-            }
-        }
-        self.fec_delivery_scratch = deliveries;
-
-        if let Some(error) = terminal_receive_error {
-            return Err(error);
-        }
-
-        self.conn
-            .do_tls_handshake(self.tls_ch_override_template.as_deref())
-            .map_err(|e| crate::error::ConnectionError::Transport(e.to_string()))?;
-
-        Ok(len)
     }
 
     /// Shared receive-side memory pool for socket fast paths.
@@ -1717,15 +1463,6 @@ impl QuicFuscateConnection {
         self.stealth_manager.mode()
     }
 
-    pub(crate) fn fec_framing(&self) -> crate::engine::FecFraming {
-        crate::engine::runtime_mode_fec_framing(self.stealth_mode())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fec_wrapper_drops(&self) -> u64 {
-        self.fec_wrapper_drops
-    }
-
     #[cfg(test)]
     pub(crate) fn fec_epoch_rejects(&self) -> u64 {
         self.fec_epoch_rejects
@@ -1739,16 +1476,6 @@ impl QuicFuscateConnection {
     #[cfg(test)]
     pub(crate) fn fec_source_copies(&self) -> u64 {
         self.fec_source_copies
-    }
-
-    fn reject_cleartext_fec_wrapper(&mut self) -> bool {
-        if self.fec_framing() == crate::engine::FecFraming::QuicFrame {
-            self.fec_wrapper_drops = self.fec_wrapper_drops.saturating_add(1);
-            crate::telemetry::FEC_WRAPPER_DROPS.inc();
-            true
-        } else {
-            false
-        }
     }
 
     /// Returns the effective TLS SNI currently configured on the live transport connection.

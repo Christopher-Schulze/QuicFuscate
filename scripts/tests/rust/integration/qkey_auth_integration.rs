@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use quicfuscate::core::QuicFuscateConnection;
 use quicfuscate::engine::qkey;
 use quicfuscate::error::ConnectionError;
-use quicfuscate::fec::{wire, FecConfig};
+use quicfuscate::fec::FecConfig;
 use quicfuscate::implementations::server::qkey_registry::{
     qkey_id as registry_qkey_id, token_sha256_hex_from_token_hex, QKeyRegistry,
 };
@@ -164,15 +164,8 @@ fn simulate_qkey_http3_auth(
     // Tests run in-memory without real pacing. Use a large CWND to avoid artificial stalls.
     client_transport.set_initial_congestion_window_packets(10_000);
 
-    // The QKey assertion exercises the real H3 authentication headers. Performance
-    // selects outer FEC framing so this wire parser can verify source and repair packets;
-    // Stealth mode intentionally carries FEC inside QUIC frames instead.
     let stealth_config = StealthConfig::performance();
-    let mut fec_config = FecConfig::product_default();
-    // This auth integration also owns one explicit FEC-envelope proof. Product
-    // Auto starts without repairs, so force them alongside the authenticated H3
-    // source packets.
-    fec_config.force_on = true;
+    let fec_config = FecConfig::product_default();
     let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
     let sni = if qkey_cfg.sni.trim().is_empty() {
@@ -205,18 +198,9 @@ fn simulate_qkey_http3_auth(
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut http3_sent = false;
-    let mut fec_probe_stream_id = None;
     let authed = Cell::new(false);
     let mut c2s_sent = 0u64;
     let mut s2c_sent = 0u64;
-    let mut fec_probe_queued = 0u64;
-    let mut fec_ready_send_attempts = 0u64;
-    let mut fec_bulk_only_packets = 0u64;
-    let mut fec_systematic_seen = 0u64;
-    let mut fec_repair_seen = 0u64;
-    let mut fec_profile_seen = None;
-    let mut fec_parse_error = None;
-    let mut fec_source_sequences = std::collections::BTreeSet::new();
     let mut last_h3_err: Option<String> = None;
 
     loop {
@@ -228,23 +212,13 @@ fn simulate_qkey_http3_auth(
             let cli_writable = client.conn.writable().count();
             let cli_readable = client.conn.readable().count();
             let srv_readable = server.as_ref().map(|s| s.conn.readable().count()).unwrap_or(0);
-            let client_fec = client.fec_telemetry_snapshot();
-            let client_fec_wire_ready = client.conn.post_handshake_datagram_ready().ok();
             let cli_tls = client.conn.tls_handshake_complete();
             let srv_tls = server.as_ref().map(|s| s.conn.tls_handshake_complete()).unwrap_or(false);
             return Err(format!(
-                "timeout (server_created={}, c2s_sent={}, s2c_sent={}, fec_probe_queued={}, fec_ready_send_attempts={}, fec_bulk_only_packets={}, fec_systematic_seen={}, fec_repair_seen={}, fec_profile_seen={:?}, fec_parse_error={:?}, fec_source_sequences={:?}, http3_sent={}, authed={}, client_established={}, server_established={}, client_tls={}, server_tls={}, client_closed={}, server_closed={}, cli_writable={}, cli_readable={}, srv_readable={}, fec_state={:?}, fec_wire_ready={:?}, last_h3_err={})",
+                "timeout (server_created={}, c2s_sent={}, s2c_sent={}, http3_sent={}, authed={}, client_established={}, server_established={}, client_tls={}, server_tls={}, client_closed={}, server_closed={}, cli_writable={}, cli_readable={}, srv_readable={}, last_h3_err={})",
                 server.is_some(),
                 c2s_sent,
                 s2c_sent,
-                fec_probe_queued,
-                fec_ready_send_attempts,
-                fec_bulk_only_packets,
-                fec_systematic_seen,
-                fec_repair_seen,
-                fec_profile_seen,
-                fec_parse_error,
-                fec_source_sequences,
                 http3_sent,
                 authed.get(),
                 cli_est,
@@ -256,8 +230,6 @@ fn simulate_qkey_http3_auth(
                 cli_writable,
                 cli_readable,
                 srv_readable,
-                client_fec,
-                client_fec_wire_ready,
                 last_h3_err.as_deref().unwrap_or("<none>")
             ));
         }
@@ -310,11 +282,7 @@ fn simulate_qkey_http3_auth(
 
         // Drive client -> server
         for _ in 0..16 {
-            let fec_ready_before_send = client
-                .conn
-                .post_handshake_datagram_ready()
-                .map_err(|error| format!("pre-send FEC readiness failed: {error}"))?;
-            let (len, send_info) = match client.send_with_info(&mut out_client) {
+            let (len, _) = match client.send_with_info(&mut out_client) {
                 Ok(value) => value,
                 Err(ConnectionError::Done) => break,
                 Err(e) => return Err(format!("client send failed: {e:?}")),
@@ -328,29 +296,8 @@ fn simulate_qkey_http3_auth(
                     client.conn.max_send_udp_payload_size()
                 ));
             }
-            if fec_ready_before_send {
-                fec_ready_send_attempts = fec_ready_send_attempts.saturating_add(1);
-            }
-            if send_info.bulk_only {
-                fec_bulk_only_packets = fec_bulk_only_packets.saturating_add(1);
-            }
             if let Some(ref mut srv) = server {
                 c2s_sent = c2s_sent.saturating_add(1);
-                match wire::parse_packet(&out_client[..len]) {
-                    Ok(parsed) => {
-                        fec_profile_seen = Some(parsed.meta.profile);
-                        if parsed.meta.is_source() {
-                            fec_systematic_seen = fec_systematic_seen.saturating_add(1);
-                            fec_source_sequences.insert(parsed.meta.sequence);
-                        } else {
-                            fec_repair_seen = fec_repair_seen.saturating_add(1);
-                        }
-                    }
-                    Err(error) if wire::is_framed(&out_client[..len]) => {
-                        fec_parse_error = Some(error);
-                    }
-                    Err(_) => {}
-                }
                 match srv.recv(&out_client[..len]) {
                     Ok(_) => {}
                     Err(ConnectionError::Done) => {}
@@ -404,21 +351,6 @@ fn simulate_qkey_http3_auth(
                     ));
                 }
                 c2s_sent = c2s_sent.saturating_add(1);
-                match wire::parse_packet(&out_client[..len]) {
-                    Ok(parsed) => {
-                        fec_profile_seen = Some(parsed.meta.profile);
-                        if parsed.meta.is_source() {
-                            fec_systematic_seen = fec_systematic_seen.saturating_add(1);
-                            fec_source_sequences.insert(parsed.meta.sequence);
-                        } else {
-                            fec_repair_seen = fec_repair_seen.saturating_add(1);
-                        }
-                    }
-                    Err(error) if wire::is_framed(&out_client[..len]) => {
-                        fec_parse_error = Some(error);
-                    }
-                    Err(_) => {}
-                }
                 match srv.recv(&out_client[..len]) {
                     Ok(_) => {}
                     Err(ConnectionError::Done) => {}
@@ -439,33 +371,8 @@ fn simulate_qkey_http3_auth(
 
         if server.is_some() && !http3_sent && client.conn.is_established() {
             match client.send_http3_request("/auth-check") {
-                Ok(_) => match client.open_http3_stream_post("/fec-proof") {
-                    Ok(stream_id) => {
-                        let _ = client.poll_http3();
-                        fec_probe_stream_id = Some(stream_id);
-                        http3_sent = true;
-                    }
-                    Err(error) => last_h3_err = Some(format!("fec_stream_open_failed: {error:?}")),
-                },
+                Ok(_) => http3_sent = true,
                 Err(e) => last_h3_err = Some(format!("{e:?}")),
-            }
-        }
-
-        if let Some(stream_id) = fec_probe_stream_id {
-            let fec_ready = client
-                .conn
-                .post_handshake_datagram_ready()
-                .map_err(|error| format!("post-handshake FEC gate failed: {error}"))?;
-            if fec_ready {
-                for _ in 0..80 {
-                    let probe = [fec_probe_queued as u8; 900];
-                    let fin = fec_probe_queued == 79;
-                    if let Err(error) = client.http3_send_body_chunk(stream_id, &probe, fin) {
-                        return Err(format!("FEC proof body queue failed: {error}"));
-                    }
-                    fec_probe_queued = fec_probe_queued.saturating_add(1);
-                }
-                fec_probe_stream_id = None;
             }
         }
 
@@ -497,7 +404,7 @@ fn simulate_qkey_http3_auth(
             }
         }
 
-        if authed.get() && fec_repair_seen > 0 {
+        if authed.get() {
             let srv_closed = server.as_ref().map(|s| s.conn.is_closed()).unwrap_or(false);
             let cli_closed = client.conn.is_closed();
             return Ok(SimResult {

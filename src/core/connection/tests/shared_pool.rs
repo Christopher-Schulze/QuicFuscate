@@ -19,7 +19,10 @@ fn closing_a_connection_returns_every_block_to_the_shared_pool() {
     let pool = optimization_manager.memory_pool();
     let unused = pool.accounting_snapshot();
     let mut pairs = [(); 3].map(|()| {
-        FecPair::new_in_pool(StealthConfig::performance(), Arc::clone(&optimization_manager))
+        let mut pair =
+            FecPair::new_in_pool(StealthConfig::performance(), Arc::clone(&optimization_manager));
+        pair.client.fec_peer = FecPeerSupport::Ready;
+        pair
     });
     for endpoint in pairs.iter().flat_map(|pair| [&pair.client, &pair.server]) {
         assert!(Arc::ptr_eq(&endpoint.recv_memory_pool(), &pool));

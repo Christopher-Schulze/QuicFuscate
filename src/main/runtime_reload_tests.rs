@@ -440,16 +440,12 @@ fn load_runtime_profiles_rejects_malformed_and_invalid_explicit_fec_files() {
     let invalid = write_temp_config(
         r#"
 [adaptive_fec]
-initial_mode = "normal"
-
-[[adaptive_fec.modes]]
-name = "normal"
-w0 = 0
+lambda = 1.5
 "#,
     );
     let invalid_error = load_profiles(None, &Some(invalid))
         .expect_err("invalid explicit FEC file must fail closed");
-    assert!(invalid_error.to_string().contains("window_sizes.Normal"));
+    assert!(invalid_error.to_string().contains("lambda"));
 }
 
 #[test]

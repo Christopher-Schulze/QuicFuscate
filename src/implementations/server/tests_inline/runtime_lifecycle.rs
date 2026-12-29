@@ -15,7 +15,7 @@ fn server_assignment_mtu_follows_inner_masque_budget() {
     assert!(server_config.ipv6_server_ip.is_some());
     let runtime = ServerRuntime::new(engine_config, server_config).expect("default server runtime");
     assert_eq!(runtime.assignment_settings.mtu, qf_engine_types::inner_tun_mtu(1500, true));
-    assert_eq!(runtime.assignment_settings.mtu, 1390);
+    assert_eq!(runtime.assignment_settings.mtu, 1392);
 }
 
 #[test]
@@ -30,7 +30,7 @@ fn server_assignment_mtu_ipv4_only_still_subtracts_masque_overhead() {
     };
     let runtime =
         ServerRuntime::new(engine_config, server_config).expect("ipv4-only server runtime");
-    assert_eq!(runtime.assignment_settings.mtu, 1390);
+    assert_eq!(runtime.assignment_settings.mtu, 1392);
 }
 
 #[test]
@@ -515,19 +515,6 @@ async fn an_unusable_wall_clock_never_ends_a_running_session() {
     let mut session = TimedSession::start_at(before_epoch, false, 0, Some(1)).await;
     session.tick_after(Duration::from_secs(60)).await;
     session.assert_alive();
-}
-
-#[test]
-fn test_live_udp_datagram_buffer_serializes_full_1500_byte_fec_envelope() {
-    let profile = crate::fec::wire::WireProfile { epoch: 1, source_count: 4, total_count: 6 };
-    let metadata = crate::fec::wire::WirePacketMeta { profile, sequence: 0, repair: None };
-    let payload = vec![0u8; 1500 - crate::fec::wire::HEADER_LEN];
-    let mut output = vec![0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE];
-
-    let written = crate::fec::wire::write_packet(metadata, &payload, &mut output)
-        .expect("1500-byte FEC envelope must fit the live server UDP buffer");
-
-    assert_eq!(written, 1500);
 }
 
 #[tokio::test]

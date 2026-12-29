@@ -818,7 +818,8 @@ pub(super) fn stateless_version_negotiation_response(
     packet: &[u8],
     supported_versions: &[u32],
 ) -> Result<Option<Vec<u8>>, crate::error::ConnectionError> {
-    if crate::fec::wire::is_framed(packet) {
+    // An envelope of an old release belongs to a running connection.
+    if crate::fec::wire::strip_old_envelope(packet) != Some(0..packet.len()) {
         return Ok(None);
     }
     crate::transport::packet::server_version_negotiation_response(packet, supported_versions)

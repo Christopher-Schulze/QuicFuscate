@@ -1,5 +1,4 @@
 use super::*;
-use crate::fec::wire::WirePacketMeta;
 
 pub(crate) const H3_TUNNEL_FRAME_MAGIC: &[u8; 4] = b"QFT1";
 pub(crate) const H3_TUNNEL_FRAME_HEADER_LEN: usize = 6;
@@ -108,7 +107,6 @@ pub(crate) struct MasqueFlowBinding {
 
 pub(crate) struct OutgoingFecPacket {
     pub(crate) packet: FecPacket,
-    pub(crate) wire_meta: Option<WirePacketMeta>,
     pub(crate) send_info: crate::transport::SendInfo,
     pub(crate) congestion_controlled: bool,
     /// TODO-1017: member of a completed adjacent bulk swap. Paired
@@ -116,35 +114,6 @@ pub(crate) struct OutgoingFecPacket {
     /// displacement to <= 1 position (below QUIC's packet-loss
     /// threshold k = 3) without emit-time bookkeeping.
     pub(crate) paired: bool,
-}
-
-impl OutgoingFecPacket {
-    pub(crate) fn write_to(&self, buf: &mut [u8]) -> Result<usize, String> {
-        let Some(meta) = self.wire_meta else {
-            return self.packet.to_raw(buf);
-        };
-        let symbol = self.packet.payload_slice().ok_or_else(|| "No data available".to_string())?;
-        let payload = if meta.is_source() {
-            wire::source_symbol_payload(symbol).map_err(|error| error.to_string())?
-        } else {
-            symbol
-        };
-        wire::write_packet(meta, payload, buf).map_err(|error| error.to_string())
-    }
-
-    pub(crate) fn telemetry_shape(&self) -> (bool, usize) {
-        match self.wire_meta {
-            // Raw packets carry their payload length; repair-ACK reports
-            // (is_systematic == false, TODO-1006) count as non-source wire
-            // bytes so they do not inflate the source-payload telemetry.
-            None if self.packet.is_systematic => (true, self.packet.data_len),
-            None => (false, 0),
-            Some(meta) if meta.is_source() => {
-                (true, self.packet.data_len.saturating_sub(2 * wire::SOURCE_LENGTH_LEN))
-            }
-            Some(_) => (false, 0),
-        }
-    }
 }
 
 #[derive(Default)]

@@ -378,10 +378,6 @@ pub static FEC_REPAIR_ACK_ENTRIES_RECEIVED: Counter = Counter::new();
 /// Repair-ACK datagrams dropped because their epoch does not match the
 /// active send profile - reports refer to a rotated sequence space.
 pub static FEC_REPAIR_ACK_STALE: Counter = Counter::new();
-/// Cleartext `0xF1 0xEC` FEC wrappers dropped by in-QUIC framing modes
-/// (stealth/manual): the wrapper prefix is not emitted or accepted there
-/// (TODO-1046).
-pub static FEC_WRAPPER_DROPS: Counter = Counter::new();
 /// FEC symbols ignored because they belong to a finished epoch or an expired
 /// window (TODO-1046).
 pub static FEC_SYMBOL_EPOCH_REJECTS: Counter = Counter::new();

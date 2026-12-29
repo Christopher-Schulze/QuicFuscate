@@ -986,7 +986,7 @@ Served by `/telemetry`.
 | FEC state | `quicfuscate_fec_active_connections{mode,mode_id}`, `quicfuscate_fec_active_connections_total`, `quicfuscate_fec_effective_window_source_packets_sum`, `quicfuscate_fec_mode_switches_total`, `quicfuscate_fec_switch_reason_*_total`, `quicfuscate_fec_policy_transitions_total`, `quicfuscate_fec_clean_ack_streak` | FEC |
 | FEC loss | `quicfuscate_fec_observed_packets_total`, `quicfuscate_fec_observed_lost_packets_total`, `quicfuscate_fec_observed_loss_ppm`, `quicfuscate_fec_estimated_loss_ppm` | FEC |
 | FEC traffic | `quicfuscate_fec_source_*`, `quicfuscate_fec_repair_*`, `quicfuscate_fec_wire_overhead_sent_ppm`, `quicfuscate_fec_wire_overhead_received_ppm`, `quicfuscate_fec_decoded_packets_total`, `quicfuscate_fec_recovered_packets_total`, `quicfuscate_fec_recovered_payload_bytes_total` | FEC |
-| FEC decoder | `quicfuscate_fec_decoder_*`, `quicfuscate_fec_symbol_*_total`, `quicfuscate_fec_coding_failures_total`, `quicfuscate_fec_wrapper_drops_total`, `quicfuscate_datagram_path_mtu_drops_total` | FEC |
+| FEC decoder | `quicfuscate_fec_decoder_*`, `quicfuscate_fec_symbol_*_total`, `quicfuscate_fec_coding_failures_total`, `quicfuscate_datagram_path_mtu_drops_total` | FEC |
 | Wire budget | `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`, `quicfuscate_cover_ping_idle_keepalive_total`, `quicfuscate_maybenot_padding_budget_dropped_total`, `quicfuscate_disguise_migration_failures_total` | FEC |
 | Data AEAD | `quicfuscate_data_aead_backend_aegis_l_total` | congestion |
 | HTTP/3 and TUN | `quicfuscate_h3_*`, `quicfuscate_ip_*`, `quicfuscate_tun_*_rejects_total` | packets |
@@ -1525,7 +1525,7 @@ To keep the old image, write the keys, for example `enable_traffic_padding = fal
 | `stealth` (default) | Persona-trace padding, timing, cover PING, cover requests and WebTransport cover from the first 1-RTT packet |
 | `performance` | No padding, timing or cover. FEC stays inside QUIC packets. Payload stays on standard AES-GCM. A wire ledger with the default cap is still installed, so FEC repairs are capped |
 
-The thin image is not `mode = "performance"`. Only that mode uses the AEGIS payload and the outer FEC wrapper.
+The thin image is not `mode = "performance"`. Only that mode uses the AEGIS payload.
 
 ### Stealth Wire Budget and Padding
 
@@ -2037,7 +2037,7 @@ A circuit sends the tunnel through one or more relays to an exit. Every hop is a
 
 ### Circuit MTU Budget
 
-Each relay layer costs 110 bytes: 59 for FEC, 41 for the QUIC header and tag, 10 for the HTTP Datagram. The deepest hop must keep at least 1200 bytes, otherwise validation fails. The start value is the smaller of `transport.mtu` and `transport.max_udp_payload`. With 1500 bytes, three hops fit, even if `max_hops` is higher. Four hops need 1530 bytes.
+Each relay layer costs 108 bytes: 57 for FEC, 41 for the QUIC header and tag, 10 for the HTTP Datagram. The deepest hop must keep at least 1200 bytes, otherwise validation fails. The start value is the smaller of `transport.mtu` and `transport.max_udp_payload`. With 1500 bytes, three hops fit, even if `max_hops` is higher. Four hops need 1530 bytes.
 
 If a carrier rejects an inner packet as too large, the runtime treats it like an ICMP "packet too big". It lowers the MTU of the inner connection, drops the packet and lets QUIC send the data again. When the carrier budget grows, normal MTU probing starts again.
 
@@ -2424,7 +2424,7 @@ The fallback is used for packets above the DATAGRAM budget, or if a DATAGRAM can
 
 ### Tunnel MTU and Packet Too Big
 
-The DATAGRAM budget is the confirmed path MTU minus 110 bytes for FEC, QUIC and MASQUE. The tunnel MTU is that budget, but at least 1280, because the framed fallback carries the difference. The client lowers or raises the TUN MTU as path discovery confirms a new size, up to the assigned value.
+The DATAGRAM budget is the confirmed path MTU minus 108 bytes for FEC, QUIC and MASQUE. The tunnel MTU is that budget, but at least 1280, because the framed fallback carries the difference. The client lowers or raises the TUN MTU as path discovery confirms a new size, up to the assigned value.
 
 | Case | Response |
 | --- | --- |
@@ -2527,45 +2527,32 @@ The controller sets N to 0.4 divided by the measured loss, between 1 and 16: at 
 
 ### FEC Wire Format
 
-FEC starts after the handshake. Path validation packets and Zero mode stay raw QUIC. The version 1 header is 32 bytes, big-endian:
+FEC starts after the handshake and lives inside QUIC. A protected packet stays a normal QUIC packet that carries a tag. Everything is encrypted and authenticated with the packet, so nothing about FEC is visible or can be injected from outside.
 
-```text
-[magic:2 = F1 EC][version:1][flags:1][codec:1 = 5][1:1][0:2]
-[epoch:4][window:4][sequence:8][source_count:2][total_count:2]
-[repair_index:2][payload_len:2][payload]
-```
-
-| Flag bit | Meaning |
-| --- | --- |
-| 0 | Source packet |
-| 1 | Repair-ACK report |
-| 2 | Repair |
-
-| Stealth mode | Framing |
-| --- | --- |
-| `off`, `performance` | The header wraps source and repair packets in the clear |
-| All others | FEC data travels in private frames inside encrypted 1-RTT packets. Nothing is visible outside. A clear wrapper is dropped |
-
-Private frames of the encrypted framing:
-
-| Frame | Type | Content |
+| Private frame | Type | Content |
 | --- | --- | --- |
-| Source tag | `0x2fec` | 13 bytes: codec and repair flag (1), epoch (4), source count (2), total count (2), sequence (4). It marks the packet that carries it as a source |
-| FEC data | `0x2fed` | Length and content: a repair (source tag of its window, repair index, symbol), a repair-ACK report, or nothing. An empty frame announces that sources follow |
+| Source tag | `0x2fec` | 13 bytes: codec 5 (1), epoch (4), source count (2), total count (2), sequence (4). It marks the packet that carries it as a source |
+| FEC data | `0x2fed` | Length and content, see below |
 
-The encrypted framing is negotiated. The client sends `x-qf-fec: 1` with its MASQUE request, and the server confirms with the same header. Towards a peer without this header FEC stays off and all data flows unprotected.
+| FEC data | Layout |
+| --- | --- |
+| Repair | `0x45`, epoch (4), source count (2), total count (2), newest covered sequence (4), equation number (2), symbol |
+| Recovery report | `0x06`, epoch (4), up to 64 entries of sequence (4) and packet length (2) |
+| Empty | Announces that protected packets follow |
+
+Both ends must support FEC. The client sends `x-qf-fec: 1` with its MASQUE request, and the server confirms with the same header. Towards a peer without this header FEC stays off and all data flows unprotected.
 
 The receiver copies packets for recovery only while the peer uses FEC. The copying ends after 256 packets without FEC data.
 
-- Up to 59 bytes are reserved before QUIC builds a packet, so a repair always fits the path MTU.
+- Up to 57 bytes are reserved before QUIC builds a packet, so a repair always fits the path MTU.
 - Coefficients are never sent. Both sides compute them.
 - The receiver keeps 4 windows of at most 255 sources each.
-- Unknown flags, versions or codecs, and a changed profile within an epoch, are rejected. A bad packet is dropped and the connection continues. In the encrypted framing the data of such a peer still arrives, only its repairs are ignored.
+- Unknown flags or codecs, and a changed shape within an epoch, are rejected. The data of such a peer still arrives, only its repairs are ignored.
 - Recovered packets pass normal QUIC decryption.
 
-The receiver reports recovered packets back in repair-ACK reports of up to 64 entries. The sender counts them as losses for congestion control, because recovery would otherwise hide real loss.
+The sender counts reported packets as lost for congestion control, because recovery would otherwise hide real loss.
 
-Open limit: the clear wrapper of `off` and `performance` is not authenticated. An injected header with a newer epoch resets the receive window (TODO-1106).
+Releases up to 0.6.1 wrapped the packets of `off` and `performance` into a clear envelope (`F1 EC`) while they saw loss. In these two modes the packet inside is still accepted. Repairs in that format are ignored, and nothing is sent in it.
 
 ### FEC Protection per Traffic Class
 
@@ -2649,7 +2636,7 @@ The `QUICFUSCATE_FEC_*` variables are for diagnosis and tuning, see [FEC Variabl
 | `quicfuscate_fec_decoder_solve_success_ratio_ppm`, `quicfuscate_fec_decoder_solve_time_ns_total` | Decoder health and cost |
 | `quicfuscate_fec_repair_ack_entries_sent_total`, `quicfuscate_fec_repair_ack_entries_received_total`, `quicfuscate_fec_repair_ack_stale_total` | Recovery feedback |
 | `quicfuscate_fec_symbol_epoch_rejects_total`, `quicfuscate_fec_symbol_duplicates_total` | Late or repeated symbols, normal in small numbers |
-| `quicfuscate_fec_wrapper_drops_total`, `quicfuscate_fec_symbol_invalid_total`, `quicfuscate_fec_symbol_resource_limited_total` | Rejected FEC input |
+| `quicfuscate_fec_symbol_invalid_total`, `quicfuscate_fec_symbol_resource_limited_total` | Rejected FEC input |
 | `quicfuscate_fec_coding_failures_total` | Internal errors, each cost the protection of one window |
 
 ### FEC Test-Only Overrides
@@ -2689,7 +2676,7 @@ The standalone client and server register the descriptor with the Tokio reactor 
 
 - The minimum is 576, or 1280 when IPv6 is configured. This applies at open and on every live update.
 - An MTU is accepted only after the device reports the requested value.
-- The server lowers the requested MTU by 110 bytes for the MASQUE carrier layer. The default of 1500 gives 1390. The result never goes below the minimum.
+- The server lowers the requested MTU by 108 bytes for the MASQUE carrier layer. The default of 1500 gives 1392. The result never goes below the minimum.
 - The client uses the smaller of the assigned MTU and the current path limit. It adjusts the live device when the path changes.
 
 ### Linux TUN Backend

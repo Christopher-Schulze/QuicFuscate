@@ -46,14 +46,7 @@ Layering rules:
 
 ## Data Flow
 
-FEC runs in one of two framings, chosen by stealth mode in `src/engine/config.rs`:
-
-| Stealth mode | Framing | Meaning |
-|---|---|---|
-| `off`, `performance` | `FecFraming::Wrapper` | FEC envelope around the sealed QUIC packet |
-| `stealth`, `Stealth MAX`, `manual`, `dynamic` | `FecFraming::QuicFrame` | source tags and repairs travel in private frames inside encrypted QUIC packets, negotiated through the MASQUE request |
-
-Initial and Handshake packets are never FEC framed.
+FEC lives inside QUIC in every mode. Source tags and repairs travel in private frames of encrypted packets, negotiated through the MASQUE request. Initial and Handshake packets are never protected.
 
 ### Outbound
 
@@ -74,10 +67,9 @@ TUN packet
 ```text
 UDP datagram
   -> pooled receive buffer                          src/implementations/client/io_driver*, server/dns_signals.rs
-  -> FEC wrapper parse and recovery (Wrapper mode)  crates/qf-fec/src/receiver.rs
   -> deliver_wire_payload                           src/core/connection.rs
   -> header protection removal, AEAD open, frames   src/transport/connection/recv.rs
-  -> FEC source tags and repairs (QuicFrame mode)   src/core/connection.rs
+  -> FEC source tags and repairs                    src/core/connection.rs, crates/qf-fec/src/receiver.rs
   -> H3 / MASQUE events                             src/core/connection/h3_runtime.rs
   -> TUN write, client fan-out or relay target
 ```

@@ -54,20 +54,25 @@ fn fuzz_block_path(data: &[u8], pool: &Arc<MemoryPool>) {
     let _ = decoder.take_recovered();
 }
 
-/// The wire parser is the only FEC surface that sees raw peer bytes. Arbitrary datagrams,
-/// including truncated headers and impossible profiles, must return `WireError`.
-fn fuzz_wire_parser(data: &[u8]) {
-    let _ = wire::parse_packet(data);
-    let _ = wire::parse_repair(data);
+/// Everything that a peer can send reaches one of these functions. Arbitrary bytes,
+/// including cut headers and impossible shapes, must return an error.
+fn fuzz_wire_format(data: &[u8], pool: &Arc<MemoryPool>) {
+    let _ = wire::strip_old_envelope(data);
+    let _ = wire::parse_report(data).map(|(_, entries)| entries.count());
+    let _ = wire::source_symbol_payload(data);
     if let Some(tag) = data.first_chunk() {
         let _ = wire::SourceTag::decode(tag);
     }
 
-    // Also probe prefixes so truncation at every header offset is covered, not just the full
-    // length the fuzzer happened to produce.
-    for take in [1usize, 2, 4, 8, 16] {
-        if take <= data.len() {
-            let _ = wire::parse_packet(&data[..take]);
+    // A valid first byte gets further than the random ones do.
+    let mut receiver = wire::WireFecReceiver::new(Arc::clone(pool));
+    let mut recovered = Vec::new();
+    let mut frame = data.to_vec();
+    for chunk in 0..4u8 {
+        let _ = receiver.receive_repair_symbol(&frame, &mut recovered);
+        frame[0] = 0x45;
+        if let Some(byte) = frame.last_mut() {
+            *byte = byte.wrapping_add(chunk);
         }
     }
 }
@@ -80,5 +85,5 @@ pub fn exercise(data: &[u8]) {
     let (block_bytes, wire_bytes) = data.split_at(data.len() / 2);
 
     fuzz_block_path(block_bytes, &pool);
-    fuzz_wire_parser(wire_bytes);
+    fuzz_wire_format(wire_bytes, &pool);
 }

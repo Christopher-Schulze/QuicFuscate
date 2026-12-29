@@ -201,7 +201,7 @@ mode = "dynamic"
 # - "stealth"     (default): full stealth shape from connect - persona-trace
 #                 padding schedule, in-QUIC FEC, persona cover headers.
 # - "performance": thin image - no stealth padding or cover schedule; the
-#                 in-QUIC FEC wrapper stays allowed. Still AES-128-GCM: the
+#                 FEC stays allowed. Still AES-128-GCM: the
 #                 AEGIS payload pin belongs to mode = "performance" only.
 #                 Choose mode = "performance" instead if you want the speed
 #                 profile with its AEGIS pin - the thin dynamic image is not

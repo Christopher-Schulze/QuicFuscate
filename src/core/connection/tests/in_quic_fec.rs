@@ -1,15 +1,18 @@
-//! Loss recovery across two real endpoints with in-QUIC and wrapper FEC.
+//! Loss recovery across two real endpoints.
 
 use super::*;
 use crate::fec::{FecControlPolicy, FecMode};
 
-/// A stealth pair whose endpoints already negotiated FEC frames.
-fn stealth_pair() -> FecPair {
-    let mut pair = FecPair::new(StealthConfig::stealth());
-    assert_eq!(pair.client.fec_framing(), crate::engine::FecFraming::QuicFrame);
+/// A pair whose endpoints already negotiated FEC frames.
+fn ready_pair(config: StealthConfig) -> FecPair {
+    let mut pair = FecPair::new(config);
     pair.client.fec_peer = FecPeerSupport::Ready;
     pair.server.fec_peer = FecPeerSupport::Ready;
     pair
+}
+
+fn stealth_pair() -> FecPair {
+    ready_pair(StealthConfig::stealth())
 }
 
 /// Lose `lost` of `count` payloads with one repair for `every` sources, and
@@ -359,21 +362,10 @@ fn turning_fec_off_discards_queued_repairs_and_auto_starts_clean() {
     assert_eq!(pair.server.fec_source_copies(), copies);
 }
 
-#[test]
-fn the_wrapper_recovers_losses_as_well() {
-    let mut pair = FecPair::new(StealthConfig::performance());
-    assert_eq!(pair.client.fec_framing(), crate::engine::FecFraming::Wrapper);
-    pair.protect(4);
-    let payloads = fec_payloads(16, 700);
-    pair.send_window(&payloads, &[3, 11]);
-    pair.close_window(8);
-    assert_same_payloads(pair.received(), &payloads);
-}
-
 // ---- Encoder and sequence stay in step; FEC errors never stop the data ----
 
-fn both_framings() -> [FecPair; 2] {
-    [stealth_pair(), FecPair::new(StealthConfig::performance())]
+fn both_kinds_of_modes() -> [FecPair; 2] {
+    [stealth_pair(), ready_pair(StealthConfig::performance())]
 }
 
 /// Queue `payloads` as one backlog, so the sender seals them in batches, and
@@ -389,7 +381,7 @@ fn send_backlog_losing_first(pair: &mut FecPair, payloads: &[Vec<u8>]) {
 
 #[test]
 fn leaving_and_re_entering_protection_starts_a_new_epoch() {
-    for mut pair in both_framings() {
+    for mut pair in both_kinds_of_modes() {
         pair.protect(2);
         let payloads = fec_payloads(10, 200);
         pair.send_window(&payloads[..2], &[]);
@@ -408,14 +400,14 @@ fn leaving_and_re_entering_protection_starts_a_new_epoch() {
 
 #[test]
 fn an_encoder_out_of_step_costs_one_epoch_but_no_data() {
-    for mut pair in both_framings() {
+    for mut pair in both_kinds_of_modes() {
         pair.protect(2);
         let payloads = fec_payloads(12, 200);
         pair.send_window(&payloads[..1], &[]);
         let epoch = pair.client.fec_tx_epoch;
         // A foreign source leaves a gap in the sequence of the open window.
         let foreign = fec_packet(900, &[7; 64], None);
-        pair.client.fec.encode_into(foreign, true, &mut Vec::new());
+        pair.client.fec.encode(foreign, true);
         send_backlog_losing_first(&mut pair, &payloads[1..6]);
         send_backlog_losing_first(&mut pair, &payloads[6..]);
         pair.close_window(4);
@@ -460,4 +452,23 @@ fn a_full_repair_queue_costs_no_budget() {
     assert!(before > 1_000 && before < usize::MAX, "the budget must be limited: {before}");
     assert!(!pair.client.queue_budgeted_fec_frame(&[], &[0; 500]));
     assert_eq!(pair.client.conn.affordable_wire_repairs(1), before);
+}
+
+/// Releases up to 0.6.1 put packets of the modes without stealth into a clear FEC
+/// envelope while they see loss. Losing those packets would cut the peer off.
+#[test]
+fn packets_in_the_envelope_of_an_old_release_are_accepted_only_without_stealth() {
+    for (config, accepted) in
+        [(StealthConfig::performance(), true), (StealthConfig::stealth(), false)]
+    {
+        let mut pair = FecPair::new(config);
+        let packet = pair.send(b"from an old client").remove(0);
+        let mut old = vec![0xF1, 0xEC, 1, 1, 2, 1, 0, 0];
+        old.extend_from_slice(&[0; 22]);
+        old.extend_from_slice(&(packet.len() as u16 + 2).to_be_bytes());
+        old.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+        old.extend_from_slice(&packet);
+        pair.deliver(&[old]);
+        assert_eq!(pair.received().len(), usize::from(accepted));
+    }
 }
