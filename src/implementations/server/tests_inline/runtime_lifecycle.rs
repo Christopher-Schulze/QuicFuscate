@@ -519,22 +519,8 @@ async fn an_unusable_wall_clock_never_ends_a_running_session() {
 
 #[test]
 fn test_live_udp_datagram_buffer_serializes_full_1500_byte_fec_envelope() {
-    let profile = crate::fec::wire::WireProfile {
-        epoch: 1,
-        codec: crate::fec::wire::WireCodec::Gf8,
-        source_count: 4,
-        total_count: 6,
-        interleave_depth: 1,
-    };
-    let metadata = crate::fec::wire::WirePacketMeta {
-        profile,
-        window: 0,
-        sequence: 0,
-        repair_index: crate::fec::wire::SYSTEMATIC_REPAIR_INDEX,
-        block_index: 0,
-        systematic: true,
-        sliding: false,
-    };
+    let profile = crate::fec::wire::WireProfile { epoch: 1, source_count: 4, total_count: 6 };
+    let metadata = crate::fec::wire::WirePacketMeta { profile, sequence: 0, repair: None };
     let payload = vec![0u8; 1500 - crate::fec::wire::HEADER_LEN];
     let mut output = vec![0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE];
 

@@ -74,9 +74,6 @@ pub mod arm;
 // GALOIS FIELD OPERATIONS - For FEC
 // ============================================================================
 
-/// GF(2^4) multiply kernels for FEC encoding and decoding.
-pub mod galois;
-
 // ============================================================================
 // QPACK HELPERS - Public wrapper for Huffman encode with runtime dispatch
 // ============================================================================
@@ -86,9 +83,6 @@ pub mod qpack;
 // ============================================================================
 // FEC SPECIFIC - Berlekamp-Massey
 // ============================================================================
-
-/// Scalar Berlekamp-Massey for the Wiedemann solver.
-pub mod fec;
 
 // =========================================================================
 // TRANSPORT HELPERS - QUIC varint encode/decode (wrappers for transport)

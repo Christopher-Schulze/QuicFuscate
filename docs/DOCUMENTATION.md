@@ -548,7 +548,7 @@ Other binaries in `Cargo.toml` are test probes behind the features `process-prob
 | `verify-audit-log <PATH>` | Verify an audit log chain. Exit code 0 means intact |
 | `capabilities` | Report identity, capabilities and startup readiness |
 
-Hidden commands: `cross-fade-sim`, `high-loss-sim`, `optimize-probe`. With the build feature `benches` also `fec-bench`, `pool-bench`, `crypto-bench` and `net-bench`.
+Hidden command: `optimize-probe`. With the build feature `benches` also `pool-bench`, `crypto-bench` and `net-bench`.
 
 Global options: `-v`, `--verbose` asks for level `debug` (see [Server Runtime Logging Modes](#server-runtime-logging-modes) for the server limit). `--telemetry` enables counters and serves them at `http://127.0.0.1:9898/telemetry`; the address comes from `QUICFUSCATE_METRICS_ADDR`.
 
@@ -783,20 +783,9 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `QUICFUSCATE_FEC_STREAM_EVERY` | unset | 1 to 32. See "Repair Cadence" |
-| `QUICFUSCATE_FEC_SWITCH_THRESH` | from configuration | 0 to 1. Loss change needed for a switch |
-| `QUICFUSCATE_FEC_SWITCH_MIN_UP_MS` | 120 | Wait before moving up, at most 3,600,000 |
-| `QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS` | 450 | Wait before moving down, at most 3,600,000 |
-| `QUICFUSCATE_FEC_AUTO_GF4` | on | `0` replaces Light with Normal |
-| `QUICFUSCATE_FEC_INTERLEAVE` | on | `0` forces one lane |
-| `QUICFUSCATE_FEC_INTERLEAVE_DEPTH` | 1 or 4 | 1 to 8 lanes. 4 only if the initial mode has more than 16 sources, so the product default is 1 |
-| `QUICFUSCATE_FOUNTAIN_SYMBOL` | 1500 | 600 to 16,384 bytes. With `QUICFUSCATE_MTU_HINT` set, the default is that value minus 80 |
-| `QUICFUSCATE_FEC_LAZY` | on | `0` runs the decoder on every packet |
-| `QUICFUSCATE_FEC_DECODER` | `auto` | `auto`, `gauss` or `wiedemann` for GF(2^8). `auto` tries Wiedemann above 32 equations |
+| `QUICFUSCATE_FEC_SWITCH_THRESH` | from configuration | 0 to 1. Rise of the loss that starts repairs at once |
+| `QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS` | 450 | Repairs run at least this long, at most 3,600,000 |
 | `QUICFUSCATE_KALMAN_Q`, `QUICFUSCATE_KALMAN_R` | from configuration | Positive numbers. Used only with Kalman on |
-| `QUICFUSCATE_FEC_KERNEL` | automatic | `scalar`, `avx512vbmi2`, `avx512`, `avx2`, `neon` or `sve2` for GF(2^16). Unsupported values fall back |
-| `QUICFUSCATE_RAYON_THREADS` | Rayon default | Threads of the process-wide pool |
-
-`QUICFUSCATE_FEC_PARTIAL` and `QUICFUSCATE_FEC_WIEDEMANN_K` are read, but do not change live traffic. `QUICFUSCATE_FEC_AUTO_STREAM`, `QUICFUSCATE_FEC_STREAM_BURST` and `QUICFUSCATE_FEC_PARALLEL` are not read at all.
 
 #### Transport and I/O Variables
 
@@ -807,7 +796,7 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | `QUICFUSCATE_IO_URING_SQPOLL` | off | Kernel polling thread, falls back when not permitted |
 | `QUICFUSCATE_IO_URING_ZC` | off | No effect at runtime, see "io_uring Behavior and Switches" |
 | `QUICFUSCATE_IO_URING_RECV_MULTISHOT` | on | Client multishot receive. Turn off on same-host or VM links that profit from GRO. |
-| `QUICFUSCATE_MTU_HINT` | 1500 | Path MTU hint for pool block size and Fountain symbols |
+| `QUICFUSCATE_MTU_HINT` | 1500 | Path MTU hint for the pool block size |
 | `QUICFUSCATE_CTL_SOCKET` | `/var/run/quicfuscate/ctl.sock` | Socket used by `quicfuscate-ctl` |
 
 #### Memory Pool Variables
@@ -990,22 +979,21 @@ Served by `/telemetry`.
 | Family | Names | Gate |
 |---|---|---|
 | Memory pool | `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes`, `quicfuscate_mem_pool_allocations_total{source}` | always |
-| CPU dispatch | `quicfuscate_simd_usage_*`, `quicfuscate_simd_active`, `quicfuscate_cpu_feature_mask`, `quicfuscate_congestion_*_batches` | always |
+| CPU dispatch | `quicfuscate_cpu_feature_mask`, `quicfuscate_congestion_*_batches` | always |
 | TLS and keys | `quicfuscate_quic_packet_key_installs_total{level,owner,suite}`, `quicfuscate_aegis_plan` (1 after an AEGIS payload key is installed) | always |
 | MASQUE | `quicfuscate_masque_active`, `quicfuscate_masque_hint` | always |
-| Wiedemann solver | `quicfuscate_wiedemann_*` | always |
 | Rejects | `quicfuscate_admin_csrf_reject_total`, `quicfuscate_admin_origin_reject_total`, `quicfuscate_qkey_path_rebind_total`, `quicfuscate_engine_handshake_timeout_total` | always |
-| FEC state | `quicfuscate_fec_active_connections{mode,mode_id}`, `quicfuscate_fec_active_connections_total`, `quicfuscate_fec_effective_window_source_packets_sum`, `quicfuscate_fec_mode_switches_total`, `quicfuscate_fec_switch_reason_*_total`, `quicfuscate_fec_policy_transitions_total`, `quicfuscate_fec_pending_transition`, `quicfuscate_fec_clean_ack_streak` | FEC |
+| FEC state | `quicfuscate_fec_active_connections{mode,mode_id}`, `quicfuscate_fec_active_connections_total`, `quicfuscate_fec_effective_window_source_packets_sum`, `quicfuscate_fec_mode_switches_total`, `quicfuscate_fec_switch_reason_*_total`, `quicfuscate_fec_policy_transitions_total`, `quicfuscate_fec_clean_ack_streak` | FEC |
 | FEC loss | `quicfuscate_fec_observed_packets_total`, `quicfuscate_fec_observed_lost_packets_total`, `quicfuscate_fec_observed_loss_ppm`, `quicfuscate_fec_estimated_loss_ppm` | FEC |
 | FEC traffic | `quicfuscate_fec_source_*`, `quicfuscate_fec_repair_*`, `quicfuscate_fec_wire_overhead_sent_ppm`, `quicfuscate_fec_wire_overhead_received_ppm`, `quicfuscate_fec_decoded_packets_total`, `quicfuscate_fec_recovered_packets_total`, `quicfuscate_fec_recovered_payload_bytes_total` | FEC |
-| FEC decoder | `quicfuscate_fec_decoder_*`, `quicfuscate_fec_fountain_decoder_*`, `quicfuscate_fec_symbol_*_total`, `quicfuscate_fec_coding_failures_total`, `quicfuscate_fec_wrapper_drops_total`, `quicfuscate_datagram_path_mtu_drops_total` | FEC |
+| FEC decoder | `quicfuscate_fec_decoder_*`, `quicfuscate_fec_symbol_*_total`, `quicfuscate_fec_coding_failures_total`, `quicfuscate_fec_wrapper_drops_total`, `quicfuscate_datagram_path_mtu_drops_total` | FEC |
 | Wire budget | `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`, `quicfuscate_cover_ping_idle_keepalive_total`, `quicfuscate_maybenot_padding_budget_dropped_total`, `quicfuscate_disguise_migration_failures_total` | FEC |
 | Data AEAD | `quicfuscate_data_aead_backend_aegis_l_total` | congestion |
 | HTTP/3 and TUN | `quicfuscate_h3_*`, `quicfuscate_ip_*`, `quicfuscate_tun_*_rejects_total` | packets |
 | I/O | `quicfuscate_io_driver_*`, `quicfuscate_io_uring_*` | packets |
 | Stealth signals | `quicfuscate_stealth_signal_*_total`, `quicfuscate_stealth_probe_detected_total`, `_switch_total`, `_fake_total`, `_block_total`, `quicfuscate_stealth_mode_escalated_total`, `quicfuscate_stealth_intelligent_*`, `quicfuscate_stealth_ascii_*` | stealth |
 
-FEC mode IDs: 0 zero, 1 light, 2 normal, 3 medium, 4 strong, 5 extreme, 6 ultra, 7 fountain, 8 streaming.
+FEC mode IDs: 0 zero, 1 streaming.
 
 ### Server Metric Families
 
@@ -1033,7 +1021,7 @@ Health status: `ok`, `degraded` (memory lock incomplete), `not_ready` (GeoIP fai
 These names are exported, but no product code writes them. They are always 0 and must not be used for alerts.
 
 - Server: `quicfuscate_stealth_http3_active`, `quicfuscate_stealth_tls13_active`.
-- Process: `quicfuscate_xdp_active`, `quicfuscate_h3_errors_total`, `quicfuscate_io_driver_copy_ops_total`, `quicfuscate_io_driver_copy_bytes_total`, `quicfuscate_tun_fastpath_attempts_total`, `quicfuscate_tun_fastpath_direct_writes_total`, `quicfuscate_wiedemann_matrix_rhs_allocations_total`.
+- Process: `quicfuscate_xdp_active`, `quicfuscate_h3_errors_total`, `quicfuscate_io_driver_copy_ops_total`, `quicfuscate_io_driver_copy_bytes_total`, `quicfuscate_tun_fastpath_attempts_total`, `quicfuscate_tun_fastpath_direct_writes_total`.
 - In-process registry: padding bytes, RTT, packet loss, FEC and stealth values.
 
 There are no metrics for ACK delay, pacing sleep, choked bytes or single MASQUE capsule types.
@@ -2507,69 +2495,42 @@ The engine command changes an active client connection at once. Queued source pa
 
 With FEC off, incoming source packets are still delivered and incoming repairs are ignored.
 
-### FEC Modes and Loss Thresholds
+### How FEC Works
 
-In `auto` the controller uses two modes only:
+One code covers every loss rate: a sliding window over the last 32 source packets.
 
 | Estimated loss | Mode | Protection |
 | --- | --- | --- |
 | Below 0.1% | Zero | None, no cost |
-| 0.1% and more | Streaming | One sliding window over the last 32 sources |
+| 0.1% and more | Streaming | Repairs, each covering the last 32 sources |
 
-The loss does not change the shape of the code, only how often a repair is sent (see "Repair Cadence"). Repairs therefore never wait for a block to fill and never leave in a burst. Auto sends at most one repair per source, so it cannot repair fully when about half of all packets are lost.
+- Source packets are sent unchanged and at once. Repairs never wait for a block to fill and never leave in a burst.
+- The receiver delivers every source that the repairs determine, also across window borders and while newer losses stay open.
+- FEC sends at most one repair per source, so it cannot repair fully when about half of all packets are lost.
+- The code uses GF(2^8) with polynomial `0x11D`. Intel GFNI multiplies with `0x11B` and is not used for it.
 
-All other modes are for fixed use through `initial_mode` in a FEC file. Under loss, `auto` leaves such a mode for Streaming at the end of a block.
+### When Repairs Start and Stop
 
-The mode name follows the block shape. `Medium` exists in the code and in the file format, but its shape resolves to `Strong`, or to `Extreme` with a window of 512 or more.
-
-### FEC Mode Switching
-
-- Moving up needs 120 ms since the last switch, moving down 450 ms. Leaving Zero has no wait.
-- A switch also needs a large enough loss change or several matching samples: 3 upwards, 4 downwards.
-- A new block shape starts at the end of the current block. Streaming has no block end and switches at once.
-- A run of acknowledged packets without a loss proves a clean link. It must be seven times as long as the average distance between two losses before it, at least 32 and at most 512 packets. After the downward wait the controller then returns to Zero.
+- Repairs start when the loss rises clearly, or after 3 lossy samples.
+- They stop after 4 clean samples, but run for at least 450 ms.
+- A run of acknowledged packets without a loss proves a clean link and stops them earlier. It must be seven times as long as the average distance between two losses before it, at least 32 and at most 512 packets.
 
 Only ACKs and declared losses count as evidence. Sent packets alone do not.
 
-### FEC Codes and Decoders
-
-| Mode | Code |
-| --- | --- |
-| Light | GF(2^4), up to 15 sources |
-| Normal, Medium, Strong, Extreme, Ultra | GF(2^8) up to 255 sources per lane, GF(2^16) above |
-| Streaming | GF(2^8) over a sliding window |
-| Fountain | LT code with a seed derived from the 1-RTT secret |
-
-- Source packets are sent unchanged. Repairs are added after a block is complete.
-- Streaming repairs cover the most recent window, so a burst across a former block border stays recoverable.
-- A sliding window has one decoder per epoch. It delivers every source that the equations determine, even while newer losses stay open. A block delivers nothing until its equations determine every missing source.
-- The large-system GF(2^8) solver checks its result and falls back to Gaussian elimination.
-- GF(2^8) uses polynomial `0x11D`. Intel GFNI multiplies with `0x11B` and is not used for it.
-
 ### Repair Cadence
 
-Repair cadence means one repair per N source packets. It applies only to Streaming mode. Block modes send `n - k` repairs per block.
+Repair cadence means one repair per N source packets.
 
 The controller sets N to 0.4 divided by the measured loss, between 1 and 16: at 5% loss one repair for 8 sources, at 20% one for 2. The loss is counted over the last 64 to 1,024 packets.
 
 `[fec] stream_every` (default 5), `stream_every` in the FEC file or `QUICFUSCATE_FEC_STREAM_EVERY` set the slowest cadence. Loss only makes it faster. While the link is clean and `force_on` keeps FEC running, this value applies.
-
-### Partial Recovery
-
-The receiver always delivers the packets it can rebuild, even if the rest of the block is still missing. This cannot be turned off for network traffic. `QUICFUSCATE_FEC_PARTIAL` is read, but only by an API that the network receive path does not use.
-
-### Parallel Repair Generation
-
-There is no switch for it. The encoder uses several threads only for symbols of at least 32 KiB in a window of at least 8 sources. QUIC packets are far smaller, so repairs are generated on one thread.
-
-The large-system GF(2^8) solver on the receive side does use the Rayon pool. `QUICFUSCATE_RAYON_THREADS` limits that pool. If the CPU is contended, set it near the number of physical cores.
 
 ### FEC Wire Format
 
 FEC starts after the handshake. Path validation packets and Zero mode stay raw QUIC. The version 1 header is 32 bytes, big-endian:
 
 ```text
-[magic:2 = F1 EC][version:1][flags:1][codec:1][depth:1][lane:1][reserved:1]
+[magic:2 = F1 EC][version:1][flags:1][codec:1 = 5][1:1][0:2]
 [epoch:4][window:4][sequence:8][source_count:2][total_count:2]
 [repair_index:2][payload_len:2][payload]
 ```
@@ -2578,7 +2539,7 @@ FEC starts after the handshake. Path validation packets and Zero mode stay raw Q
 | --- | --- |
 | 0 | Source packet |
 | 1 | Repair-ACK report |
-| 2 | Sliding-window repair |
+| 2 | Repair |
 
 | Stealth mode | Framing |
 | --- | --- |
@@ -2589,7 +2550,7 @@ Private frames of the encrypted framing:
 
 | Frame | Type | Content |
 | --- | --- | --- |
-| Source tag | `0x2fec` | 13 bytes: codec, lanes and sliding flag (1), epoch (4), source count (2), total count (2), sequence (4). It marks the packet that carries it as a source |
+| Source tag | `0x2fec` | 13 bytes: codec and repair flag (1), epoch (4), source count (2), total count (2), sequence (4). It marks the packet that carries it as a source |
 | FEC data | `0x2fed` | Length and content: a repair (source tag of its window, repair index, symbol), a repair-ACK report, or nothing. An empty frame announces that sources follow |
 
 The encrypted framing is negotiated. The client sends `x-qf-fec: 1` with its MASQUE request, and the server confirms with the same header. Towards a peer without this header FEC stays off and all data flows unprotected.
@@ -2598,8 +2559,8 @@ The receiver copies packets for recovery only while the peer uses FEC. The copyi
 
 - Up to 59 bytes are reserved before QUIC builds a packet, so a repair always fits the path MTU.
 - Coefficients are never sent. Both sides compute them.
-- The receiver keeps 4 windows, at most 2,048 sources and 12,288 symbols each.
-- Unknown flags, versions or codecs, and a changed profile within an epoch, are rejected. A bad packet is dropped and the connection continues.
+- The receiver keeps 4 windows of at most 255 sources each.
+- Unknown flags, versions or codecs, and a changed profile within an epoch, are rejected. A bad packet is dropped and the connection continues. In the encrypted framing the data of such a peer still arrives, only its repairs are ignored.
 - Recovered packets pass normal QUIC decryption.
 
 The receiver reports recovered packets back in repair-ACK reports of up to 64 entries. The sender counts them as losses for congestion control, because recovery would otherwise hide real loss.
@@ -2646,45 +2607,33 @@ The charge covers the whole QUIC packet that carries an encrypted repair.
 control_policy = "auto"
 initial_mode = "streaming"
 lambda = 0.15
-
-[[adaptive_fec.modes]]
-name = "streaming"
-w0 = 64
 ```
 
 | Key | Default | Rule |
 | --- | --- | --- |
 | `control_policy` (or `policy`) | `auto` | `auto` or `off` |
-| `initial_mode` | `auto` | `auto`, `off`, `on` or a mode name. `auto` and `off` both start in Zero, `on` in Normal |
-| `force_on` | `false` | Never return to Zero. Not allowed with policy `off` |
+| `initial_mode` | `auto` | `auto`, `off` and `zero` start without repairs, `on` and `streaming` with them |
+| `force_on` | `false` | Never stop repairs. Not allowed with policy `off` |
 | `lambda` | 0.1 | 0 to 1. Higher reacts faster |
 | `burst_window` | 20 | 1 to 2048 |
 | `hysteresis` | 0.02 | 0 to below 1 |
 | `kalman_enabled` | `false` | |
 | `kalman_q`, `kalman_r` | 0.001, 0.01 | 1e-8 to 1 |
 | `stream_every` | None, loss decides | Slowest repair cadence, above 0 |
-| `modes[].name`, `modes[].w0` | See below | Window size, at most 2048, Fountain at most 128. Zero must be 0 |
 
-Mode names are `zero`, `light`, `normal`, `medium`, `strong`, `extreme`, `ultra`, `fountain` and `streaming`. A window size applies only to the initial mode. After the first switch the controller uses its own sizes.
+Files for older versions still load: `modes` and the former mode names are accepted with a warning.
 
 Without any file the product uses `lambda` 0.15, `burst_window` 16, `hysteresis` 0.1 and Kalman smoothing on. The log line `Accepted FEC policy source=` shows which source was used.
 
 ### FEC Environment Variables
 
-The `QUICFUSCATE_FEC_*` variables are for diagnosis and tuning, see [FEC Variables](#fec-variables). They are read when a connection is created, and again when its policy changes. `QUICFUSCATE_FEC_KERNEL` and `QUICFUSCATE_RAYON_THREADS` are read once per process.
+The `QUICFUSCATE_FEC_*` variables are for diagnosis and tuning, see [FEC Variables](#fec-variables). They are read when a connection is created, and again when its policy changes.
 
 ### FEC Tuning Hints
 
 - Change one value at a time and compare the metrics below with telemetry on (`--telemetry`).
-- If the mode changes too often, raise `hysteresis` or the downward wait.
-- For bursts of lost packets, try an interleave depth of 4. It spreads neighbors over lanes but delays the end of a block.
+- If repairs start and stop too often, raise `hysteresis` or `QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS`.
 - More redundancy uses more bandwidth. On a congested link it can increase loss.
-
-```bash
-# Example: bursty link
-export QUICFUSCATE_FEC_INTERLEAVE_DEPTH=4
-export QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS=2000
-```
 
 ### FEC Metrics
 
@@ -2694,7 +2643,7 @@ export QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS=2000
 | `quicfuscate_fec_mode_switches_total`, `quicfuscate_fec_switch_reason_*_total` | How often and why the mode changes |
 | `quicfuscate_fec_policy_transitions_total` | Operator changes between `auto` and `off` |
 | `quicfuscate_fec_observed_loss_ppm`, `quicfuscate_fec_estimated_loss_ppm` | Measured and smoothed loss |
-| `quicfuscate_fec_clean_ack_streak`, `quicfuscate_fec_pending_transition` | Why a switch is waiting |
+| `quicfuscate_fec_clean_ack_streak` | Whether the link counts as clean |
 | `quicfuscate_fec_wire_overhead_sent_ppm`, `quicfuscate_fec_wire_overhead_received_ppm` | Bandwidth cost |
 | `quicfuscate_fec_recovered_packets_total` | Benefit |
 | `quicfuscate_fec_decoder_solve_success_ratio_ppm`, `quicfuscate_fec_decoder_solve_time_ns_total` | Decoder health and cost |
@@ -2708,7 +2657,6 @@ export QUICFUSCATE_FEC_SWITCH_MIN_DOWN_MS=2000
 These are for tests and are not a product interface:
 
 - `QUICFUSCATE_PROFILE_OVERRIDE` selects a CPU profile.
-- `QUICFUSCATE_GF16_TEST_ITERS` sets the number of GF(2^16) test rounds.
 - `QUICFUSCATE_TEST_UNSET` is used by the environment guard test.
 
 ## TUN Interfaces
@@ -3001,7 +2949,6 @@ A profile is a sizing and telemetry label. It does not prove a single instructio
 | Byte and word operations | F and BW |
 | VBMI / VBMI2 | F and VBMI / F, BW and VBMI2 |
 | Vector population count | F, CD and VPOPCNTDQ |
-| GF(2^16) | PCLMULQDQ and SSE4.1 |
 
 Rules that are easy to miss:
 
@@ -3014,7 +2961,6 @@ Rules that are easy to miss:
 
 | Variable | Effect |
 | --- | --- |
-| `QUICFUSCATE_FEC_KERNEL` | Works in all builds. Picks the FEC GF(2^16) kernel, for example `scalar`, `avx2`, `avx512` or `avx512vbmi2`. An unsupported choice logs a warning and falls back to automatic selection. |
 | `QUICFUSCATE_PROFILE_OVERRIDE` | Test builds only (`rust-tests`). Forces a `CpuProfile`. A profile the CPU cannot support is rejected. |
 
 Cargo features that change low-level code:
@@ -3030,8 +2976,7 @@ These accelerated helpers are used by the product:
 
 | Helper | User | Backends besides scalar |
 | --- | --- | --- |
-| XOR of FEC blocks | Fountain codes | AVX-512, AVX2, SVE2, NEON |
-| GF(2^4), GF(2^8), GF(2^16) arithmetic | FEC | See the FEC chapter |
+| GF(2^8) multiply and add | FEC | AVX2, SVE2, NEON |
 | ACK range merge | Frame encoder | AVX-512 from 8 ranges, AVX2 and SVE2 from 4 ranges |
 | QUIC varint encode and decode, STREAM header parse | Transport | ARM only |
 | QPACK Huffman encode | HTTP/3 headers | AVX2, NEON |
@@ -3040,15 +2985,15 @@ These accelerated helpers are used by the product:
 | Histogram decay and Jensen-Shannon divergence | StealthBrain | AVX-512, AVX2, SSE4.1, SVE2, NEON |
 | `AsciiSimdBackend` | HTTP/3 request headers | AVX2, SSE2, NEON |
 
-QPACK Huffman decoding uses the table codec in `crates/qf-simd/src/qpack.rs`. Berlekamp-Massey for the FEC solver is scalar on every platform.
+QPACK Huffman decoding uses the table codec in `crates/qf-simd/src/qpack.rs`.
 
 A kernel without a product caller is deleted, together with its counters and tests. Do not add one for later use.
 
-SIMD usage is visible in the telemetry export as `quicfuscate_simd_usage_*`, `quicfuscate_simd_active` and `quicfuscate_cpu_feature_mask`. Histogram backends count in `BRAIN_HISTOGRAM_{AVX512,AVX2,SSE,NEON,SVE2,SCALAR}_OPS`.
+The telemetry export shows the detected features as `quicfuscate_cpu_feature_mask`. Histogram backends count in `BRAIN_HISTOGRAM_{AVX512,AVX2,SSE,NEON,SVE2,SCALAR}_OPS`.
 
 ### Matrix Extensions and AVX10 State
 
-**Intel AMX is neither detected nor used.** The Wiedemann FEC solver uses a checked scalar GF(256) matrix-vector product on every platform. `WIEDEMANN_SCALAR_OPS` counts it.
+**Intel AMX is neither detected nor used.**
 
 **Apple AMX is metadata only.** The `APPLE_AMX` bit marks the platform. `Apple_M` code paths use NEON.
 
@@ -3170,7 +3115,6 @@ Global atomics are used where a lock on the packet path would cost too much.
 | Counters and gauges, `TELEMETRY_ENABLED`, `COLLECT_*_STATS` | `crates/qf-telemetry` | Metrics and collection switches |
 | `LOCK_BLOCKS`, `PROCESS_MEMORY_LOCK_COVERS_FUTURE` | `crates/qf-memory-lock` | Lock policy |
 | `NEXT_MEMORY_POOL_ID` | `crates/qf-memory-pool` | Pool identity for thread caches |
-| `REPAIR_ID_COUNTER` | `crates/qf-fec` | FEC repair packet IDs |
 | `NEXT_STEALTH_RUNTIME_GENERATION` | `src/stealth/runtime.rs` | Runtime owner identity |
 
 Brain hints are not global. `IntelligentLevelHints` belongs to one connection. New shared state should follow that pattern. Use a global only for metrics, ID counters and process-wide settings.
@@ -3452,7 +3396,7 @@ Default: `client`, `server`, `rate_limiter`, `io_uring`.
 | Desktop IPC | `specta` | TypeScript type generation |
 | Test access | `rust-tests`, `process-probes`, `benches`, `test-suite`, `masque-tests`, `tun-tests`, `simd-selfcheck` | Never ship |
 | Key export | `wire-proof` | Writes TLS and payload keys for packet-capture proof. Never ship. |
-| Experimental | `internal_wiedemann`, `internal_avx10_preview`, `experimental` | Never ship |
+| Experimental | `internal_avx10_preview`, `experimental` | Never ship |
 
 ECH is always compiled in through the pure-Rust `qf-hpke` crate. No C crypto toolchain for ECH is needed.
 

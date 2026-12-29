@@ -4,19 +4,9 @@ use super::*;
 #[test]
 fn stateless_version_negotiation_skips_fec_envelopes() {
     let meta = crate::fec::wire::WirePacketMeta {
-        profile: crate::fec::wire::WireProfile {
-            epoch: 1,
-            codec: crate::fec::wire::WireCodec::Gf8,
-            source_count: 4,
-            total_count: 5,
-            interleave_depth: 1,
-        },
-        window: 0,
+        profile: crate::fec::wire::WireProfile { epoch: 1, source_count: 4, total_count: 5 },
         sequence: 3,
-        repair_index: 0,
-        block_index: 0,
-        systematic: false,
-        sliding: false,
+        repair: Some(0),
     };
     let payload = vec![0; crate::transport::MIN_CLIENT_INITIAL_LEN - crate::fec::wire::HEADER_LEN];
     let mut datagram = vec![0; crate::transport::MIN_CLIENT_INITIAL_LEN];

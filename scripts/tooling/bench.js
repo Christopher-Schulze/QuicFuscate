@@ -73,20 +73,10 @@ export const BENCHMARKS = {
     target: { kind: "bench", name: "ack_pipeline", features: "benches" },
     cells: ["recovery_ack_steady/", "recovery_ack_loss_64$", "pnspace_ack_emit/", "frame_ack_parse/", "frame_ack_emit/"],
   },
-  "fec-send": {
-    summary: "Long-lived FEC send path, repair burst and wire envelope",
+  fec: {
+    summary: "Protected and clean send path, receiver under loss, framing",
     target: FEC,
-    cells: ["fec_send_reuse_hot_path/", "fec_off_policy_fast_path/", "fec_window_fill_burst/", "fec_wire_envelope/"],
-  },
-  "fec-recover": {
-    summary: "GF(256) decoder: peeling and Wiedemann",
-    target: FEC,
-    cells: ["fec_peeling/", "fec_wiedemann_allocations/"],
-  },
-  "fec-recover16": {
-    summary: "GF(65536) decoder: elimination with two lost packets per window",
-    target: REGRESSION,
-    cells: ["fec_decode16_elimination/"],
+    cells: ["fec_send/", "fec_receive/", "fec_framing/"],
   },
   stealth: {
     summary: "Padding decision and Brain policy",

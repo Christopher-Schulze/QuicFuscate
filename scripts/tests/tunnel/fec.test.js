@@ -30,7 +30,7 @@ async function repairState(node) {
   return {
     recovered: total("recovered_packets_total"), repairs: total("repair_packets_sent_total"), overhead: total("wire_overhead_sent_ppm"),
     switches: total("mode_switches_total"),
-    connections: total("active_connections_total"), idle: active("zero"), fountain: active("fountain"),
+    connections: total("active_connections_total"), idle: active("zero"),
   };
 }
 
@@ -79,7 +79,7 @@ test("repairs fixed and burst loss that reaches the application without it", asy
   expect(on["fixed loss"].loss).toBeLessThan(off["fixed loss"].loss);
 });
 
-test("adapts to loss, avoids the rescue tier and stops when the path is clean again", () => withNetwork(async (net) => {
+test("adapts to loss and stops when the path is clean again", () => withNetwork(async (net) => {
   const { server, client } = await net.tunnel({ server: { args: ["--fec-mode", "auto"] }, client: { args: ["--fec-mode", "auto"] } });
   await server.serve([SERVER]);
   /** Keep traffic flowing until the client reports the state. @param {string} what @param {(state: Awaited<ReturnType<typeof repairState>>) => boolean} reached */
@@ -96,8 +96,7 @@ test("adapts to loss, avoids the rescue tier and stops when the path is clean ag
   }
 
   await client.impair("loss", "20%");
-  const adapted = await until("repair under loss", ({ idle, repairs, switches, overhead }) => idle === 0 && repairs > 0 && switches > 0 && overhead > 0);
-  expect(adapted.fountain).toBe(0);
+  await until("repair under loss", ({ idle, repairs, switches, overhead }) => idle === 0 && repairs > 0 && switches > 0 && overhead > 0);
   expect((await client.udp(SERVER, { count: 1000 })).loss).toBeLessThan(0.35);
 
   await client.impair();

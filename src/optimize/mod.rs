@@ -20,10 +20,7 @@ pub use aligned_box::AlignedBox;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(any(test, feature = "rust-tests"))]
-pub use qf_cpu::{
-    __test_set_fec_kernel_override, clear_profile_override_for_tests,
-    set_profile_override_for_tests,
-};
+pub use qf_cpu::{clear_profile_override_for_tests, set_profile_override_for_tests};
 pub use qf_cpu::{CpuFeature, CpuFeatures, CpuProfile, FeatureDetector, OptimizeConfig};
 
 // ============================================================================

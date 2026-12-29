@@ -11,7 +11,7 @@ use quicfuscate::crypto::aead::{AeadOpen, AeadSeal};
 use quicfuscate::crypto::select_data_aead;
 use quicfuscate::crypto::RingChaCha20Poly1305;
 use quicfuscate::error::ConnectionError;
-use quicfuscate::fec::{Encoder8, FecDecoder8, FecPacket};
+use quicfuscate::fec::{Decoder, Encoder, FecPacket};
 use quicfuscate::optimize::MemoryPool;
 use quicfuscate::transport::frames::{from_bytes, to_bytes, wire_len};
 use quicfuscate::transport::varint::{
@@ -239,7 +239,7 @@ fn transport_invariants_frame_roundtrip() {
 #[test]
 fn fec_properties_single_repair_recovers_missing() {
     let pool = Arc::new(MemoryPool::new(32, 256));
-    let mut enc = Encoder8::new(4, 6);
+    let mut enc = Encoder::new(4);
     let payloads = [
         (1u64, b"one".to_vec()),
         (2u64, b"two".to_vec()),
@@ -260,7 +260,7 @@ fn fec_properties_single_repair_recovers_missing() {
         enc.take_packet(pkt);
     }
     let repair = enc.generate_repair_packet(0, &pool).expect("repair packet");
-    let mut dec = FecDecoder8::new(4, Arc::clone(&pool));
+    let mut dec = Decoder::new(4, Arc::clone(&pool));
     for (id, data) in payloads.iter() {
         if *id == 2 {
             continue;
@@ -278,7 +278,7 @@ fn fec_properties_single_repair_recovers_missing() {
         dec.take_packet(pkt);
     }
     dec.take_packet(repair);
-    let recovered = dec.poll_recovered();
+    let recovered = dec.take_recovered();
     let recovered_two = recovered.into_iter().find(|p| p.id == 2);
     let recovered_two = recovered_two.expect("missing packet recovered");
     let recovered_data = recovered_two.payload_slice().expect("recovered data");

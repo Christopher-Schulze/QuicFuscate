@@ -179,20 +179,9 @@ impl Default for Counter {
     }
 }
 
-/// SIMD Galois field operations performed.
-pub static SIMD_GF_OPS: Counter = Counter::new();
-/// SIMD XOR operations performed.
-pub static SIMD_XOR_OPS: Counter = Counter::new();
-
 /// IoSlice scatter/gather operations performed.
 pub static IOSLICE_OPERATIONS: Counter = Counter::new();
 
-/// FEC encoding operations accelerated via SIMD.
-pub static FEC_SIMD_ENCODE: Counter = Counter::new();
-/// FEC decoding operations accelerated via SIMD.
-pub static FEC_SIMD_DECODE: Counter = Counter::new();
-/// FEC operations using AVX2 backend.
-pub static FEC_AVX2_OPS: Counter = Counter::new();
 /// Brain histogram computations via AVX-512.
 pub static BRAIN_HISTOGRAM_AVX512_OPS: Counter = Counter::new();
 /// Brain histogram computations via AVX2.
@@ -216,10 +205,6 @@ pub static ZERO_RTT_REPLAY_REJECT_TOTAL: Counter = Counter::new();
 /// Rejected 0-RTT packets due to missing protection or a connection byte limit.
 pub static ZERO_RTT_POLICY_REJECT_TOTAL: Counter = Counter::new();
 
-/// FEC operations using AVX-512 backend.
-pub static FEC_AVX512_OPS: Counter = Counter::new();
-/// FEC GF(2^16) operations using VBMI2 instructions.
-pub static FEC_GF16_VBMI2_OPS: Counter = Counter::new();
 /// FEC operations using NEON backend.
 pub static FEC_NEON_OPS: Counter = Counter::new();
 /// FEC operations using SVE2 backend.
@@ -239,8 +224,6 @@ pub static SCALAR_OPS: Counter = Counter::new();
 
 /// FEC Galois field operations via AVX2 path.
 pub static FEC_AVX2_GF_OPS: Counter = Counter::new();
-/// FEC operations via SSSE3 path.
-pub static FEC_SSSE3_OPS: Counter = Counter::new();
 
 /// Active crypto profile identifier (maps to CpuProfile enum).
 pub static CRYPTO_PROFILE: AtomicU64 = AtomicU64::new(0);
@@ -274,21 +257,6 @@ pub static MEM_POOL_FRAGMENTATION: AtomicU64 = AtomicU64::new(0);
 pub static MEM_POOL_UTILIZATION: AtomicU64 = AtomicU64::new(0);
 /// NUMA allocation policy: 0=Local, 1=Preferred, 2=Interleave.
 pub static MEM_POOL_NUMA_POLICY: AtomicU64 = AtomicU64::new(0);
-
-/// Whether any SIMD acceleration is active (0/1 gauge).
-pub static SIMD_ACTIVE: AtomicU64 = AtomicU64::new(0);
-/// Cumulative AVX2 usage counter across all subsystems.
-pub static SIMD_USAGE_AVX2: AtomicU64 = AtomicU64::new(0);
-/// Cumulative AVX-512 usage counter across all subsystems.
-pub static SIMD_USAGE_AVX512: AtomicU64 = AtomicU64::new(0);
-/// Legacy SSE2 usage counter (compatibility).
-pub static SIMD_USAGE_SSE2: AtomicU64 = AtomicU64::new(0);
-/// Cumulative NEON usage counter.
-pub static SIMD_USAGE_NEON: AtomicU64 = AtomicU64::new(0);
-/// Cumulative SVE2 usage counter.
-pub static SIMD_USAGE_SVE2: AtomicU64 = AtomicU64::new(0);
-/// Cumulative scalar fallback usage counter.
-pub static SIMD_USAGE_SCALAR: AtomicU64 = AtomicU64::new(0);
 
 /// Bitmask of detected CPU features (see CPU_MASK_* constants).
 pub static CPU_FEATURE_MASK: AtomicI64 = AtomicI64::new(0);
@@ -337,34 +305,8 @@ pub static DECODING_TIME_MS: AtomicU64 = AtomicU64::new(0);
 /// A non-zero value means loss detection lost visibility of the oldest unacknowledged packets in
 /// that space, which is a signal that the in-flight window or the ACK pattern is abnormal.
 pub static RECOVERY_SENT_RETENTION_EVICTIONS: Counter = Counter::new();
-/// Wiedemann solver invocations for FEC recovery.
-pub static WIEDEMANN_USAGE: Counter = Counter::new();
-/// Wiedemann solver operations via scalar fallback.
-pub static WIEDEMANN_SCALAR_OPS: Counter = Counter::new();
-/// Logical column-vector scratch allocations for Wiedemann scalar SpMV.
-pub static WIEDEMANN_COLUMN_BUFFER_ALLOCS: Counter = Counter::new();
-/// Logical accumulator scratch allocations for Wiedemann scalar SpMV.
-pub static WIEDEMANN_SPMV_ACCUMULATOR_ALLOCS: Counter = Counter::new();
-/// Logical matrix and RHS scratch allocations in the per-byte solve.
-pub static WIEDEMANN_MATRIX_RHS_ALLOCS: Counter = Counter::new();
-/// Logical Krylov-vector scratch allocations in a solve.
-pub static WIEDEMANN_KRYLOV_ALLOCS: Counter = Counter::new();
-/// Logical per-iteration vector allocations in a solve.
-pub static WIEDEMANN_ITERATION_ALLOCS: Counter = Counter::new();
-/// Logical candidate and temporary-result allocations in a solve.
-pub static WIEDEMANN_CANDIDATE_ALLOCS: Counter = Counter::new();
 /// Stable public FEC codec mode mapping used by every telemetry export.
-pub const FEC_MODE_MAPPING: [(u8, &str); 9] = [
-    (0, "zero"),
-    (1, "light"),
-    (2, "normal"),
-    (3, "medium"),
-    (4, "strong"),
-    (5, "extreme"),
-    (6, "ultra"),
-    (7, "fountain"),
-    (8, "streaming"),
-];
+pub const FEC_MODE_MAPPING: [(u8, &str); 2] = [(0, "zero"), (1, "streaming")];
 /// Active FEC connections per stable codec mode ID in this process.
 pub static FEC_ACTIVE_CONNECTIONS_BY_MODE: [AtomicU64; FEC_MODE_MAPPING.len()] =
     [const { AtomicU64::new(0) }; FEC_MODE_MAPPING.len()];
@@ -390,8 +332,6 @@ pub static FEC_OBSERVED_LOST_PACKETS: Counter = Counter::new();
 pub static FEC_ESTIMATED_LOSS_PPM: AtomicU64 = AtomicU64::new(0);
 /// Clean-link ACK streak of the loss estimator at the last feedback report.
 pub static FEC_CLEAN_STREAK: AtomicU64 = AtomicU64::new(0);
-/// Whether a FEC mode transition is queued awaiting an encoder-window boundary.
-pub static FEC_PENDING_TRANSITION: AtomicU64 = AtomicU64::new(0);
 /// Source datagrams serialized into the network-facing output buffer.
 pub static FEC_SOURCE_PACKETS_SENT: Counter = Counter::new();
 /// Repair datagrams serialized into the network-facing output buffer.
@@ -430,12 +370,6 @@ pub static FEC_DECODER_SOLVE_TIME_NS: Counter = Counter::new();
 pub static FEC_DECODER_DEDUP_EVICTIONS: Counter = Counter::new();
 /// Unsolved GF decoder equations evicted at the bounded FIFO limit (TODO-1023).
 pub static FEC_DECODER_EQUATION_EVICTIONS: Counter = Counter::new();
-/// Fountain decoder equations evicted at the bounded FIFO limit.
-pub static FEC_FOUNTAIN_DECODER_EVICTIONS: Counter = Counter::new();
-/// Fountain repair symbols rejected by decoder state or admission limits.
-pub static FEC_FOUNTAIN_DECODER_ADMISSION_REJECTIONS: Counter = Counter::new();
-/// Fountain decoder dependency entries examined during propagation.
-pub static FEC_FOUNTAIN_DECODER_PROPAGATION_WORK: Counter = Counter::new();
 /// Repair-ACK report entries emitted toward the peer (TODO-1006).
 pub static FEC_REPAIR_ACK_ENTRIES_SENT: Counter = Counter::new();
 /// Repair-ACK report entries consumed from the peer and fed to
@@ -550,16 +484,10 @@ pub fn fec_observe_transport_loss(lost_packets: u64, sent_packets: u64) {
 }
 
 /// Publish the controller's adaptation internals so operators can distinguish
-/// "no feedback", "estimator still elevated", and "transition awaiting a block
-/// boundary" without attaching a debugger.
-pub fn fec_observe_adaptation_state(
-    estimated_loss_ppm: u64,
-    clean_streak: u64,
-    pending_transition: bool,
-) {
+/// "no feedback" and "estimator still elevated" without attaching a debugger.
+pub fn fec_observe_adaptation_state(estimated_loss_ppm: u64, clean_streak: u64) {
     FEC_ESTIMATED_LOSS_PPM.store(estimated_loss_ppm.min(1_000_000), Ordering::Relaxed);
     FEC_CLEAN_STREAK.store(clean_streak, Ordering::Relaxed);
-    FEC_PENDING_TRANSITION.store(pending_transition as u64, Ordering::Relaxed);
 }
 
 /// Record one datagram only after the network-facing serializer accepts it.
@@ -597,25 +525,9 @@ pub fn fec_observe_wire_receive(
     FEC_RECOVERED_PAYLOAD_BYTES.inc_by(recovered_payload_bytes);
 }
 
-/// FEC buffer overflow events.
-pub static FEC_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 /// Total DNS resolution errors.
 pub static DNS_ERRORS: AtomicU64 = AtomicU64::new(0);
-/// Current FEC emitted-packet queue depth.
-pub static FEC_EMITTED_QUEUE: AtomicU64 = AtomicU64::new(0);
-/// Fountain code recovery progress (scaled by 1,000,000).
-pub static FOUNTAIN_PROGRESS: AtomicU64 = AtomicU64::new(0);
-/// Current fountain code symbol size in bytes.
-pub static FOUNTAIN_SYMBOL_SIZE: AtomicU64 = AtomicU64::new(0);
-/// Unique FEC repair symbols emitted.
-pub static FEC_EMITTED_UNIQUE: AtomicU64 = AtomicU64::new(0);
-/// FEC emission reordering depth.
-pub static FEC_EMITTED_ORDER_DEPTH: AtomicU64 = AtomicU64::new(0);
 
-/// FEC lazy decoding repairs skipped (no loss detected).
-pub static FEC_LAZY_SKIPPED: AtomicU64 = AtomicU64::new(0);
-/// FEC repair symbols generated across interleaved blocks.
-pub static FEC_INTERLEAVE_REPAIRS: AtomicU64 = AtomicU64::new(0);
 /// Ultra-Zero-Mode upgrades from zero encoder to real FEC on loss.
 pub static ZERO_MODE_UPGRADES: AtomicU64 = AtomicU64::new(0);
 
@@ -684,8 +596,6 @@ pub static RS_OVERHEAD_PPM: AtomicU64 = AtomicU64::new(0);
 pub static RS_WINDOW_K: AtomicU64 = AtomicU64::new(0);
 /// Current RS window total symbol count (n = k + repair).
 pub static RS_WINDOW_N: AtomicU64 = AtomicU64::new(0);
-/// Current Galois field size used by RS codec.
-pub static RS_GF_SIZE: AtomicU64 = AtomicU64::new(0);
 
 /// Memory pool allocations served from thread-local slab.
 pub static MEM_POOL_HITS_TLS: Counter = Counter::new();

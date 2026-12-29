@@ -24,7 +24,7 @@ QuicFuscate is a Cargo workspace. The product runtime stays in the root `quicfus
 - Workspace root under `src/`, with leaf crates under `crates/`
   - `src/core.rs` - QUIC session and I/O core
   - `crates/qf-crypto/` - packet protection. rustls AES-128-GCM is the handshake and stealth payload. `off` and `performance` use libaegis AEGIS-128L after authentication
-  - `crates/qf-fec/` - FEC backend. The root `src/fec/` module is the compatibility projection
+  - `crates/qf-fec/` - FEC: controller, encoder, receiver and wire format. `src/fec.rs` only re-exports it
   - `src/stealth/` - DoH, HTTP/3 masquerading, fingerprinting, Reality cover targets, QPACK helpers
   - TLS fingerprints: rustls builds the ClientHello, shaped by the persona catalog (no on-disk profiles required).
 - Script workflow
@@ -35,7 +35,7 @@ QuicFuscate is a Cargo workspace. The product runtime stays in the root `quicfus
   - `docs/todo.md` and `docs/todo/*.md` - local task and readiness truth, excluded from the public Git tree
   - `docs/MAP.md` - repository map and wiring index
 
-The design favors consolidation into well-organized module directories (`src/fec/`, `src/crypto/`, `src/stealth/`, `src/optimize/`, `src/transport/`). Each directory has a `mod.rs` root with focused sub-modules. Do not duplicate logic across modules or introduce parallel implementations.
+The design favors consolidation into well-organized module directories (`src/crypto/`, `src/stealth/`, `src/optimize/`, `src/transport/`). Each directory has a `mod.rs` root with focused sub-modules. Do not duplicate logic across modules or introduce parallel implementations.
 
 
 ## Getting Started
@@ -80,7 +80,7 @@ Before opening a PR, all of the following must be true:
 
 
 ## Module Boundaries & Layout
-- Keep the FEC logic consolidated in `src/fec/`. New submodules only when extracting large inline blocks
+- FEC logic belongs in `crates/qf-fec/`
 - Stealth functionality belongs in `src/stealth/` (DoH, HTTP/3 masquerading, Reality cover targets, QPACK)
 - QUIC stream/session internals stay in `src/core.rs`
 - TLS fingerprint handling belongs to `src/stealth/` (in-memory generation + caching)
@@ -158,7 +158,7 @@ Please verify before opening a PR:
   - [ ] `README.md` updated where user entry points changed
   - [ ] Added clear rationale in code comments for complex/critical sections
 
-PRs that break the consolidation principles (e.g., re-adding `src/fec/*` trees) will be asked to rework.
+PRs that break the consolidation principles (e.g., a second FEC module next to `crates/qf-fec/`) will be asked to rework.
 
 
 ### Issue Reporting & Repro Steps

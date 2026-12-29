@@ -124,7 +124,7 @@ impl OutgoingFecPacket {
             return self.packet.to_raw(buf);
         };
         let symbol = self.packet.payload_slice().ok_or_else(|| "No data available".to_string())?;
-        let payload = if meta.systematic {
+        let payload = if meta.is_source() {
             wire::source_symbol_payload(symbol).map_err(|error| error.to_string())?
         } else {
             symbol
@@ -139,7 +139,7 @@ impl OutgoingFecPacket {
             // bytes so they do not inflate the source-payload telemetry.
             None if self.packet.is_systematic => (true, self.packet.data_len),
             None => (false, 0),
-            Some(meta) if meta.systematic => {
+            Some(meta) if meta.is_source() => {
                 (true, self.packet.data_len.saturating_sub(2 * wire::SOURCE_LENGTH_LEN))
             }
             Some(_) => (false, 0),

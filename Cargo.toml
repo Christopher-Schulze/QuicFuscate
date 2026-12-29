@@ -177,7 +177,6 @@ dev-certs = ["rcgen", "qf-pki/rcgen"]
 tun-windows = []
 
 # --- Internal / experimental features ---
-internal_wiedemann = []
 internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 # Post-quantum key exchange: removed in TODO-286 (code + deps were orphaned).
 # Re-add when PQ is ready with pqcrypto-mlkem + pqcrypto-mldsa deps.
@@ -199,7 +198,7 @@ specta = ["qf-engine-types/specta", "qf-stealth/specta"]
 
 # --- Meta-features for convenience ---
 test-suite = ["rust-tests", "benches"]
-experimental = ["internal_wiedemann", "internal_avx10_preview"]
+experimental = ["internal_avx10_preview"]
 
 [profile.dev]
 opt-level = 0

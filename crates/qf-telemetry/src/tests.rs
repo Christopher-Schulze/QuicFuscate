@@ -233,15 +233,6 @@ fn fec_decoder_telemetry_is_exported() {
         "quicfuscate_fec_decoder_solve_time_ns_total ",
         "quicfuscate_fec_decoder_dedup_evictions_total ",
         "quicfuscate_fec_decoder_equation_evictions_total ",
-        "quicfuscate_fec_fountain_decoder_evictions_total ",
-        "quicfuscate_fec_fountain_decoder_admission_rejections_total ",
-        "quicfuscate_fec_fountain_decoder_propagation_work_total ",
-        "quicfuscate_wiedemann_column_buffer_allocations_total ",
-        "quicfuscate_wiedemann_spmv_accumulator_allocations_total ",
-        "quicfuscate_wiedemann_matrix_rhs_allocations_total ",
-        "quicfuscate_wiedemann_krylov_allocations_total ",
-        "quicfuscate_wiedemann_iteration_allocations_total ",
-        "quicfuscate_wiedemann_candidate_allocations_total ",
     ] {
         assert!(text.contains(metric), "missing FEC decoder telemetry metric: {metric}");
     }

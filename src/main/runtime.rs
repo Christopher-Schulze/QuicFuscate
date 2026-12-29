@@ -298,18 +298,8 @@ async fn async_main(
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             println!("Audit log chain valid: {}", path.display());
         }
-        Commands::CrossFadeSim {} => {
-            run_crossfade_sim()?;
-        }
-        Commands::HighLossSim {} => {
-            run_high_loss_sim()?;
-        }
         Commands::OptimizeProbe {} => {
             run_optimize_probe()?;
-        }
-        #[cfg(feature = "benches")]
-        Commands::FecBench { packets, payload, mode, pool_capacity, block_size, warmup, json } => {
-            run_fec_bench(packets, payload, mode, pool_capacity, block_size, warmup, json)?;
         }
         #[cfg(feature = "benches")]
         Commands::PoolBench { iterations, payload, pool_capacity, block_size, warmup, json } => {
@@ -399,60 +389,6 @@ fn run_capabilities_report(
             target.error.as_ref().map_or(String::new(), |error| format!(" error={error}"))
         );
     }
-    Ok(())
-}
-
-fn run_crossfade_sim() -> std::io::Result<()> {
-    println!("[compat] Cross-fade simulation starting...");
-    let opt = OptimizationManager::new();
-    let _mem_pool = opt.memory_pool();
-    let mut fec = AdaptiveFec::new(FecConfig::default());
-    let mut last_mode = fec.current_mode();
-    println!(" initial mode: {:?}", last_mode);
-
-    let phases: &[(usize, usize, usize)] = &[
-        (0, 100, 16),  // clean
-        (10, 100, 16), // light loss
-        (30, 100, 24), // moderate
-        (50, 100, 24), // heavy
-        (10, 100, 16), // recover
-    ];
-    for (lost, total, iters) in phases {
-        for _ in 0..*iters {
-            fec.report_loss(*lost, *total);
-            let m = fec.current_mode();
-            if m != last_mode || fec.is_transitioning() {
-                println!(
-                    " mode: {:?}  transitioning: {}  (loss={}/{})",
-                    m,
-                    fec.is_transitioning(),
-                    lost,
-                    total
-                );
-                last_mode = m;
-            }
-        }
-    }
-    println!("[compat] Cross-fade simulation complete. final mode: {:?}", last_mode);
-    Ok(())
-}
-
-fn run_high_loss_sim() -> std::io::Result<()> {
-    println!("[compat] High-loss simulation starting...");
-    let opt = OptimizationManager::new();
-    let _mem_pool = opt.memory_pool();
-    let mut fec = AdaptiveFec::new(FecConfig::default());
-    let mut last_mode = fec.current_mode();
-    println!(" initial mode: {:?}", last_mode);
-    for _ in 0..64 {
-        fec.report_loss(70, 100);
-        let m = fec.current_mode();
-        if m != last_mode || fec.is_transitioning() {
-            println!(" mode: {:?}  transitioning: {}", m, fec.is_transitioning());
-            last_mode = m;
-        }
-    }
-    println!("[compat] High-loss simulation complete. final mode: {:?}", last_mode);
     Ok(())
 }
 

@@ -13,14 +13,14 @@ const SYMBOL_HEADER_LEN: usize = HEADER_LEN - 2;
 pub const SOURCE_LENGTH_LEN: usize = 2;
 pub const MAX_DATAGRAM_OVERHEAD: usize = HEADER_LEN + (2 * SOURCE_LENGTH_LEN);
 pub const SYSTEMATIC_REPAIR_INDEX: u16 = u16::MAX;
-pub const MAX_SOURCE_COUNT: u16 = 2048;
-pub const MAX_TOTAL_COUNT: u16 = super::MAX_FOUNTAIN_SOURCE_SYMBOLS as u16;
-pub const MAX_GF8_BLOCK_SOURCE_COUNT: usize = u8::MAX as usize;
+/// Most sources that one window can have: GF(2^8) has 255 nonzero elements.
+pub const MAX_SOURCE_COUNT: u16 = u8::MAX as u16;
+/// Highest total count. It bounds what a receiver remembers per epoch.
+pub const MAX_TOTAL_COUNT: u16 = 12_288;
 
 /// In-QUIC source tag, big-endian: coding (u8), epoch (u32), source count
 /// (u16), total count (u16), sequence (u32). Coding holds the codec in bits
-/// 0-2, the interleave depth minus one in bits 3-5 and the sliding flag in
-/// bit 6.
+/// 0-2, zero in bits 3-5 and the repair flag in bit 6.
 pub const SOURCE_TAG_LEN: usize = qf_transport_types::FEC_SOURCE_TAG_LEN;
 /// In-QUIC repair header: a source tag for the equation anchor, then the
 /// repair ordinal (u16).
@@ -35,16 +35,16 @@ pub const REPAIR_PACKET_GROWTH: usize =
 pub const SOURCE_PACKET_OVERHEAD: usize = REPAIR_PACKET_GROWTH + 2 + SOURCE_TAG_LEN;
 const _: () = assert!(SOURCE_TAG_LEN == 1 + 4 + 2 + 2 + 4);
 
+/// The sliding code over GF(2^8). Other values belonged to codes that no longer
+/// exist. A peer that announces one still delivers its data, only its repairs are
+/// ignored.
+const CODEC: u8 = 5;
 const CODING_CODEC_MASK: u8 = 0b111;
-const CODING_DEPTH_SHIFT: u8 = 3;
-const CODING_SLIDING: u8 = 1 << 6;
+const CODING_REPAIR: u8 = 1 << 6;
 
 const FLAG_SYSTEMATIC: u8 = 1 << 0;
 const FLAG_REPAIR_ACK: u8 = 1 << 1;
-/// Sliding-window repair (TODO-1018): the equation is anchored at
-/// `sequence` and covers the trailing coding window, which may reach
-/// into the previous aligned window. Receivers without the flag strict
-/// -reject via [`WireError::UnsupportedFlags`] instead of misdecoding.
+/// Repair whose equation ends at `sequence` and covers the window before it.
 const FLAG_SLIDING: u8 = 1 << 2;
 const KNOWN_FLAGS: u8 = FLAG_SYSTEMATIC | FLAG_REPAIR_ACK | FLAG_SLIDING;
 
@@ -72,157 +72,29 @@ pub const REPAIR_ACK_ENTRY_LEN: usize = 8 + 2;
 pub const MAX_REPAIR_ACK_ENTRIES: usize = 64;
 const REPAIR_ACK_COUNT_LEN: usize = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum WireMode {
-    Zero,
-    Light,
-    Normal,
-    Medium,
-    Strong,
-    Extreme,
-    Ultra,
-    Fountain,
-    Streaming,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum WireCodec {
-    Gf4 = 1,
-    Gf8 = 2,
-    Gf16 = 3,
-    Fountain = 4,
-    StreamingGf8 = 5,
-}
-
-impl WireCodec {
-    pub fn for_mode(mode: WireMode, block_source_count: usize) -> Result<Self, WireError> {
-        if mode == WireMode::Zero {
-            return Err(WireError::ZeroModeMustRemainRaw);
-        }
-        if block_source_count == 0 || block_source_count > MAX_SOURCE_COUNT as usize {
-            return Err(WireError::InvalidSourceCount);
-        }
-        match mode {
-            WireMode::Light if block_source_count <= 15 => Ok(Self::Gf4),
-            WireMode::Light
-            | WireMode::Normal
-            | WireMode::Medium
-            | WireMode::Strong
-            | WireMode::Extreme
-            | WireMode::Ultra
-                if block_source_count <= MAX_GF8_BLOCK_SOURCE_COUNT =>
-            {
-                Ok(Self::Gf8)
-            }
-            WireMode::Light
-            | WireMode::Normal
-            | WireMode::Medium
-            | WireMode::Strong
-            | WireMode::Extreme
-            | WireMode::Ultra => Ok(Self::Gf16),
-            WireMode::Fountain => Ok(Self::Fountain),
-            WireMode::Streaming => Ok(Self::StreamingGf8),
-            WireMode::Zero => Err(WireError::ZeroModeMustRemainRaw),
-        }
-    }
-
-    fn from_byte(value: u8) -> Result<Self, WireError> {
-        match value {
-            1 => Ok(Self::Gf4),
-            2 => Ok(Self::Gf8),
-            3 => Ok(Self::Gf16),
-            4 => Ok(Self::Fountain),
-            5 => Ok(Self::StreamingGf8),
-            _ => Err(WireError::UnsupportedCodec(value)),
-        }
-    }
-
-    pub fn coefficient_len(self, block_source_count: u16) -> Result<usize, WireError> {
-        if block_source_count == 0 || block_source_count > MAX_SOURCE_COUNT {
-            return Err(WireError::InvalidSourceCount);
-        }
-        match self {
-            Self::Gf4 if block_source_count <= 15 => Ok(block_source_count as usize),
-            Self::Gf8 | Self::StreamingGf8
-                if block_source_count <= MAX_GF8_BLOCK_SOURCE_COUNT as u16 =>
-            {
-                Ok(block_source_count as usize)
-            }
-            Self::Gf16 => Ok(block_source_count as usize * 2),
-            Self::Fountain => Err(WireError::CoefficientsNotApplicable),
-            _ => Err(WireError::CodecSourceLimit),
-        }
-    }
-
-    pub fn write_repair_coefficients(
-        self,
-        block_source_count: u16,
-        repair_index: u16,
-        output: &mut [u8],
-    ) -> Result<usize, WireError> {
-        if repair_index == SYSTEMATIC_REPAIR_INDEX {
-            return Err(WireError::InvalidRepairMetadata);
-        }
-        if matches!(self, Self::Gf8 | Self::StreamingGf8) {
-            crate::gf_tables::init_tables();
-        }
-        let coefficient_len = self.coefficient_len(block_source_count)?;
-        if output.len() < coefficient_len {
-            return Err(WireError::BufferTooShort);
-        }
-        match self {
-            Self::Gf4 => {
-                for (source_index, coefficient) in output[..coefficient_len].iter_mut().enumerate()
-                {
-                    let product = u32::from(repair_index)
-                        .checked_add(1)
-                        .and_then(|value| value.checked_mul(source_index as u32 + 1))
-                        .ok_or(WireError::InvalidRepairMetadata)?;
-                    *coefficient = (product % 15) as u8 + 1;
-                }
-            }
-            Self::Gf8 | Self::StreamingGf8 => {
-                let source_count = block_source_count as usize;
-                for (source_index, coefficient) in output[..coefficient_len].iter_mut().enumerate()
-                {
-                    *coefficient = source_count
-                        .checked_add(repair_index as usize)
-                        .filter(|&y| y < 256)
-                        .map_or_else(
-                            || {
-                                let product =
-                                    (u32::from(repair_index) + 1) * (source_index as u32 + 1);
-                                1 + (product % 255) as u8
-                            },
-                            |y| crate::gf_tables::gf_inv8((source_index as u8) ^ (y as u8)),
-                        );
-                }
-            }
-            Self::Gf16 => {
-                let y = block_source_count
-                    .checked_add(repair_index)
-                    .ok_or(WireError::InvalidRepairMetadata)?;
-                for source_index in 0..block_source_count as usize {
-                    let coefficient = crate::gf_tables::gf16_inv((source_index as u16) ^ y);
-                    let offset = source_index * 2;
-                    output[offset..offset + 2].copy_from_slice(&coefficient.to_be_bytes());
-                }
-            }
-            Self::Fountain => return Err(WireError::CoefficientsNotApplicable),
-        }
-        Ok(coefficient_len)
+/// Coefficients of repair equation `ordinal` over `row.len()` sources. The wire
+/// carries only the ordinal, both ends derive the row from it.
+pub(crate) fn write_repair_coefficients(row: &mut [u8], ordinal: u16) {
+    let sources = row.len();
+    for (position, coefficient) in row.iter_mut().enumerate() {
+        let column = sources + usize::from(ordinal);
+        *coefficient = if column < 256 {
+            // Cauchy matrix: any square part of it can be inverted.
+            crate::gf_tables::gf_inv8(position as u8 ^ column as u8)
+        } else {
+            ((usize::from(ordinal) + 1) * (position + 1) % 255) as u8 + 1
+        };
     }
 }
 
+/// Shape that all symbols of one sender epoch share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireProfile {
     pub epoch: u32,
-    pub codec: WireCodec,
+    /// Sources per window.
     pub source_count: u16,
+    /// Sources and different repair equations per window.
     pub total_count: u16,
-    pub interleave_depth: u8,
 }
 
 impl WireProfile {
@@ -233,142 +105,45 @@ impl WireProfile {
         if self.total_count <= self.source_count || self.total_count > MAX_TOTAL_COUNT {
             return Err(WireError::InvalidTotalCount);
         }
-        if !(1..=8).contains(&self.interleave_depth) {
-            return Err(WireError::InvalidInterleaveDepth);
-        }
-        if !self.source_count.is_multiple_of(self.interleave_depth as u16) {
-            return Err(WireError::UnevenInterleave);
-        }
-        let block_source_count = self.try_block_source_count()?;
-        match self.codec {
-            WireCodec::Gf4 if block_source_count > 15 => Err(WireError::CodecSourceLimit),
-            WireCodec::Gf8 | WireCodec::StreamingGf8
-                if block_source_count > MAX_GF8_BLOCK_SOURCE_COUNT as u16 =>
-            {
-                Err(WireError::CodecSourceLimit)
-            }
-            WireCodec::Fountain if self.interleave_depth != 1 => {
-                Err(WireError::InvalidInterleaveDepth)
-            }
-            _ => Ok(self),
-        }
-    }
-
-    #[inline]
-    pub fn block_source_count(self) -> u16 {
-        self.try_block_source_count().unwrap_or(0)
-    }
-
-    pub fn try_block_source_count(self) -> Result<u16, WireError> {
-        if self.source_count == 0 || self.source_count > MAX_SOURCE_COUNT {
-            return Err(WireError::InvalidSourceCount);
-        }
-        if !(1..=8).contains(&self.interleave_depth) {
-            return Err(WireError::InvalidInterleaveDepth);
-        }
-        let depth = u16::from(self.interleave_depth);
-        if !self.source_count.is_multiple_of(depth) {
-            return Err(WireError::UnevenInterleave);
-        }
-        let block_source_count = self.source_count / depth;
-        if block_source_count == 0 {
-            return Err(WireError::InvalidSourceCount);
-        }
-        Ok(block_source_count)
+        Ok(self)
     }
 }
 
+/// Identity of one coded symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WirePacketMeta {
     pub profile: WireProfile,
-    pub window: u32,
+    /// Position of a source, or the newest source that a repair covers.
     pub sequence: u64,
-    pub repair_index: u16,
-    pub block_index: u8,
-    pub systematic: bool,
-    /// True on sliding-window repairs (TODO-1018): only legal for
-    /// `WireCodec::StreamingGf8` non-systematic packets. The decoder then
-    /// anchors the equation at `sequence` instead of the aligned block
-    /// end, so the covered set may straddle a window boundary.
-    pub sliding: bool,
+    /// Equation of a repair, `None` for a source.
+    pub repair: Option<u16>,
 }
 
 impl WirePacketMeta {
     pub fn validate(self) -> Result<Self, WireError> {
         self.profile.validate()?;
-        if self.block_index >= self.profile.interleave_depth {
-            return Err(WireError::InvalidBlockIndex);
-        }
-        if self.sliding && (self.systematic || self.profile.codec != WireCodec::StreamingGf8) {
+        self.window()?;
+        let repairs = self.profile.total_count - self.profile.source_count;
+        if self.repair.is_some_and(|ordinal| ordinal >= repairs) {
             return Err(WireError::InvalidRepairMetadata);
-        }
-        if self.systematic {
-            if self.repair_index != SYSTEMATIC_REPAIR_INDEX
-                || self.block_index != (self.sequence % self.profile.interleave_depth as u64) as u8
-            {
-                return Err(WireError::InvalidSystematicMetadata);
-            }
-            if self.sequence / self.profile.source_count as u64 != self.window as u64 {
-                return Err(WireError::SourceOutsideWindow);
-            }
-        } else {
-            let repair_ordinal = (self.repair_index as u32)
-                .saturating_mul(self.profile.interleave_depth as u32)
-                .saturating_add(self.block_index as u32);
-            let repair_capacity = (self.profile.total_count - self.profile.source_count) as u32;
-            if self.repair_index == SYSTEMATIC_REPAIR_INDEX || repair_ordinal >= repair_capacity {
-                return Err(WireError::InvalidRepairMetadata);
-            }
-            if self.profile.codec != WireCodec::Fountain {
-                if self.sequence / self.profile.source_count as u64 != self.window as u64 {
-                    return Err(WireError::RepairOutsideWindow);
-                }
-                let window_start = self.window as u64 * self.profile.source_count as u64;
-                if self.profile.codec == WireCodec::StreamingGf8
-                    && self.sequence % self.profile.interleave_depth as u64
-                        != self.block_index as u64
-                {
-                    return Err(WireError::InvalidRepairMetadata);
-                }
-                if self.profile.codec != WireCodec::StreamingGf8 {
-                    let expected_anchor =
-                        window_start.saturating_add(self.block_index as u64).saturating_add(
-                            (self.profile.block_source_count() as u64)
-                                .saturating_sub(1)
-                                .saturating_mul(self.profile.interleave_depth as u64),
-                        );
-                    if self.sequence != expected_anchor {
-                        return Err(WireError::RepairOutsideWindow);
-                    }
-                }
-            }
         }
         Ok(self)
     }
 
-    /// Earliest lane source covered by a sliding equation (TODO-1018).
-    ///
-    /// The equation anchored at `sequence` covers the trailing
-    /// `min(block_source_count, lane_sources)` sources of its lane
-    /// ending at the anchor - including sources from the previous
-    /// aligned window. Only meaningful for `sliding` repairs.
-    pub fn sliding_cover_start(self) -> u64 {
-        let depth = u64::from(self.profile.interleave_depth.max(1));
-        let lane_sources = self
-            .sequence
-            .saturating_sub(u64::from(self.block_index))
-            .checked_div(depth)
-            .unwrap_or(0)
-            .saturating_add(1);
-        let covered = lane_sources.min(u64::from(self.profile.block_source_count()));
-        self.sequence.saturating_sub(covered.saturating_sub(1).saturating_mul(depth))
+    pub fn is_source(self) -> bool {
+        self.repair.is_none()
     }
-}
 
-/// Global id of a fountain repair: unique per window and ordinal, and derived by
-/// both endpoints from the last source of the window.
-pub fn fountain_symbol_id(window_anchor: u64, repair_index: u16) -> u64 {
-    (window_anchor << 16) | u64::from(repair_index)
+    /// Aligned window of `sequence`. Receivers expire old state by it.
+    pub fn window(self) -> Result<u32, WireError> {
+        u32::try_from(self.sequence / u64::from(self.profile.source_count.max(1)))
+            .map_err(|_| WireError::SequenceOutsideWindow)
+    }
+
+    /// Oldest source that a repair covers.
+    pub fn cover_start(self) -> u64 {
+        (self.sequence + 1).saturating_sub(u64::from(self.profile.source_count))
+    }
 }
 
 /// Identity of one QUIC packet that acts as an in-QUIC FEC source.
@@ -384,26 +159,17 @@ impl SourceTag {
     }
 
     pub fn decode(bytes: &[u8; SOURCE_TAG_LEN]) -> Result<WirePacketMeta, WireError> {
-        let (profile, sequence, sliding) = decode_tag(bytes)?;
-        let depth = u32::from(profile.interleave_depth);
-        WirePacketMeta {
-            profile,
-            window: sequence / u32::from(profile.source_count),
-            sequence: u64::from(sequence),
-            repair_index: SYSTEMATIC_REPAIR_INDEX,
-            block_index: (sequence % depth) as u8,
-            systematic: true,
-            sliding,
+        let (profile, sequence, is_repair) = decode_tag(bytes)?;
+        if is_repair {
+            return Err(WireError::UnsupportedFlags(bytes[0]));
         }
-        .validate()
+        WirePacketMeta { profile, sequence: u64::from(sequence), repair: None }.validate()
     }
 }
 
-fn encode_tag(profile: WireProfile, sequence: u32, sliding: bool) -> [u8; SOURCE_TAG_LEN] {
+fn encode_tag(profile: WireProfile, sequence: u32, is_repair: bool) -> [u8; SOURCE_TAG_LEN] {
     let mut tag = [0u8; SOURCE_TAG_LEN];
-    tag[0] = profile.codec as u8
-        | (profile.interleave_depth.saturating_sub(1) << CODING_DEPTH_SHIFT)
-        | if sliding { CODING_SLIDING } else { 0 };
+    tag[0] = CODEC | if is_repair { CODING_REPAIR } else { 0 };
     tag[1..5].copy_from_slice(&profile.epoch.to_be_bytes());
     tag[5..7].copy_from_slice(&profile.source_count.to_be_bytes());
     tag[7..9].copy_from_slice(&profile.total_count.to_be_bytes());
@@ -411,35 +177,31 @@ fn encode_tag(profile: WireProfile, sequence: u32, sliding: bool) -> [u8; SOURCE
     tag
 }
 
-/// The returned profile is validated, so its counts are never zero.
 fn decode_tag(bytes: &[u8; SOURCE_TAG_LEN]) -> Result<(WireProfile, u32, bool), WireError> {
     let [coding, e0, e1, e2, e3, k0, k1, n0, n1, s0, s1, s2, s3] = *bytes;
-    if coding & 0x80 != 0 {
+    if coding & CODING_CODEC_MASK != CODEC {
+        return Err(WireError::UnsupportedCodec(coding & CODING_CODEC_MASK));
+    }
+    if coding & !(CODING_CODEC_MASK | CODING_REPAIR) != 0 {
         return Err(WireError::UnsupportedFlags(coding));
     }
     let profile = WireProfile {
         epoch: u32::from_be_bytes([e0, e1, e2, e3]),
-        codec: WireCodec::from_byte(coding & CODING_CODEC_MASK)?,
         source_count: u16::from_be_bytes([k0, k1]),
         total_count: u16::from_be_bytes([n0, n1]),
-        interleave_depth: ((coding >> CODING_DEPTH_SHIFT) & 0b111) + 1,
     }
     .validate()?;
-    Ok((profile, u32::from_be_bytes([s0, s1, s2, s3]), coding & CODING_SLIDING != 0))
+    Ok((profile, u32::from_be_bytes([s0, s1, s2, s3]), coding & CODING_REPAIR != 0))
 }
 
 /// Header of an in-QUIC repair symbol; the coded symbol follows it directly.
 pub fn encode_repair_header(meta: WirePacketMeta) -> Result<[u8; REPAIR_HEADER_LEN], WireError> {
     let meta = meta.validate()?;
-    if meta.systematic {
-        return Err(WireError::InvalidRepairMetadata);
-    }
-    let anchor =
-        if meta.profile.codec == WireCodec::Fountain { meta.sequence >> 16 } else { meta.sequence };
-    let anchor = u32::try_from(anchor).map_err(|_| WireError::RepairOutsideWindow)?;
+    let ordinal = meta.repair.ok_or(WireError::InvalidRepairMetadata)?;
+    let anchor = u32::try_from(meta.sequence).map_err(|_| WireError::SequenceOutsideWindow)?;
     let mut header = [0u8; REPAIR_HEADER_LEN];
-    header[..SOURCE_TAG_LEN].copy_from_slice(&encode_tag(meta.profile, anchor, meta.sliding));
-    header[SOURCE_TAG_LEN..].copy_from_slice(&meta.repair_index.to_be_bytes());
+    header[..SOURCE_TAG_LEN].copy_from_slice(&encode_tag(meta.profile, anchor, true));
+    header[SOURCE_TAG_LEN..].copy_from_slice(&ordinal.to_be_bytes());
     Ok(header)
 }
 
@@ -448,20 +210,14 @@ pub fn parse_repair(frame: &[u8]) -> Result<ParsedWirePacket<'_>, WireError> {
         frame.split_first_chunk::<REPAIR_HEADER_LEN>().ok_or(WireError::BufferTooShort)?;
     let (tag, ordinal) =
         header.split_first_chunk::<SOURCE_TAG_LEN>().ok_or(WireError::BufferTooShort)?;
-    let (profile, anchor, sliding) = decode_tag(tag)?;
-    let repair_index = u16::from_be_bytes([ordinal[0], ordinal[1]]);
+    let (profile, anchor, is_repair) = decode_tag(tag)?;
+    if !is_repair {
+        return Err(WireError::UnsupportedFlags(tag[0]));
+    }
     let meta = WirePacketMeta {
         profile,
-        window: anchor / u32::from(profile.source_count),
-        sequence: if profile.codec == WireCodec::Fountain {
-            fountain_symbol_id(u64::from(anchor), repair_index)
-        } else {
-            u64::from(anchor)
-        },
-        repair_index,
-        block_index: (anchor % u32::from(profile.interleave_depth)) as u8,
-        systematic: false,
-        sliding,
+        sequence: u64::from(anchor),
+        repair: Some(u16::from_be_bytes([ordinal[0], ordinal[1]])),
     }
     .validate()?;
     Ok(ParsedWirePacket { meta, payload })
@@ -519,17 +275,10 @@ pub enum WireError {
     LengthMismatch,
     InvalidSourceCount,
     InvalidTotalCount,
-    InvalidInterleaveDepth,
-    UnevenInterleave,
-    CodecSourceLimit,
-    CoefficientsNotApplicable,
-    InvalidBlockIndex,
-    InvalidSystematicMetadata,
     InvalidRepairMetadata,
     InvalidSourceSymbolLength,
     InvalidSourceDatagramLength,
-    SourceOutsideWindow,
-    RepairOutsideWindow,
+    SequenceOutsideWindow,
     EpochProfileMismatch,
     ResourceExhausted,
     /// Returned by `parse_packet` when the datagram is a repair-ACK report
@@ -565,7 +314,7 @@ fn write_symbol(
     payload: &[u8],
     output: &mut [u8],
 ) -> Result<usize, WireError> {
-    meta.validate()?;
+    let window = meta.validate()?.window()?;
     let payload_len = u16::try_from(payload.len()).map_err(|_| WireError::PayloadTooLarge)?;
     let wire_len =
         SYMBOL_HEADER_LEN.checked_add(payload.len()).ok_or(WireError::PayloadTooLarge)?;
@@ -574,17 +323,15 @@ fn write_symbol(
     }
     output[..SYMBOL_HEADER_LEN].fill(0);
     output[0] = VERSION;
-    output[1] = if meta.systematic { FLAG_SYSTEMATIC } else { 0 }
-        | if meta.sliding { FLAG_SLIDING } else { 0 };
-    output[2] = meta.profile.codec as u8;
-    output[3] = meta.profile.interleave_depth;
-    output[4] = meta.block_index;
+    output[1] = if meta.is_source() { FLAG_SYSTEMATIC } else { FLAG_SLIDING };
+    output[2] = CODEC;
+    output[3] = 1;
     output[6..10].copy_from_slice(&meta.profile.epoch.to_be_bytes());
-    output[10..14].copy_from_slice(&meta.window.to_be_bytes());
+    output[10..14].copy_from_slice(&window.to_be_bytes());
     output[14..22].copy_from_slice(&meta.sequence.to_be_bytes());
     output[22..24].copy_from_slice(&meta.profile.source_count.to_be_bytes());
     output[24..26].copy_from_slice(&meta.profile.total_count.to_be_bytes());
-    output[26..28].copy_from_slice(&meta.repair_index.to_be_bytes());
+    output[26..28].copy_from_slice(&meta.repair.unwrap_or(SYSTEMATIC_REPAIR_INDEX).to_be_bytes());
     output[28..30].copy_from_slice(&payload_len.to_be_bytes());
     output[SYMBOL_HEADER_LEN..wire_len].copy_from_slice(payload);
     Ok(wire_len)
@@ -613,40 +360,42 @@ fn parse_symbol(datagram: &[u8]) -> Result<ParsedWirePacket<'_>, WireError> {
     if datagram[1] & !KNOWN_FLAGS != 0 {
         return Err(WireError::UnsupportedFlags(datagram[1]));
     }
-    if datagram[5] != 0 {
-        return Err(WireError::UnsupportedFlags(datagram[5]));
-    }
     if datagram[1] & FLAG_REPAIR_ACK != 0 {
         return Err(WireError::RepairAckFrame);
     }
-    let systematic = datagram[1] & FLAG_SYSTEMATIC != 0;
+    if datagram[2] != CODEC {
+        return Err(WireError::UnsupportedCodec(datagram[2]));
+    }
+    if datagram[3..6] != [1, 0, 0] {
+        return Err(WireError::UnsupportedFlags(datagram[3]));
+    }
     let payload_len = u16::from_be_bytes([datagram[28], datagram[29]]) as usize;
     if datagram.len() != SYMBOL_HEADER_LEN + payload_len {
         return Err(WireError::LengthMismatch);
     }
-    let profile = WireProfile {
-        epoch: u32::from_be_bytes(
-            datagram[6..10].try_into().map_err(|_| WireError::BufferTooShort)?,
-        ),
-        codec: WireCodec::from_byte(datagram[2])?,
-        source_count: u16::from_be_bytes([datagram[22], datagram[23]]),
-        total_count: u16::from_be_bytes([datagram[24], datagram[25]]),
-        interleave_depth: datagram[3],
+    let ordinal = u16::from_be_bytes([datagram[26], datagram[27]]);
+    let repair = match datagram[1] {
+        FLAG_SYSTEMATIC if ordinal == SYSTEMATIC_REPAIR_INDEX => None,
+        FLAG_SLIDING => Some(ordinal),
+        _ => return Err(WireError::InvalidRepairMetadata),
     };
     let meta = WirePacketMeta {
-        profile,
-        window: u32::from_be_bytes(
-            datagram[10..14].try_into().map_err(|_| WireError::BufferTooShort)?,
-        ),
+        profile: WireProfile {
+            epoch: u32::from_be_bytes(
+                datagram[6..10].try_into().map_err(|_| WireError::BufferTooShort)?,
+            ),
+            source_count: u16::from_be_bytes([datagram[22], datagram[23]]),
+            total_count: u16::from_be_bytes([datagram[24], datagram[25]]),
+        },
         sequence: u64::from_be_bytes(
             datagram[14..22].try_into().map_err(|_| WireError::BufferTooShort)?,
         ),
-        repair_index: u16::from_be_bytes([datagram[26], datagram[27]]),
-        block_index: datagram[4],
-        systematic,
-        sliding: datagram[1] & FLAG_SLIDING != 0,
+        repair,
     }
     .validate()?;
+    if datagram[10..14] != meta.window()?.to_be_bytes() {
+        return Err(WireError::SequenceOutsideWindow);
+    }
     Ok(ParsedWirePacket { meta, payload: &datagram[SYMBOL_HEADER_LEN..] })
 }
 
@@ -817,34 +566,68 @@ pub fn source_datagram_payload(source: &[u8]) -> Result<&[u8], WireError> {
 mod tests {
     use super::*;
 
-    fn profile(codec: WireCodec) -> WireProfile {
-        WireProfile { epoch: 7, codec, source_count: 64, total_count: 80, interleave_depth: 4 }
+    const PROFILE: WireProfile = WireProfile { epoch: 7, source_count: 32, total_count: 71 };
+
+    fn source(sequence: u64) -> WirePacketMeta {
+        WirePacketMeta { profile: PROFILE, sequence, repair: None }
+    }
+
+    fn repair(sequence: u64, ordinal: u16) -> WirePacketMeta {
+        WirePacketMeta { repair: Some(ordinal), ..source(sequence) }
     }
 
     #[test]
-    fn mode_selection_preserves_codec_boundaries() {
-        assert_eq!(WireCodec::for_mode(WireMode::Light, 12), Ok(WireCodec::Gf4));
-        assert_eq!(WireCodec::for_mode(WireMode::Light, 16), Ok(WireCodec::Gf8));
-        assert_eq!(WireCodec::for_mode(WireMode::Ultra, 256), Ok(WireCodec::Gf16));
-        assert_eq!(WireCodec::for_mode(WireMode::Zero, 0), Err(WireError::ZeroModeMustRemainRaw));
+    fn framed_symbols_round_trip_and_reject_every_foreign_value() {
+        for meta in [source(77), repair(77, 0), repair(5, 38)] {
+            let mut output = [0u8; HEADER_LEN + 3];
+            let written = write_packet(meta, &[1, 2, 3], &mut output).expect("wire packet");
+            let parsed = parse_packet(&output[..written]).expect("parse packet");
+            assert_eq!((parsed.meta, parsed.payload), (meta, &[1u8, 2, 3][..]));
+
+            // Magic, version, flags, codec, depth, lane, padding, window and length.
+            for index in [0, 1, 2, 3, 4, 5, 6, 7, 15, 31] {
+                let mut changed = output;
+                changed[index] ^= 0x08;
+                assert!(parse_packet(&changed).is_err(), "byte {index} of {meta:?}");
+            }
+            assert_eq!(parse_packet(&output[..written - 1]), Err(WireError::LengthMismatch));
+            assert_eq!(parse_packet(&output[..HEADER_LEN - 1]), Err(WireError::BufferTooShort));
+        }
     }
 
     #[test]
-    fn packet_round_trip_preserves_metadata_and_payload() {
-        let meta = WirePacketMeta {
-            profile: profile(WireCodec::Gf8),
-            window: 0,
-            sequence: 3,
-            repair_index: SYSTEMATIC_REPAIR_INDEX,
-            block_index: 3,
-            systematic: true,
-            sliding: false,
+    fn shapes_outside_the_field_are_rejected() {
+        let valid = repair(40, 38);
+        assert_eq!(valid.validate(), Ok(valid));
+        let shape = |source_count, total_count| {
+            WireProfile { epoch: 1, source_count, total_count }.validate().map(|_| ())
         };
-        let mut output = [0u8; HEADER_LEN + 3];
-        let written = write_packet(meta, &[1, 2, 3], &mut output).expect("wire packet");
-        let parsed = parse_packet(&output[..written]).expect("parse packet");
-        assert_eq!(parsed.meta, meta);
-        assert_eq!(parsed.payload, &[1, 2, 3]);
+        assert_eq!(shape(0, 10), Err(WireError::InvalidSourceCount));
+        assert_eq!(shape(256, 300), Err(WireError::InvalidSourceCount));
+        assert_eq!(shape(32, 32), Err(WireError::InvalidTotalCount));
+        assert_eq!(shape(32, MAX_TOTAL_COUNT + 1), Err(WireError::InvalidTotalCount));
+        assert_eq!(shape(255, MAX_TOTAL_COUNT), Ok(()));
+        assert_eq!(repair(40, 39).validate(), Err(WireError::InvalidRepairMetadata));
+        assert_eq!(source(u64::MAX).validate(), Err(WireError::SequenceOutsideWindow));
+        assert_eq!(encode_repair_header(source(1)), Err(WireError::InvalidRepairMetadata));
+    }
+
+    #[test]
+    fn a_repair_covers_one_window_up_to_its_anchor() {
+        assert_eq!(repair(5, 0).cover_start(), 0);
+        assert_eq!(repair(31, 0).cover_start(), 0);
+        assert_eq!(repair(40, 0).cover_start(), 9);
+    }
+
+    #[test]
+    fn every_equation_has_only_nonzero_coefficients() {
+        for (sources, ordinals) in [(32, 0..39), (255, 0..300)] {
+            for ordinal in ordinals {
+                let mut row = vec![0; sources];
+                write_repair_coefficients(&mut row, ordinal);
+                assert!(row.iter().all(|&coefficient| coefficient != 0), "{sources} {ordinal}");
+            }
+        }
     }
 
     #[test]
@@ -867,17 +650,8 @@ mod tests {
         // A repair-ACK must never enter the coded-packet path, and a
         // coded packet must never parse as a repair-ACK.
         assert_eq!(parse_packet(&output[..written]), Err(WireError::RepairAckFrame));
-        let meta = WirePacketMeta {
-            profile: profile(WireCodec::Gf8),
-            window: 0,
-            sequence: 3,
-            repair_index: SYSTEMATIC_REPAIR_INDEX,
-            block_index: 3,
-            systematic: true,
-            sliding: false,
-        };
         let mut coded = [0u8; HEADER_LEN + 3];
-        let coded_len = write_packet(meta, &[1, 2, 3], &mut coded).expect("coded packet");
+        let coded_len = write_packet(source(3), &[1, 2, 3], &mut coded).expect("coded packet");
         assert!(!is_repair_ack(&coded[..coded_len]));
         assert_eq!(parse_repair_ack(&coded[..coded_len]), Err(WireError::RepairAckFrame));
     }
@@ -911,64 +685,27 @@ mod tests {
     }
 
     #[test]
-    fn source_tag_round_trip_rebuilds_the_systematic_metadata() {
-        let tag = SourceTag { profile: profile(WireCodec::Gf8), sequence: 64 * 9 + 7 };
-        assert_eq!(
-            SourceTag::decode(&tag.encode()),
-            Ok(WirePacketMeta {
-                profile: tag.profile,
-                window: 9,
-                sequence: u64::from(tag.sequence),
-                repair_index: SYSTEMATIC_REPAIR_INDEX,
-                block_index: 3,
-                systematic: true,
-                sliding: false,
-            })
-        );
-
-        let mut zero_sources = tag.encode();
-        zero_sources[5..7].fill(0);
-        assert_eq!(SourceTag::decode(&zero_sources), Err(WireError::InvalidSourceCount));
-        let mut reserved_bit = tag.encode();
-        reserved_bit[0] |= 0x80;
-        assert_eq!(
-            SourceTag::decode(&reserved_bit),
-            Err(WireError::UnsupportedFlags(reserved_bit[0]))
-        );
-    }
-
-    #[test]
-    fn repair_header_round_trip_covers_block_sliding_and_fountain() {
-        let block = WirePacketMeta {
-            profile: profile(WireCodec::Gf8),
-            window: 2,
-            sequence: 128 + 62,
-            repair_index: 3,
-            block_index: 2,
-            systematic: false,
-            sliding: false,
-        };
-        let sliding = WirePacketMeta {
-            profile: profile(WireCodec::StreamingGf8),
-            sequence: 128 + 5,
-            block_index: 1,
-            sliding: true,
-            ..block
-        };
-        let fountain = WirePacketMeta {
-            profile: WireProfile { interleave_depth: 1, ..profile(WireCodec::Fountain) },
-            sequence: fountain_symbol_id(191, 3),
-            block_index: 0,
-            ..block
-        };
-        for meta in [block, sliding, fountain] {
-            let mut frame = encode_repair_header(meta).expect("repair header").to_vec();
-            frame.extend_from_slice(&[7, 8, 9]);
-            assert_eq!(parse_repair(&frame), Ok(ParsedWirePacket { meta, payload: &[7, 8, 9] }));
-            assert_eq!(
-                parse_repair(&frame[..REPAIR_HEADER_LEN - 1]),
-                Err(WireError::BufferTooShort)
-            );
+    fn in_quic_headers_round_trip_and_reject_every_foreign_value() {
+        let tag = SourceTag { profile: PROFILE, sequence: 32 * 9 + 7 }.encode();
+        assert_eq!(SourceTag::decode(&tag), Ok(source(32 * 9 + 7)));
+        for (index, value, error) in [
+            (0, 2, WireError::UnsupportedCodec(2)),
+            (0, tag[0] | 0x80, WireError::UnsupportedFlags(tag[0] | 0x80)),
+            (0, tag[0] | 0x08, WireError::UnsupportedFlags(tag[0] | 0x08)),
+            (0, tag[0] | CODING_REPAIR, WireError::UnsupportedFlags(tag[0] | CODING_REPAIR)),
+            (6, 0, WireError::InvalidSourceCount),
+        ] {
+            let mut changed = tag;
+            changed[index] = value;
+            assert_eq!(SourceTag::decode(&changed), Err(error));
         }
+
+        let mut frame = encode_repair_header(repair(133, 3)).expect("repair header").to_vec();
+        frame.extend_from_slice(&[7, 8, 9]);
+        let parsed = ParsedWirePacket { meta: repair(133, 3), payload: &[7, 8, 9] };
+        assert_eq!(parse_repair(&frame), Ok(parsed));
+        assert_eq!(parse_repair(&frame[..REPAIR_HEADER_LEN - 1]), Err(WireError::BufferTooShort));
+        frame[0] &= !CODING_REPAIR;
+        assert_eq!(parse_repair(&frame), Err(WireError::UnsupportedFlags(frame[0])));
     }
 }

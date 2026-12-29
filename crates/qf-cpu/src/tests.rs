@@ -1,33 +1,5 @@
-use super::CpuFeature;
-use super::{
-    bitslice_policy_tag, dispatch_bitslice, with_override, CpuFeatures, CpuProfile,
-    FeatureDetector, PROFILE_OVERRIDE, TEST_FEC_KERNEL_OVERRIDE,
-};
+use super::{CpuFeatures, CpuProfile, FeatureDetector, PROFILE_OVERRIDE};
 use std::sync::{Arc, Barrier};
-
-#[test]
-fn test_dispatch_overrides_are_thread_local() {
-    let barrier = Arc::new(Barrier::new(3));
-    let first_barrier = Arc::clone(&barrier);
-    let first = std::thread::spawn(move || {
-        with_override(Some("ref"), || {
-            first_barrier.wait();
-            TEST_FEC_KERNEL_OVERRIDE.with(|value| value.borrow().clone())
-        })
-    });
-    let second_barrier = Arc::clone(&barrier);
-    let second = std::thread::spawn(move || {
-        with_override(Some("avx2"), || {
-            second_barrier.wait();
-            TEST_FEC_KERNEL_OVERRIDE.with(|value| value.borrow().clone())
-        })
-    });
-
-    barrier.wait();
-    assert_eq!(first.join().expect("first override thread"), Some("ref".to_string()));
-    assert_eq!(second.join().expect("second override thread"), Some("avx2".to_string()));
-    assert_eq!(TEST_FEC_KERNEL_OVERRIDE.with(|value| value.borrow().clone()), None);
-}
 
 #[test]
 fn test_profile_override_is_thread_local() {
@@ -83,11 +55,6 @@ fn simd_dispatch_matrix_requires_every_target_feature() {
     assert!(!features.simd_dispatch_matrix().avx512_vpopcnt);
     features.avx512vpopcntdq = true;
     assert!(features.simd_dispatch_matrix().avx512_vpopcnt);
-
-    features.pclmulqdq = true;
-    assert!(!features.simd_dispatch_matrix().gf16_pclmul);
-    features.sse41 = true;
-    assert!(features.simd_dispatch_matrix().gf16_pclmul);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -159,72 +126,4 @@ fn x86_profile_selection_keeps_bmi2_explicit() {
 
     let p2b = CpuFeatures { avx2: true, bmi2: true, ..CpuFeatures::default() };
     assert_eq!(FeatureDetector::profile_from_features(p2b), CpuProfile::X86_P2b);
-}
-
-#[test]
-fn override_ref_selects_scalar() {
-    let tag =
-        with_override(Some("ref"), || dispatch_bitslice(|p| bitslice_policy_tag(p).to_string()));
-    assert_eq!(tag, "scalar");
-}
-
-#[test]
-fn override_invalid_value_graceful_fallback() {
-    let tag = with_override(Some("definitely-not-a-kernel"), || {
-        dispatch_bitslice(|p| bitslice_policy_tag(p).to_string())
-    });
-    let allowed = ["avx512vbmi2", "avx512", "avx2", "sse2", "sve2", "neon", "scalar"];
-    assert!(allowed.contains(&tag.as_str()), "unexpected policy tag: {}", tag);
-}
-
-#[test]
-fn override_avx2_best_effort() {
-    let det = FeatureDetector::instance();
-    let tag =
-        with_override(Some("avx2"), || dispatch_bitslice(|p| bitslice_policy_tag(p).to_string()));
-    if det.features_full().simd_dispatch_matrix().avx2 {
-        assert_eq!(tag, "avx2");
-    } else {
-        let allowed = ["avx512vbmi2", "avx512", "avx2", "sse2", "sve2", "neon", "scalar"];
-        assert!(allowed.contains(&tag.as_str()));
-    }
-}
-
-#[test]
-fn override_avx512_best_effort() {
-    let det = FeatureDetector::instance();
-    let tag =
-        with_override(Some("avx512"), || dispatch_bitslice(|p| bitslice_policy_tag(p).to_string()));
-    if det.features_full().simd_dispatch_matrix().avx512_vbmi {
-        assert_eq!(tag, "avx512");
-    } else {
-        let allowed = ["avx512vbmi2", "avx512", "avx2", "sse2", "sve2", "neon", "scalar"];
-        assert!(allowed.contains(&tag.as_str()));
-    }
-}
-
-#[test]
-fn override_neon_best_effort() {
-    let det = FeatureDetector::instance();
-    let tag =
-        with_override(Some("neon"), || dispatch_bitslice(|p| bitslice_policy_tag(p).to_string()));
-    if det.features_full().neon && det.features_full().aes && det.features_full().pmull {
-        assert_eq!(tag, "neon");
-    } else {
-        let allowed = ["avx512vbmi2", "avx512", "avx2", "sse2", "sve2", "neon", "scalar"];
-        assert!(allowed.contains(&tag.as_str()));
-    }
-}
-
-#[test]
-fn override_sve2_best_effort() {
-    let det = FeatureDetector::instance();
-    let tag =
-        with_override(Some("sve2"), || dispatch_bitslice(|p| bitslice_policy_tag(p).to_string()));
-    if det.has_feature(CpuFeature::SVE2) {
-        assert_eq!(tag, "sve2");
-    } else {
-        let allowed = ["avx512vbmi2", "avx512", "avx2", "sse2", "sve2", "neon", "scalar"];
-        assert!(allowed.contains(&tag.as_str()));
-    }
 }

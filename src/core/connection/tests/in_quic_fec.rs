@@ -1,7 +1,7 @@
 //! Loss recovery across two real endpoints with in-QUIC and wrapper FEC.
 
 use super::*;
-use crate::fec::{FecBackendFamily, FecControlPolicy};
+use crate::fec::{FecControlPolicy, FecMode};
 
 /// A stealth pair whose endpoints already negotiated FEC frames.
 fn stealth_pair() -> FecPair {
@@ -12,50 +12,34 @@ fn stealth_pair() -> FecPair {
     pair
 }
 
-/// Lose `lost` in one window of `payloads` and require every payload anyway.
-fn recovers(family: FecBackendFamily, redundancy: f32, window: usize, lost: &[usize]) {
+/// Lose `lost` of `count` payloads with one repair for `every` sources, and
+/// require every payload anyway.
+fn recovers(every: usize, count: usize, lost: &[usize]) {
     let mut pair = stealth_pair();
-    pair.protect(family, window, redundancy);
-    let payloads = fec_payloads(window, 700);
+    pair.protect(every);
+    let payloads = fec_payloads(count, 700);
     pair.send_window(&payloads, lost);
     assert_same_payloads(pair.received(), &payloads);
     assert_eq!(pair.server.fec_epoch_rejects(), 0);
 }
 
 #[test]
-fn single_loss_in_a_block_is_recovered_without_retransmission() {
-    // Every position, including both ends of the window.
+fn a_single_loss_is_recovered_without_retransmission() {
     for lost in 0..8 {
-        recovers(FecBackendFamily::HeavyBlock, 1.25, 8, &[lost]);
+        recovers(4, 8, &[lost]);
     }
 }
 
 #[test]
-fn single_loss_is_recovered_by_the_light_gf4_code() {
-    recovers(FecBackendFamily::LowCostBlock, 16.0 / 15.0, 15, &[7]);
-}
-
-#[test]
-fn burst_within_capability_is_recovered_by_block_and_fountain() {
-    recovers(FecBackendFamily::HeavyBlock, 1.5, 8, &[2, 3, 4, 5]);
-    recovers(FecBackendFamily::Fountain, 5.0, 8, &[2, 3, 4]);
-}
-
-#[test]
-fn streaming_code_recovers_across_window_borders() {
-    let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::Streaming, 8, 1.2);
-    pair.client.fec.set_stream_every(2);
-    let payloads = fec_payloads(24, 700);
-    // The burst covers the end of one aligned window and the start of the next.
-    pair.send_window(&payloads, &[7, 8, 17]);
-    assert_same_payloads(pair.received(), &payloads);
+fn bursts_are_recovered_also_across_window_borders() {
+    recovers(1, 8, &[2, 3, 4, 5]);
+    recovers(2, 48, &[30, 31, 32, 41]);
 }
 
 #[test]
 fn sealed_batches_keep_sequence_and_window_aligned() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(2);
     let payloads = fec_payloads(12, 300);
     let mut dropped = 0;
     for batch in payloads.chunks(6) {
@@ -76,7 +60,7 @@ fn sealed_batches_keep_sequence_and_window_aligned() {
 #[test]
 fn loss_beyond_capability_stays_bounded_and_quic_retransmits() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.25);
+    pair.protect(4);
     let chunks = fec_payloads(4, 600);
     for (index, chunk) in chunks.iter().enumerate() {
         pair.client.conn.stream_send(0, chunk, false).expect("stream data");
@@ -115,7 +99,7 @@ fn reordered_and_duplicated_packets_deliver_every_payload_once() {
     let payloads = fec_payloads(8, 700);
     for lost in [None, Some(5)] {
         let mut pair = stealth_pair();
-        pair.protect(FecBackendFamily::HeavyBlock, 8, 1.25);
+        pair.protect(4);
         let mut in_flight = Vec::new();
         for (index, payload) in payloads.iter().enumerate() {
             let packets = pair.send(payload);
@@ -132,16 +116,12 @@ fn reordered_and_duplicated_packets_deliver_every_payload_once() {
 #[test]
 fn a_second_repair_replaces_a_lost_one() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 8, 1.25);
+    pair.protect(4);
     let payloads = fec_payloads(8, 700);
     for (index, payload) in payloads.iter().enumerate() {
         let packets = pair.send(payload);
         match index {
-            3 => assert_eq!(packets.len(), 1),
-            7 => {
-                assert_eq!(packets.len(), 3, "one source and two repairs");
-                pair.deliver(&[packets[0].clone(), packets[2].clone()]);
-            }
+            3 => assert_eq!(packets.len(), 2, "the source and its repair get lost"),
             _ => pair.deliver(&packets),
         }
         pair.acknowledge();
@@ -155,11 +135,11 @@ fn a_new_epoch_recovers_with_reused_sequence_numbers() {
     let payloads = fec_payloads(8, 700);
     let mut epochs = Vec::new();
     for _ in 0..3 {
-        pair.protect(FecBackendFamily::HeavyBlock, 8, 1.25);
+        pair.protect(4);
         pair.send_window(&payloads, &[3]);
         assert_same_payloads(pair.received(), &payloads);
         epochs.push(pair.server.fec_wire_receiver.last_rx_epoch());
-        pair.protect(FecBackendFamily::Zero, 0, 1.0);
+        pair.unprotect();
     }
     assert_eq!(epochs, [Some(1), Some(2), Some(3)]);
 }
@@ -168,7 +148,7 @@ fn a_new_epoch_recovers_with_reused_sequence_numbers() {
 fn invalid_and_finished_epochs_do_not_disturb_the_current_one() {
     let mut pair = stealth_pair();
     pair.client.fec_tx_epoch = 7;
-    pair.protect(FecBackendFamily::HeavyBlock, 8, 1.25);
+    pair.protect(4);
     let payloads = fec_payloads(8, 700);
     for payload in &payloads[..3] {
         let packets = pair.send(payload);
@@ -178,19 +158,9 @@ fn invalid_and_finished_epochs_do_not_disturb_the_current_one() {
 
     let header = |epoch| {
         wire::encode_repair_header(WirePacketMeta {
-            profile: WireProfile {
-                epoch,
-                codec: wire::WireCodec::Gf8,
-                source_count: 4,
-                total_count: 6,
-                interleave_depth: 1,
-            },
-            window: 0,
+            profile: WireProfile { epoch, source_count: 4, total_count: 6 },
             sequence: 3,
-            repair_index: 0,
-            block_index: 0,
-            systematic: false,
-            sliding: false,
+            repair: Some(0),
         })
         .expect("repair header")
     };
@@ -213,7 +183,7 @@ fn invalid_and_finished_epochs_do_not_disturb_the_current_one() {
 #[test]
 fn full_size_sources_leave_room_for_their_repairs() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(2);
     let path_mtu = pair.client.conn.effective_path_mtu();
     let payload_len = pair.client.effective_masque_mtu();
     // The largest datagram the tunnel admits, once with its longest prefix.
@@ -241,7 +211,7 @@ fn full_size_sources_leave_room_for_their_repairs() {
 #[test]
 fn oversized_entries_never_block_the_queue() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(4);
     let path_mtu = pair.client.conn.effective_path_mtu();
     // A repair coded for a larger path, then a datagram that fits the path but
     // not the limit of protected packets.
@@ -258,9 +228,9 @@ fn oversized_entries_never_block_the_queue() {
 fn application_datagram_with_the_old_fec_prefix_is_delivered() {
     let mut pair = stealth_pair();
     let payload = vec![0xFE, 1, 2, 3, 4];
-    for window in [0, 4] {
-        if window > 0 {
-            pair.protect(FecBackendFamily::HeavyBlock, window, 1.5);
+    for protected in [false, true] {
+        if protected {
+            pair.protect(4);
         }
         let packets = pair.send(&payload);
         pair.deliver(&packets);
@@ -275,11 +245,11 @@ fn only_an_active_fec_peer_causes_packet_copies() {
     pair.send_window(&payloads, &[]);
     assert_eq!(pair.server.fec_source_copies(), 0, "a clean link stays copy-free");
 
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(4);
     pair.send_window(&payloads[..4], &[]);
     assert!(pair.server.fec_source_copies() >= 4);
 
-    pair.protect(FecBackendFamily::Zero, 0, 1.0);
+    pair.unprotect();
     let budget = u64::from(pair.server.fec_capture_budget);
     let before = pair.server.fec_source_copies();
     for _ in 0..20 {
@@ -293,7 +263,7 @@ fn only_an_active_fec_peer_causes_packet_copies() {
 fn a_peer_without_fec_support_gets_plain_quic() {
     let mut pair = stealth_pair();
     pair.client.fec_peer = FecPeerSupport::Unknown;
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(4);
     let payloads = fec_payloads(8, 300);
     pair.send_window(&payloads, &[]);
     assert_same_payloads(pair.received(), &payloads);
@@ -337,7 +307,7 @@ fn fec_support_is_negotiated_with_the_masque_flow() {
 #[test]
 fn recovery_reports_reach_the_congestion_controller() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 8, 1.25);
+    pair.protect(4);
     pair.client.conn.take_fec_callback_feedback();
     let reported = crate::telemetry::FEC_REPAIR_ACK_ENTRIES_RECEIVED.get();
     let payloads = fec_payloads(8, 700);
@@ -355,7 +325,7 @@ fn an_exhausted_wire_budget_drops_repairs_but_not_data() {
     pair.client.fec_peer = FecPeerSupport::Ready;
     let ledger = pair.client.stealth_manager.build_wire_ledger(pair.client.clock.now());
     pair.client.conn.set_wire_ledger(ledger);
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(1);
     let payloads = fec_payloads(4, 700);
     for payload in &payloads {
         let packets = pair.send(payload);
@@ -368,7 +338,7 @@ fn an_exhausted_wire_budget_drops_repairs_but_not_data() {
 #[test]
 fn turning_fec_off_discards_queued_repairs_and_auto_starts_clean() {
     let mut pair = stealth_pair();
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(2);
     assert!(pair.client.conn.queue_fec_frame(&[], &[1; 32]));
     let change = pair.client.set_fec_control_policy(FecControlPolicy::Off);
     assert_eq!(change.queued_repairs_discarded, 1);
@@ -377,7 +347,7 @@ fn turning_fec_off_discards_queued_repairs_and_auto_starts_clean() {
     assert_same_payloads(pair.received(), &payloads);
 
     pair.client.set_fec_control_policy(FecControlPolicy::Auto);
-    pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+    pair.protect(2);
     pair.send_window(&payloads, &[2]);
     assert_same_payloads(pair.received(), &payloads);
 
@@ -389,43 +359,21 @@ fn turning_fec_off_discards_queued_repairs_and_auto_starts_clean() {
     assert_eq!(pair.server.fec_source_copies(), copies);
 }
 
-fn wrapper_recovers_one_loss_per_window(family: FecBackendFamily, redundancy: f32) {
+#[test]
+fn the_wrapper_recovers_losses_as_well() {
     let mut pair = FecPair::new(StealthConfig::performance());
     assert_eq!(pair.client.fec_framing(), crate::engine::FecFraming::Wrapper);
-    pair.protect(family, 8, redundancy);
+    pair.protect(4);
     let payloads = fec_payloads(16, 700);
     pair.send_window(&payloads, &[3, 11]);
     pair.close_window(8);
     assert_same_payloads(pair.received(), &payloads);
 }
 
-#[test]
-fn wrapper_block_recovers_one_loss_per_window() {
-    wrapper_recovers_one_loss_per_window(FecBackendFamily::HeavyBlock, 1.25);
-}
-
-#[test]
-fn wrapper_streaming_recovers_one_loss_per_window() {
-    wrapper_recovers_one_loss_per_window(FecBackendFamily::Streaming, 1.2);
-}
-
-#[test]
-fn wrapper_fountain_recovers_one_loss_per_window() {
-    wrapper_recovers_one_loss_per_window(FecBackendFamily::Fountain, 5.0);
-}
-
 // ---- Encoder and sequence stay in step; FEC errors never stop the data ----
 
 fn both_framings() -> [FecPair; 2] {
     [stealth_pair(), FecPair::new(StealthConfig::performance())]
-}
-
-fn block_target(window: usize) -> crate::fec::FecProtectionTarget {
-    crate::fec::FecProtectionTarget {
-        family: FecBackendFamily::HeavyBlock,
-        redundancy: 1.5,
-        effective_window: window,
-    }
 }
 
 /// Queue `payloads` as one backlog, so the sender seals them in batches, and
@@ -440,37 +388,16 @@ fn send_backlog_losing_first(pair: &mut FecPair, payloads: &[Vec<u8>]) {
 }
 
 #[test]
-fn a_codec_change_inside_a_sealed_batch_keeps_windows_aligned() {
+fn leaving_and_re_entering_protection_starts_a_new_epoch() {
     for mut pair in both_framings() {
-        pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
-        let payloads = fec_payloads(24, 200);
-        pair.send_window(&payloads[..1], &[]);
-        // The change waits for the open window, which ends inside the batch.
-        pair.client.fec.transition_to_target(block_target(5));
-        assert!(pair.client.fec.is_transitioning());
-        for batch in payloads[1..].chunks(6) {
-            send_backlog_losing_first(&mut pair, batch);
-        }
-        assert!(!pair.client.fec.is_transitioning());
-        pair.close_window(5);
-        assert_eq!(pair.client.fec_coding_failures(), 0);
-        assert_same_payloads(pair.received(), &payloads);
-    }
-}
-
-#[test]
-fn leaving_and_re_entering_one_codec_shape_starts_a_new_epoch() {
-    for mut pair in both_framings() {
-        pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
+        pair.protect(2);
         let payloads = fec_payloads(10, 200);
         pair.send_window(&payloads[..2], &[]);
         let epoch = pair.client.fec_tx_epoch;
-        // A confirmed clean link drops the open window without waiting; the next
-        // loss brings the same shape back before another packet leaves.
-        pair.client.fec.loss_estimator.report_actual_observation(64, 0);
-        pair.client.fec.transition_to_mode(crate::fec::FecMode::Zero);
-        assert_eq!(pair.client.fec.current_mode(), crate::fec::FecMode::Zero);
-        pair.client.fec.transition_to_target(block_target(4));
+        // The link counts as clean for a moment. The next loss brings protection
+        // back before another packet leaves.
+        pair.client.fec.transition_to_mode(FecMode::Zero);
+        pair.client.fec.transition_to_mode(FecMode::Streaming);
         pair.send_window(&payloads[2..], &[1, 6]);
         pair.close_window(4);
         assert_eq!(pair.client.fec_tx_epoch, epoch + 1);
@@ -480,47 +407,21 @@ fn leaving_and_re_entering_one_codec_shape_starts_a_new_epoch() {
 }
 
 #[test]
-fn repeating_the_streaming_hint_keeps_the_sliding_window() {
+fn an_encoder_out_of_step_costs_one_epoch_but_no_data() {
     for mut pair in both_framings() {
-        pair.client.fec.transition_to_mode(crate::fec::FecMode::Streaming);
-        pair.client.fec.set_stream_every(2);
-        pair.settle();
-        let payloads = fec_payloads(20, 200);
-        for (index, payload) in payloads.iter().enumerate() {
-            pair.client.fec.transition_to_mode(crate::fec::FecMode::Streaming);
-            let lost: &[usize] = if index == 9 { &[0] } else { &[] };
-            pair.send_window(std::slice::from_ref(payload), lost);
-        }
+        pair.protect(2);
+        let payloads = fec_payloads(12, 200);
+        pair.send_window(&payloads[..1], &[]);
+        let epoch = pair.client.fec_tx_epoch;
+        // A foreign source leaves a gap in the sequence of the open window.
+        let foreign = fec_packet(900, &[7; 64], None);
+        pair.client.fec.encode_into(foreign, true, &mut Vec::new());
+        send_backlog_losing_first(&mut pair, &payloads[1..6]);
+        send_backlog_losing_first(&mut pair, &payloads[6..]);
+        pair.close_window(4);
+        assert_eq!(pair.client.fec_tx_epoch, epoch + 1);
         assert_eq!(pair.client.fec_coding_failures(), 0);
         assert_same_payloads(pair.received(), &payloads);
-    }
-}
-
-#[test]
-fn an_inconsistent_encoder_costs_one_window_but_never_the_connection() {
-    for mut pair in both_framings() {
-        pair.protect(FecBackendFamily::HeavyBlock, 4, 1.5);
-        let payloads = fec_payloads(12, 200);
-        // A foreign source closes the window early with an anchor outside it.
-        let foreign = fec_packet(900, &[7; 64], None);
-        pair.client.fec.encode_into(foreign, usize::MAX, &mut Vec::new());
-        send_backlog_losing_first(&mut pair, &[vec![200; 90], vec![201; 90], vec![202; 90]]);
-        send_backlog_losing_first(&mut pair, &[vec![203; 90], vec![204; 90], vec![205; 90]]);
-        assert_eq!(pair.client.fec_coding_failures(), 1);
-        assert!(!pair.client.conn.is_closed());
-        let survivors = pair.received();
-        assert!(survivors.len() >= 4, "sources must keep flowing");
-        assert!(survivors.iter().all(|payload| payload.len() == 90));
-
-        // The next epoch protects again.
-        pair.settle();
-        pair.send_window(&payloads, &[2, 7]);
-        pair.close_window(4);
-        // The first batch of the new epoch may be recovered here as well.
-        let mut received = pair.received();
-        received.retain(|payload| payload.len() > 90);
-        assert_same_payloads(received, &payloads);
-        assert_eq!(pair.client.fec_coding_failures(), 1);
     }
 }
 

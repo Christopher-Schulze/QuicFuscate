@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use quicfuscate::crypto::aead::{AeadOpen, AeadSeal};
 use quicfuscate::crypto::select_data_aead;
 use quicfuscate::crypto::RingChaCha20Poly1305;
-use quicfuscate::fec::{Encoder8, FecDecoder8, FecPacket};
+use quicfuscate::fec::{Decoder, Encoder, FecPacket};
 use quicfuscate::optimize::MemoryPool;
 use quicfuscate::rng::push_hex_byte;
 use quicfuscate::transport::frames::{from_bytes, to_bytes, wire_len};
@@ -180,7 +180,7 @@ proptest! {
         drop_index in 0usize..4,
     ) {
         let pool = Arc::new(MemoryPool::new(64, 256));
-        let mut enc = Encoder8::new(4, 6);
+        let mut enc = Encoder::new(4);
 
         for (idx, payload) in payloads.iter().enumerate() {
             let id = (idx + 1) as u64;
@@ -198,7 +198,7 @@ proptest! {
         }
 
         let repair = enc.generate_repair_packet(0, &pool).expect("repair packet");
-        let mut dec = FecDecoder8::new(4, Arc::clone(&pool));
+        let mut dec = Decoder::new(4, Arc::clone(&pool));
 
         for (idx, payload) in payloads.iter().enumerate() {
             if idx == drop_index {
@@ -220,7 +220,7 @@ proptest! {
         dec.take_packet(repair);
 
         let expected_id = (drop_index + 1) as u64;
-        let recovered = dec.poll_recovered().into_iter().find(|p| p.id == expected_id);
+        let recovered = dec.take_recovered().into_iter().find(|p| p.id == expected_id);
         let recovered = recovered.expect("missing packet should be recovered");
         let recovered_data = recovered.payload_slice().expect("recovered data");
         prop_assert_eq!(&recovered_data[..32], payloads[drop_index].as_slice());

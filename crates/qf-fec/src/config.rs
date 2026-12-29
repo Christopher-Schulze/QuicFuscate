@@ -1,7 +1,7 @@
 use crate::codecs::{FecControlPolicy, FecMode};
-use crate::target::{DEFAULT_FOUNTAIN_WINDOW, MAX_FOUNTAIN_WINDOW};
-use crate::wire::MAX_SOURCE_COUNT;
-use std::collections::HashMap;
+
+/// Longest burst window of the loss estimator, in samples.
+const MAX_BURST_WINDOW: usize = 2048;
 
 /// Minimal engine-facing mode contract used by the FEC compatibility adapter.
 pub trait EngineFecMode {
@@ -26,8 +26,6 @@ pub trait EngineFecSection {
 pub struct FecConfig {
     /// Operator-owned control policy. This is never inferred from the active codec mode.
     pub control_policy: FecControlPolicy,
-    /// FEC window size per mode (source packets per block).
-    pub window_sizes: HashMap<FecMode, usize>,
     /// EMA smoothing factor for loss estimation (0..1).
     pub lambda: f32,
     /// Sliding window capacity for burst-loss detection.
@@ -49,21 +47,6 @@ pub struct FecConfig {
 }
 
 impl FecConfig {
-    fn default_windows() -> HashMap<FecMode, usize> {
-        use FecMode::*;
-        let mut windows = HashMap::new();
-        windows.insert(Zero, 0);
-        windows.insert(Light, 15);
-        windows.insert(Normal, 64);
-        windows.insert(Medium, 128);
-        windows.insert(Strong, 512);
-        windows.insert(Extreme, 1024);
-        windows.insert(Ultra, 1024);
-        windows.insert(Fountain, DEFAULT_FOUNTAIN_WINDOW);
-        windows.insert(Streaming, 64);
-        windows
-    }
-
     /// Build FEC config from an engine-owned `[fec]` section.
     pub fn from_engine_section<S: EngineFecSection>(section: &S) -> Self {
         Self {
@@ -81,22 +64,8 @@ impl FecConfig {
 
     /// Return the production-default FEC configuration.
     pub fn product_default() -> Self {
-        let windows = [
-            (FecMode::Zero, 0),
-            (FecMode::Light, 15),
-            (FecMode::Normal, 10),
-            (FecMode::Medium, 30),
-            (FecMode::Strong, 50),
-            (FecMode::Extreme, 100),
-            (FecMode::Ultra, 1024),
-            (FecMode::Fountain, DEFAULT_FOUNTAIN_WINDOW),
-            (FecMode::Streaming, 30),
-        ]
-        .into_iter()
-        .collect();
         Self {
             control_policy: FecControlPolicy::Auto,
-            window_sizes: windows,
             lambda: 0.15,
             burst_window: 16,
             hysteresis: 0.1,
@@ -142,30 +111,15 @@ impl FecConfig {
             stream_every: Option<usize>,
             initial_mode: Option<String>,
             force_on: Option<bool>,
-            modes: Option<Vec<ModeSection>>,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct ModeSection {
-            name: String,
-            w0: usize,
+            modes: Option<toml::Value>,
         }
 
         let raw: Root = toml::from_str(s)?;
         let af = raw.adaptive_fec;
-        let mut windows = Self::default_windows();
-        if let Some(modes) = af.modes {
-            for mode_section in modes {
-                let mode = parse_fec_mode_name(&mode_section.name, "modes[].name")?;
-                windows.insert(mode, mode_section.w0);
-            }
+        if af.modes.is_some() {
+            log::warn!("adaptive_fec.modes no longer has an effect: FEC has one window size");
         }
-        let initial_mode = af.initial_mode.as_deref().unwrap_or("auto").trim();
-        let initial_mode = match initial_mode.to_ascii_lowercase().as_str() {
-            "auto" | "off" => FecMode::Zero,
-            "on" => FecMode::Normal,
-            _ => parse_fec_mode_name(initial_mode, "initial_mode")?,
-        };
+        let initial_mode = initial_mode(af.initial_mode.as_deref().unwrap_or("auto"))?;
         let control_policy = match af.control_policy.as_deref().map(str::trim) {
             None | Some("") | Some("auto") => FecControlPolicy::Auto,
             Some("off") => FecControlPolicy::Off,
@@ -187,7 +141,6 @@ impl FecConfig {
             kalman_q: af.kalman_q.unwrap_or(0.001),
             kalman_r: af.kalman_r.unwrap_or(0.01),
             configured_stream_every: af.stream_every,
-            window_sizes: windows,
         })
     }
 
@@ -205,8 +158,8 @@ impl FecConfig {
         if !(0.0..=1.0).contains(&self.lambda) {
             return Err("lambda must be between 0 and 1".into());
         }
-        if self.burst_window == 0 || self.burst_window > MAX_SOURCE_COUNT as usize {
-            return Err(format!("burst_window must be between 1 and {}", MAX_SOURCE_COUNT));
+        if self.burst_window == 0 || self.burst_window > MAX_BURST_WINDOW {
+            return Err(format!("burst_window must be between 1 and {MAX_BURST_WINDOW}"));
         }
         if !self.hysteresis.is_finite() || self.hysteresis < 0.0 || self.hysteresis >= 1.0 {
             return Err("hysteresis must be between 0 (inclusive) and 1".into());
@@ -219,21 +172,6 @@ impl FecConfig {
         }
         if matches!(self.configured_stream_every, Some(0)) {
             return Err("configured_stream_every must be > 0".into());
-        }
-        for (mode, window) in &self.window_sizes {
-            if *window > MAX_SOURCE_COUNT as usize {
-                return Err(format!("window_sizes.{mode:?} must be <= {}", MAX_SOURCE_COUNT));
-            }
-            if *mode == FecMode::Zero {
-                if *window != 0 {
-                    return Err("window_sizes.Zero must be 0".into());
-                }
-            } else if *window == 0 {
-                return Err(format!("window_sizes.{mode:?} must be > 0"));
-            }
-            if *mode == FecMode::Fountain && *window > MAX_FOUNTAIN_WINDOW {
-                return Err(format!("window_sizes.Fountain must be <= {}", MAX_FOUNTAIN_WINDOW));
-            }
         }
         Ok(())
     }
@@ -252,27 +190,73 @@ impl Default for FecConfig {
             kalman_q: 0.001,
             kalman_r: 0.01,
             configured_stream_every: None,
-            window_sizes: Self::default_windows(),
         }
     }
 }
 
-fn parse_fec_mode_name(raw: &str, field: &str) -> Result<FecMode, std::io::Error> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "zero" => Ok(FecMode::Zero),
-        "light" => Ok(FecMode::Light),
-        "normal" => Ok(FecMode::Normal),
-        "medium" => Ok(FecMode::Medium),
-        "strong" => Ok(FecMode::Strong),
-        "extreme" => Ok(FecMode::Extreme),
-        "ultra" => Ok(FecMode::Ultra),
-        "fountain" => Ok(FecMode::Fountain),
-        "streaming" => Ok(FecMode::Streaming),
-        _ => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "adaptive_fec.{field} contains unsupported FEC mode '{raw}' (expected zero, light, normal, medium, strong, extreme, ultra, fountain, or streaming)"
-            ),
+fn initial_mode(value: &str) -> Result<FecMode, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" | "off" | "zero" => Ok(FecMode::Zero),
+        "on" | "streaming" => Ok(FecMode::Streaming),
+        "light" | "normal" | "medium" | "strong" | "extreme" | "ultra" | "fountain" => {
+            log::warn!("adaptive_fec.initial_mode '{value}' no longer exists; using streaming");
+            Ok(FecMode::Streaming)
+        }
+        _ => Err(format!(
+            "adaptive_fec.initial_mode must be auto, off, on, zero or streaming, got '{value}'"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(keys: &str) -> Result<FecConfig, String> {
+        let config = FecConfig::from_toml(&format!("[adaptive_fec]\n{keys}\n"))
+            .map_err(|error| error.to_string())?;
+        config.validate().map(|()| config)
+    }
+
+    #[test]
+    fn a_standalone_file_sets_every_value() {
+        let config = parse(
+            "policy = \"auto\"\ninitial_mode = \"on\"\nforce_on = true\nlambda = 0.15\nburst_window = 16\nhysteresis = 0.1\nkalman_enabled = true\nkalman_q = 0.01\nkalman_r = 0.1\nstream_every = 7",
+        )
+        .expect("valid file");
+        assert_eq!(config.control_policy, FecControlPolicy::Auto);
+        assert_eq!(config.initial_mode, FecMode::Streaming);
+        assert!(config.force_on && config.kalman_enabled);
+        assert_eq!((config.lambda, config.burst_window, config.hysteresis), (0.15, 16, 0.1));
+        assert_eq!((config.kalman_q, config.kalman_r), (0.01, 0.1));
+        assert_eq!(config.configured_stream_every, Some(7));
+    }
+
+    #[test]
+    fn files_that_name_a_removed_mode_still_load() {
+        let config =
+            parse("initial_mode = \"strong\"\n[[adaptive_fec.modes]]\nname = \"strong\"\nw0 = 512")
+                .expect("old file");
+        assert_eq!(config.initial_mode, FecMode::Streaming);
+    }
+
+    #[test]
+    fn values_outside_their_range_are_rejected() {
+        for keys in [
+            "policy = \"always\"",
+            "initial_mode = \"fast\"",
+            "policy = \"off\"\nforce_on = true",
+            "lambda = 1.5",
+            "lambda = nan",
+            "burst_window = 0",
+            "burst_window = 2049",
+            "hysteresis = 1.0",
+            "kalman_q = 0.0",
+            "kalman_r = 2.0",
+            "stream_every = 0",
+            "unknown = 1",
+        ] {
+            assert!(parse(keys).is_err(), "{keys}");
+        }
     }
 }

@@ -28,7 +28,7 @@ fn closing_a_connection_returns_every_block_to_the_shared_pool() {
 
     // An open FEC window keeps received sources until it closes.
     for pair in &mut pairs {
-        pair.protect(crate::fec::FecBackendFamily::HeavyBlock, 16, 1.5);
+        pair.protect(16);
         for payload in fec_payloads(4, 900) {
             let packets = pair.send(&payload);
             pair.deliver(&packets);

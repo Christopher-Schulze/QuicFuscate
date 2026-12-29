@@ -97,8 +97,6 @@ pub struct QuicFuscateConnection {
     // Reused delivery scratch for the borrowed-range receive path.
     fec_delivery_scratch: Vec<wire::WireDelivery>,
     fec_wire_receiver: WireFecReceiver,
-    fec_tx_seed: Option<u64>,
-    fec_rx_seed: Option<u64>,
     fec_tx_profile: Option<WireProfile>,
     fec_tx_epoch: u32,
     fec_tx_sequence: u64,
@@ -698,8 +696,6 @@ impl QuicFuscateConnection {
             fec_receive_scratch: Vec::with_capacity(1),
             fec_delivery_scratch: Vec::with_capacity(1),
             fec_wire_receiver: WireFecReceiver::new(fec_mem_pool),
-            fec_tx_seed: None,
-            fec_rx_seed: None,
             fec_tx_profile: None,
             fec_tx_epoch: 0,
             fec_tx_sequence: 0,
@@ -765,7 +761,6 @@ impl QuicFuscateConnection {
             #[cfg(target_os = "linux")]
             udp_gso_path_blocked: false,
         };
-        s.fec.enable_simd_acceleration();
         s.conn.set_brain_runtime_permissions(s.stealth_manager.brain_runtime_permissions());
         if environment.flag("QUICFUSCATE_BRAIN", true) {
             let brain = StealthBrain::new_with_level_hints(
@@ -1072,22 +1067,12 @@ impl QuicFuscateConnection {
         data: &[u8],
         recovered_packets: &mut Vec<FecPacket>,
     ) -> Result<wire::WireReceiveReport, ()> {
-        self.install_fec_receive_seed();
         let result = if self.fec.control_policy() == crate::fec::FecControlPolicy::Off {
             self.fec_wire_receiver.receive_source_only(data, recovered_packets)
         } else {
             self.fec_wire_receiver.receive(data, recovered_packets)
         };
         self.count_fec_admission(result)
-    }
-
-    fn install_fec_receive_seed(&mut self) {
-        if self.fec_rx_seed.is_none() {
-            if let Some(seed) = self.conn.fec_receive_fountain_seed() {
-                self.fec_wire_receiver.set_fountain_seed(seed);
-                self.fec_rx_seed = Some(seed);
-            }
-        }
     }
 
     /// Count one admission outcome. Rejected symbols are consumed here, so FEC
@@ -1127,7 +1112,6 @@ impl QuicFuscateConnection {
         data: &[u8],
         deliveries: &mut Vec<wire::WireDelivery>,
     ) -> Result<wire::WireReceiveReport, ()> {
-        self.install_fec_receive_seed();
         let result = if self.fec.control_policy() == crate::fec::FecControlPolicy::Off {
             self.fec_wire_receiver.receive_source_only_borrowed(data, deliveries)
         } else {
@@ -1226,7 +1210,6 @@ impl QuicFuscateConnection {
             && self.fec.control_policy() != crate::fec::FecControlPolicy::Off
         {
             self.fec_capture_budget = Self::FEC_CAPTURE_PACKETS;
-            self.install_fec_receive_seed();
         }
         if let (Some(tag), Some((symbol, symbol_len))) = (tag, captured) {
             let result = SourceTag::decode(&tag).and_then(|meta| {
@@ -1569,7 +1552,6 @@ impl QuicFuscateConnection {
         fec: &mut AdaptiveFec,
         feedback: crate::transport::connection::FecCallbackFeedback,
         transport_loss_rate: f32,
-        diagnostics_enabled: bool,
     ) {
         // A send callback only establishes that a packet entered recovery. It
         // cannot establish loss or delivery, and replaying the congestion
@@ -1583,21 +1565,12 @@ impl QuicFuscateConnection {
         let sent_packets = feedback.sent_packets.min(usize::MAX as u64) as usize;
         let acknowledged_packets = feedback.acked_packets.min(usize::MAX as u64) as usize;
         let lost_packets = feedback.lost_packets.min(usize::MAX as u64) as usize;
-        if diagnostics_enabled {
-            fec.report_transport_loss_with_slow_phase_diagnostics(
-                sent_packets,
-                acknowledged_packets,
-                lost_packets,
-                transport_loss_rate,
-            );
-        } else {
-            fec.report_transport_loss(
-                sent_packets,
-                acknowledged_packets,
-                lost_packets,
-                transport_loss_rate,
-            );
-        }
+        fec.report_transport_loss(
+            sent_packets,
+            acknowledged_packets,
+            lost_packets,
+            transport_loss_rate,
+        );
     }
 
     fn run_update_state_phase<T>(
@@ -1704,12 +1677,7 @@ impl QuicFuscateConnection {
                 (self.conn.take_fec_callback_feedback(), self.conn.recovery_loss_rate())
             });
         Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-feedback-apply", || {
-            Self::apply_fec_transport_feedback(
-                &mut self.fec,
-                feedback,
-                transport_loss_rate,
-                diagnostics_enabled,
-            );
+            Self::apply_fec_transport_feedback(&mut self.fec, feedback, transport_loss_rate);
         });
         Self::run_update_state_phase(&clock, diagnostics_enabled, "stealth-intelligence", || {
             self.stealth_manager.sync_intelligent_level();

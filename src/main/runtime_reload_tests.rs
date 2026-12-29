@@ -458,21 +458,17 @@ fn load_runtime_profiles_accepts_valid_custom_fec_file_without_defaulting() {
         r#"
 [adaptive_fec]
 control_policy = "auto"
-initial_mode = "strong"
+initial_mode = "on"
 lambda = 0.25
 burst_window = 32
 hysteresis = 0.05
 stream_every = 3
-
-[[adaptive_fec.modes]]
-name = "normal"
-w0 = 80
 "#,
     );
     let fec_config = Some(path);
     let (fec, _, _, _, _) = load_profiles(None, &fec_config).expect("valid explicit FEC file");
-    assert_eq!(fec.initial_mode, quicfuscate::fec::FecMode::Strong);
-    assert_eq!(fec.window_sizes.get(&quicfuscate::fec::FecMode::Normal), Some(&80));
+    assert_eq!(fec.initial_mode, quicfuscate::fec::FecMode::Streaming);
+    assert_eq!((fec.lambda, fec.burst_window, fec.hysteresis), (0.25, 32, 0.05));
     assert_eq!(fec.configured_stream_every, Some(3));
 }
 

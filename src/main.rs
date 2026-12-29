@@ -6,11 +6,7 @@ use quicfuscate::engine::{
     EngineConfig, SecurityConfig, StealthFlags, StealthMode, StealthSettings,
 };
 use quicfuscate::error::ConnectionError;
-#[cfg(feature = "benches")]
-use quicfuscate::fec::FecMode as RuntimeFecMode;
-#[cfg(feature = "benches")]
-use quicfuscate::fec::FecPacket;
-use quicfuscate::fec::{AdaptiveFec, FecConfig};
+use quicfuscate::fec::FecConfig;
 use quicfuscate::implementations::server::ServerRuntime;
 use quicfuscate::optimize::OptimizationManager;
 use quicfuscate::optimize::OptimizeConfig;
@@ -591,102 +587,6 @@ fn insert_bench_metadata(
 }
 
 #[cfg(feature = "benches")]
-fn run_fec_bench(
-    packets: usize,
-    payload: usize,
-    mode: RuntimeFecMode,
-    pool_capacity: usize,
-    block_size: usize,
-    warmup: usize,
-    json: bool,
-) -> std::io::Result<()> {
-    if payload == 0 || payload > block_size {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "payload must be > 0 and <= block_size",
-        ));
-    }
-    let bench_once = |parallel: bool| -> std::io::Result<(f64, usize)> {
-        // configure env toggle used by fec emit path
-        std::env::set_var("QUICFUSCATE_FEC_PARALLEL", if parallel { "1" } else { "0" });
-        let result = (|| -> std::io::Result<(f64, usize)> {
-            let opt = OptimizationManager::new_with_config(pool_capacity, block_size);
-            let mem_pool = opt.memory_pool();
-            let cfg = FecConfig { initial_mode: mode, ..Default::default() };
-            // fresh FEC per run for fairness
-            let mut fec = AdaptiveFec::new(cfg);
-            let mut out = VecDeque::with_capacity(256);
-
-            // small helper to make packet with payload bytes; id increments
-            let mut id: u64 = 1;
-            let make_pkt = |id: u64| -> std::io::Result<FecPacket> {
-                let mut block = opt.alloc_block();
-                if !block.is_empty() {
-                    block[0] = 1;
-                }
-                let len = payload.min(block.len());
-                if len > 8 {
-                    block[1] = (id & 0xff) as u8;
-                    block[2] = ((id >> 8) & 0xff) as u8;
-                    block[3] = ((id >> 16) & 0xff) as u8;
-                    block[4] = ((id >> 24) & 0xff) as u8;
-                }
-                FecPacket::try_new(id, Some(block), len, true, None, 0, mem_pool.clone()).map_err(
-                    |error| std::io::Error::other(format!("FEC benchmark packet: {error}")),
-                )
-            };
-
-            // optional warmup
-            for _ in 0..warmup {
-                let p = make_pkt(id)?;
-                id += 1;
-                for pkt in fec.on_send(p) {
-                    out.push_back(pkt);
-                }
-                // drain emitted to keep memory bounded
-                while let Some(_q) = out.pop_front() {}
-            }
-
-            let start = Instant::now();
-            for _ in 0..packets {
-                let p = make_pkt(id)?;
-                id += 1;
-                for pkt in fec.on_send(p) {
-                    out.push_back(pkt);
-                }
-                while let Some(_q) = out.pop_front() {}
-            }
-            Ok((start.elapsed().as_secs_f64(), packets))
-        })();
-        // clear env to avoid side-effects on caller even when packet validation fails
-        std::env::set_var("QUICFUSCATE_FEC_PARALLEL", "0");
-        result
-    };
-
-    let (t_seq, n_seq) = bench_once(false)?;
-    let (t_par, n_par) = bench_once(true)?;
-
-    if json {
-        let mut map = serde_json::Map::new();
-        insert_bench_metadata(&mut map, "fec-bench", packets, payload, warmup, t_seq);
-        map.insert("mode".into(), serde_json::json!(format!("{:?}", mode).to_lowercase()));
-        map.insert("seq_seconds".into(), serde_json::json!(t_seq));
-        map.insert("par_seconds".into(), serde_json::json!(t_par));
-        map.insert("seq_pps".into(), serde_json::json!((n_seq as f64 / t_seq).max(0.0)));
-        map.insert("par_pps".into(), serde_json::json!((n_par as f64 / t_par).max(0.0)));
-        println!("{}", serde_json::Value::Object(map));
-    } else {
-        println!("[FEC-BENCH] packets={}, payload={}B, mode={:?}", packets, payload, mode);
-        println!(" sequential: {:.3}s  ({:.0} pkt/s)", t_seq, (n_seq as f64 / t_seq).round());
-        println!("   parallel: {:.3}s  ({:.0} pkt/s)", t_par, (n_par as f64 / t_par).round());
-        if t_par > 0.0 {
-            println!(" speedup: {:.2}x", (t_seq / t_par));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "benches")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, clap::ValueEnum)]
 enum CryptoMode {
     #[clap(name = "fnv1a")]
@@ -1214,37 +1114,7 @@ enum Commands {
         path: PathBuf,
     },
     #[clap(hide = true)]
-    CrossFadeSim {},
-    #[clap(hide = true)]
-    HighLossSim {},
-    #[clap(hide = true)]
     OptimizeProbe {},
-    #[cfg(feature = "benches")]
-    #[clap(hide = true)]
-    /// Internal FEC benchmark harness (sequential vs parallel)
-    FecBench {
-        /// Number of source packets to send during the measured run
-        #[clap(long, alias = "iterations", default_value_t = 8192)]
-        packets: usize,
-        /// Payload size per packet (bytes)
-        #[clap(long, default_value_t = 1200)]
-        payload: usize,
-        /// Internal runtime FEC mode/window profile to benchmark
-        #[clap(long, value_enum, default_value = "normal")]
-        mode: RuntimeFecMode,
-        /// Memory pool capacity (blocks)
-        #[clap(long, default_value_t = 1024)]
-        pool_capacity: usize,
-        /// Memory pool block size (bytes)
-        #[clap(long, default_value_t = 4096)]
-        block_size: usize,
-        /// Warm-up packet count (not timed)
-        #[clap(long, default_value_t = 0)]
-        warmup: usize,
-        /// Print machine-readable JSON summary
-        #[clap(long)]
-        json: bool,
-    },
     #[cfg(feature = "benches")]
     #[clap(hide = true)]
     /// Internal Memory Pool micro-benchmark

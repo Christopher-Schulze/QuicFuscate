@@ -207,8 +207,6 @@ pub struct SimdFeatureMatrix {
     pub avx512_vbmi2: bool,
     /// AVX-512 vector population count.
     pub avx512_vpopcnt: bool,
-    /// GF(2^16) PCLMUL path.
-    pub gf16_pclmul: bool,
     /// Runtime SVE2 availability.
     pub sve2: bool,
     /// Runtime NEON availability.
@@ -225,7 +223,6 @@ impl CpuFeatures {
             avx512_vbmi: self.avx512f && self.avx512vbmi,
             avx512_vbmi2: self.avx512f && self.avx512bw && self.avx512vbmi2,
             avx512_vpopcnt: self.avx512f && self.avx512cd && self.avx512vpopcntdq,
-            gf16_pclmul: self.pclmulqdq && self.sse41,
             sve2: self.sve2,
             neon: self.neon,
         }
@@ -495,16 +492,6 @@ pub(crate) use feature_detection::PROFILE_OVERRIDE;
 pub use feature_detection::{clear_profile_override_for_tests, set_profile_override_for_tests};
 mod simd_dispatch;
 pub use simd_dispatch::SimdDispatch;
-mod simd_policy;
-#[cfg(any(test, feature = "rust-tests"))]
-pub use simd_policy::__test_set_fec_kernel_override;
-#[cfg(test)]
-pub(crate) use simd_policy::TEST_FEC_KERNEL_OVERRIDE;
-#[cfg(test)]
-pub(crate) use simd_policy::{bitslice_policy_tag, with_override};
-pub use simd_policy::{
-    dispatch_bitslice, Avx2, Avx512, Avx512Vbmi2, Neon, Scalar, SimdPolicy, Sse2, Sve2,
-};
 
 #[cfg(test)]
 mod tests;

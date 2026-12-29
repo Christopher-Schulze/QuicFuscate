@@ -45,12 +45,6 @@ pub fn export_telemetry_text() -> String {
     );
 
     // SIMD usage summary
-    let _ = writeln!(out, "quicfuscate_simd_usage_avx512 {}", get(&SIMD_USAGE_AVX512));
-    let _ = writeln!(out, "quicfuscate_simd_usage_avx2 {}", get(&SIMD_USAGE_AVX2));
-    let _ = writeln!(out, "quicfuscate_simd_usage_neon {}", get(&SIMD_USAGE_NEON));
-    let _ = writeln!(out, "quicfuscate_simd_usage_sve2 {}", get(&SIMD_USAGE_SVE2));
-    let _ = writeln!(out, "quicfuscate_simd_usage_scalar {}", get(&SIMD_USAGE_SCALAR));
-    let _ = writeln!(out, "quicfuscate_simd_active {}", get(&SIMD_ACTIVE));
     let _ =
         writeln!(out, "quicfuscate_cpu_feature_mask {}", CPU_FEATURE_MASK.load(Ordering::Relaxed));
     #[cfg(target_arch = "x86_64")]
@@ -80,38 +74,6 @@ pub fn export_telemetry_text() -> String {
         QUIC_ONE_RTT_AES256_KEY_INSTALLS.get()
     );
 
-    let _ = writeln!(out, "quicfuscate_wiedemann_usage {}", WIEDEMANN_USAGE.get());
-    let _ = writeln!(out, "quicfuscate_wiedemann_scalar_ops {}", WIEDEMANN_SCALAR_OPS.get());
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_column_buffer_allocations_total {}",
-        WIEDEMANN_COLUMN_BUFFER_ALLOCS.get()
-    );
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_spmv_accumulator_allocations_total {}",
-        WIEDEMANN_SPMV_ACCUMULATOR_ALLOCS.get()
-    );
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_matrix_rhs_allocations_total {}",
-        WIEDEMANN_MATRIX_RHS_ALLOCS.get()
-    );
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_krylov_allocations_total {}",
-        WIEDEMANN_KRYLOV_ALLOCS.get()
-    );
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_iteration_allocations_total {}",
-        WIEDEMANN_ITERATION_ALLOCS.get()
-    );
-    let _ = writeln!(
-        out,
-        "quicfuscate_wiedemann_candidate_allocations_total {}",
-        WIEDEMANN_CANDIDATE_ALLOCS.get()
-    );
     if fec {
         for &(mode_id, mode_name) in &FEC_MODE_MAPPING {
             let active = FEC_ACTIVE_CONNECTIONS_BY_MODE[mode_id as usize].load(Ordering::Relaxed);
@@ -148,8 +110,6 @@ pub fn export_telemetry_text() -> String {
         let _ =
             writeln!(out, "quicfuscate_fec_estimated_loss_ppm {}", get(&FEC_ESTIMATED_LOSS_PPM));
         let _ = writeln!(out, "quicfuscate_fec_clean_ack_streak {}", get(&FEC_CLEAN_STREAK));
-        let _ =
-            writeln!(out, "quicfuscate_fec_pending_transition {}", get(&FEC_PENDING_TRANSITION));
         let _ = writeln!(out, "quicfuscate_fec_mode_switches_total {}", get(&FEC_MODE_SWITCHES));
         let _ = writeln!(
             out,
@@ -279,21 +239,6 @@ pub fn export_telemetry_text() -> String {
             out,
             "quicfuscate_fec_decoder_equation_evictions_total {}",
             FEC_DECODER_EQUATION_EVICTIONS.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_fec_fountain_decoder_evictions_total {}",
-            FEC_FOUNTAIN_DECODER_EVICTIONS.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_fec_fountain_decoder_admission_rejections_total {}",
-            FEC_FOUNTAIN_DECODER_ADMISSION_REJECTIONS.get()
-        );
-        let _ = writeln!(
-            out,
-            "quicfuscate_fec_fountain_decoder_propagation_work_total {}",
-            FEC_FOUNTAIN_DECODER_PROPAGATION_WORK.get()
         );
         let _ = writeln!(
             out,

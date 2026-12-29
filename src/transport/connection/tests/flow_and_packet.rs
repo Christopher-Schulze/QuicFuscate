@@ -1053,13 +1053,7 @@ fn connection_emits_exact_outer_probe_with_datagram_overhead() {
 
 fn fec_source_tag() -> crate::fec::wire::SourceTag {
     crate::fec::wire::SourceTag {
-        profile: crate::fec::wire::WireProfile {
-            epoch: 1,
-            codec: crate::fec::wire::WireCodec::Gf8,
-            source_count: 4,
-            total_count: 6,
-            interleave_depth: 1,
-        },
+        profile: crate::fec::wire::WireProfile { epoch: 1, source_count: 4, total_count: 6 },
         sequence: 0,
     }
 }

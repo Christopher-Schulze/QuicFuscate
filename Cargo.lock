@@ -2375,17 +2375,12 @@ name = "qf-fec"
 version = "0.6.1"
 dependencies = [
  "aligned_box",
- "clap",
  "log",
- "parking_lot",
  "qf-common",
  "qf-cpu",
- "qf-crypto",
  "qf-memory-pool",
- "qf-simd",
  "qf-telemetry",
  "qf-transport-types",
- "rayon",
  "serde",
  "toml",
 ]

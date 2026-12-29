@@ -257,7 +257,7 @@ impl Default for LossEstimator {
 #[cfg(test)]
 mod tests {
     use super::LossEstimator;
-    use crate::target::repair_interval;
+    use crate::cadence::repair_interval;
 
     /// Production estimator parameters (`FecConfig::product_default`).
     fn prod_estimator() -> LossEstimator {

@@ -761,7 +761,7 @@ fn send_only_feedback_does_not_replay_stale_loss_into_auto_fec() {
     };
 
     for _ in 0..64 {
-        QuicFuscateConnection::apply_fec_transport_feedback(&mut fec, send_only, 1.0, false);
+        QuicFuscateConnection::apply_fec_transport_feedback(&mut fec, send_only, 1.0);
     }
 
     assert_eq!(
@@ -1006,19 +1006,9 @@ fn outgoing_repair_packet_preserves_fec_wire_metadata() {
     let mut packet = fec_packet(43, &payload, Some(&coefficients));
     packet.seq = 2 << 4;
     let meta = WirePacketMeta {
-        profile: WireProfile {
-            epoch: 1,
-            codec: wire::WireCodec::Gf8,
-            source_count: 4,
-            total_count: 7,
-            interleave_depth: 1,
-        },
-        window: 10,
+        profile: WireProfile { epoch: 1, source_count: 4, total_count: 7 },
         sequence: 43,
-        repair_index: 2,
-        block_index: 0,
-        systematic: false,
-        sliding: false,
+        repair: Some(2),
     };
     let outgoing = OutgoingFecPacket {
         packet,
@@ -1047,19 +1037,9 @@ fn outgoing_systematic_packet_preserves_protected_quic_datagram() {
     source_symbol.extend_from_slice(&(protected_payload.len() as u16).to_be_bytes());
     source_symbol.extend_from_slice(&protected_payload);
     let meta = WirePacketMeta {
-        profile: WireProfile {
-            epoch: 1,
-            codec: wire::WireCodec::Gf8,
-            source_count: 4,
-            total_count: 7,
-            interleave_depth: 1,
-        },
-        window: 0,
+        profile: WireProfile { epoch: 1, source_count: 4, total_count: 7 },
         sequence: 0,
-        repair_index: wire::SYSTEMATIC_REPAIR_INDEX,
-        block_index: 0,
-        systematic: true,
-        sliding: false,
+        repair: None,
     };
     let outgoing = OutgoingFecPacket {
         packet: fec_packet(0, &source_symbol, None),
@@ -1188,17 +1168,11 @@ fn pending_path_control_preempts_buffered_fec_datagram() {
 fn repair_ack_round_trip_reports_masked_wire_loss_to_cc() {
     let mut reporter = test_connection_with(StealthConfig::performance());
     let mut sender = test_connection_with(StealthConfig::performance());
-    let profile = WireProfile {
-        epoch: 11,
-        codec: wire::WireCodec::Gf8,
-        source_count: 4,
-        total_count: 6,
-        interleave_depth: 1,
-    };
+    let profile = WireProfile { epoch: 11, source_count: 4, total_count: 6 };
     let pool = reporter.optimization_manager.memory_pool();
     let sources = [vec![0x10u8; 31], vec![0x20; 47], vec![0x30; 63], vec![0x40; 79]];
     let protected: Vec<Vec<u8>> = sources.iter().map(|source| protected_datagram(source)).collect();
-    let mut encoder = qf_fec::Encoder8::new(4, 6);
+    let mut encoder = crate::fec::Encoder::new(4);
     for (id, protected_source) in protected.iter().enumerate() {
         // The encoder codes source symbols (length prefix + protected
         // datagram); the wire carries only the protected datagram.
@@ -1216,28 +1190,12 @@ fn repair_ack_round_trip_reports_masked_wire_loss_to_cc() {
     let mut wire_buf = vec![0u8; 256];
     let mut scratch = Vec::new();
     for source_id in [0usize, 2, 3] {
-        let meta = WirePacketMeta {
-            profile,
-            window: 0,
-            sequence: source_id as u64,
-            repair_index: wire::SYSTEMATIC_REPAIR_INDEX,
-            block_index: 0,
-            systematic: true,
-            sliding: false,
-        };
+        let meta = WirePacketMeta { profile, sequence: source_id as u64, repair: None };
         let written =
             wire::write_packet(meta, &protected[source_id], &mut wire_buf).expect("source wire");
         reporter.framed_wire_report(&wire_buf[..written], &mut scratch).expect("source receive");
     }
-    let repair_meta = WirePacketMeta {
-        profile,
-        window: 0,
-        sequence: repair.id,
-        repair_index: 0,
-        block_index: 0,
-        systematic: false,
-        sliding: false,
-    };
+    let repair_meta = WirePacketMeta { profile, sequence: repair.id, repair: Some(0) };
     let repair_payload = repair.payload_slice().expect("repair payload").to_vec();
     let written = wire::write_packet(repair_meta, &repair_payload, &mut wire_buf).expect("repair");
     let mut decoded = Vec::new();
@@ -1288,13 +1246,7 @@ fn repair_ack_round_trip_reports_masked_wire_loss_to_cc() {
 #[test]
 fn repair_ack_stale_epoch_is_dropped() {
     let mut sender = test_connection_with(StealthConfig::performance());
-    sender.fec_tx_profile = Some(WireProfile {
-        epoch: 12,
-        codec: wire::WireCodec::Gf8,
-        source_count: 4,
-        total_count: 6,
-        interleave_depth: 1,
-    });
+    sender.fec_tx_profile = Some(WireProfile { epoch: 12, source_count: 4, total_count: 6 });
     let mut out = [0u8; 128];
     let entries = [wire::RepairAckEntry { id: 1, payload_len: 1200 }];
     let written = wire::write_repair_ack(11, &entries, &mut out).expect("repair ack");
@@ -1328,13 +1280,7 @@ fn path_control_metadata_survives_raw_fec_queueing() {
 
 #[test]
 fn path_control_bypass_moves_reserved_quic_datagram_and_disables_fec() {
-    let profile = WireProfile {
-        epoch: 1,
-        codec: wire::WireCodec::Gf8,
-        source_count: 4,
-        total_count: 7,
-        interleave_depth: 1,
-    };
+    let profile = WireProfile { epoch: 1, source_count: 4, total_count: 7 };
     let payload = [0x40, 0x01, 0x02, 0x03];
     let mut send_buffer = [0xAA; 64];
     let quic_offset = 2 * wire::SOURCE_LENGTH_LEN;
@@ -1356,13 +1302,7 @@ fn path_control_bypass_moves_reserved_quic_datagram_and_disables_fec() {
 
 #[test]
 fn bulk_only_strips_framing_headroom_and_disables_fec() {
-    let profile = WireProfile {
-        epoch: 1,
-        codec: wire::WireCodec::Gf8,
-        source_count: 4,
-        total_count: 7,
-        interleave_depth: 1,
-    };
+    let profile = WireProfile { epoch: 1, source_count: 4, total_count: 7 };
     let payload = [0x40, 0x01, 0x02, 0x03];
     let mut send_buffer = [0xAA; 64];
     let quic_offset = 2 * wire::SOURCE_LENGTH_LEN;
@@ -1385,24 +1325,14 @@ fn bulk_only_strips_framing_headroom_and_disables_fec() {
 #[test]
 fn active_fec_off_preserves_queued_sources_and_discards_only_repairs() {
     let mut connection = test_connection();
-    let profile = WireProfile {
-        epoch: 9,
-        codec: wire::WireCodec::Gf8,
-        source_count: 4,
-        total_count: 7,
-        interleave_depth: 1,
-    };
+    let profile = WireProfile { epoch: 9, source_count: 4, total_count: 7 };
     for (id, systematic) in [(10, true), (11, false), (12, true)] {
         connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
             packet: fec_packet(id, &[id as u8; 8], (!systematic).then_some(&[1, 2, 3, 4])),
             wire_meta: Some(WirePacketMeta {
                 profile,
-                window: 2,
                 sequence: id,
-                repair_index: if systematic { wire::SYSTEMATIC_REPAIR_INDEX } else { 0 },
-                block_index: 0,
-                systematic,
-                sliding: false,
+                repair: (!systematic).then_some(0),
             }),
             send_info: test_send_info(),
             congestion_controlled: true,
@@ -1415,7 +1345,7 @@ fn active_fec_off_preserves_queued_sources_and_discards_only_repairs() {
     let expected_sources = connection
         .outgoing_fec_packets
         .iter()
-        .filter(|packet| packet.wire_meta.is_some_and(|meta| meta.systematic))
+        .filter(|packet| packet.wire_meta.is_some_and(|meta| meta.is_source()))
         .map(|packet| {
             (
                 packet.packet.id,
@@ -1432,7 +1362,7 @@ fn active_fec_off_preserves_queued_sources_and_discards_only_repairs() {
     assert!(connection
         .outgoing_fec_packets
         .iter()
-        .all(|packet| packet.wire_meta.is_some_and(|meta| meta.systematic)));
+        .all(|packet| packet.wire_meta.is_some_and(|meta| meta.is_source())));
     let retained_sources = connection
         .outgoing_fec_packets
         .iter()
@@ -2072,19 +2002,9 @@ fn reorder_window_tick_arms_under_committed_wire_fec() {
     connection.outgoing_fec_packets.push_back(OutgoingFecPacket {
         packet: fec_packet(10, &[0xDD; 8], None),
         wire_meta: Some(WirePacketMeta {
-            profile: WireProfile {
-                epoch: 1,
-                codec: wire::WireCodec::StreamingGf8,
-                source_count: 4,
-                total_count: 8,
-                interleave_depth: 1,
-            },
-            window: 0,
+            profile: WireProfile { epoch: 1, source_count: 4, total_count: 8 },
             sequence: 0,
-            repair_index: wire::SYSTEMATIC_REPAIR_INDEX,
-            block_index: 0,
-            systematic: true,
-            sliding: false,
+            repair: None,
         }),
         send_info: framed,
         congestion_controlled: true,
@@ -2873,13 +2793,16 @@ impl FecPair {
         }
     }
 
-    /// Switch the client to one codec shape and deliver what it announces.
-    fn protect(&mut self, family: crate::fec::FecBackendFamily, window: usize, redundancy: f32) {
-        self.client.fec.transition_to_target(crate::fec::FecProtectionTarget {
-            family,
-            redundancy,
-            effective_window: window,
-        });
+    /// Let the client send one repair for `every` sources and deliver what it
+    /// announces.
+    fn protect(&mut self, every: usize) {
+        self.client.fec.transition_to_mode(crate::fec::FecMode::Streaming);
+        self.client.fec.set_stream_every(every);
+        self.settle();
+    }
+
+    fn unprotect(&mut self) {
+        self.client.fec.transition_to_mode(crate::fec::FecMode::Zero);
         self.settle();
     }
 

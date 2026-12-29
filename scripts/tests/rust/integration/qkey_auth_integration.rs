@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use quicfuscate::core::QuicFuscateConnection;
 use quicfuscate::engine::qkey;
 use quicfuscate::error::ConnectionError;
-use quicfuscate::fec::{wire, FecConfig, FecMode};
+use quicfuscate::fec::{wire, FecConfig};
 use quicfuscate::implementations::server::qkey_registry::{
     qkey_id as registry_qkey_id, token_sha256_hex_from_token_hex, QKeyRegistry,
 };
@@ -170,9 +170,8 @@ fn simulate_qkey_http3_auth(
     let stealth_config = StealthConfig::performance();
     let mut fec_config = FecConfig::product_default();
     // This auth integration also owns one explicit FEC-envelope proof. Product
-    // Auto starts in Zero, so force Normal's 64-source window to produce a full
-    // repair block alongside the authenticated H3 source packets.
-    fec_config.initial_mode = FecMode::Normal;
+    // Auto starts without repairs, so force them alongside the authenticated H3
+    // source packets.
     fec_config.force_on = true;
     let optimization_manager = Arc::new(OptimizationManager::from_cfg(OptimizeConfig::default()));
 
@@ -340,7 +339,7 @@ fn simulate_qkey_http3_auth(
                 match wire::parse_packet(&out_client[..len]) {
                     Ok(parsed) => {
                         fec_profile_seen = Some(parsed.meta.profile);
-                        if parsed.meta.systematic {
+                        if parsed.meta.is_source() {
                             fec_systematic_seen = fec_systematic_seen.saturating_add(1);
                             fec_source_sequences.insert(parsed.meta.sequence);
                         } else {
@@ -408,7 +407,7 @@ fn simulate_qkey_http3_auth(
                 match wire::parse_packet(&out_client[..len]) {
                     Ok(parsed) => {
                         fec_profile_seen = Some(parsed.meta.profile);
-                        if parsed.meta.systematic {
+                        if parsed.meta.is_source() {
                             fec_systematic_seen = fec_systematic_seen.saturating_add(1);
                             fec_source_sequences.insert(parsed.meta.sequence);
                         } else {

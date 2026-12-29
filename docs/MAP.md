@@ -32,7 +32,7 @@ QuicFuscate is a Cargo workspace with one product package, 31 leaf crates, two S
                                          |
         +------------+-----------+-------+-----+--------------+
         |            |           |             |              |
- src/transport/  src/qftls/  src/stealth/  src/fec/   src/transport/h3/
+ src/transport/  src/qftls/  src/stealth/  src/fec.rs src/transport/h3/
         |            |           |             |              |
         +------------+---- crates/qf-* --------+--------------+
 ```
@@ -74,7 +74,7 @@ TUN packet
 ```text
 UDP datagram
   -> pooled receive buffer                          src/implementations/client/io_driver*, server/dns_signals.rs
-  -> FEC wrapper parse and recovery (Wrapper mode)  src/fec/wire.rs
+  -> FEC wrapper parse and recovery (Wrapper mode)  crates/qf-fec/src/receiver.rs
   -> deliver_wire_payload                           src/core/connection.rs
   -> header protection removal, AEAD open, frames   src/transport/connection/recv.rs
   -> FEC source tags and repairs (QuicFrame mode)   src/core/connection.rs
@@ -134,7 +134,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `src/transport/h3/` | H3 connection, QPACK, MASQUE and WebTransport |
 | `src/qftls.rs`, `src/qftls/` | rustls provider, packet-owner snapshots, private cipher negotiation |
 | `src/stealth/` | stealth manager, shared runtime workers, outer IP/UDP header options |
-| `src/fec/` | product FEC adapter, wire receiver and pool-backed codecs over `qf-fec` |
+| `src/fec.rs` | public names of `qf-fec` |
 | `src/brain.rs`, `src/brain/` | adaptive policy |
 | `src/engine/` | embedded control plane and configuration projections |
 | `src/implementations/client/` | client runtime, I/O driver, circuits, DNS, kill switch, platform backends |
@@ -155,7 +155,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-dns` | DNS parser, DoH client, UDP forwarding, admission limits, HTTPS records |
 | `qf-engine-types` | configuration schema, circuits, QKey codec, engine states, commands and errors |
 | `qf-error` | shared connection and transport errors |
-| `qf-fec` | adaptive FEC controller, codecs, GF tables, wire header |
+| `qf-fec` | FEC: controller, encoder, receiver, decoder, GF(2^8) arithmetic, wire format |
 | `qf-firewall` | firewall backend selection and owned-resource cleanup |
 | `qf-hpke` | pure-Rust HPKE provider for rustls ECH |
 | `qf-instrumentation` | process-wide runtime metrics registry |

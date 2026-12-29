@@ -54,16 +54,4 @@ impl KalmanFilter {
     pub fn scale_process_noise(&mut self, factor: f32, minimum: f32, maximum: f32) {
         self.q = (self.q * factor).clamp(minimum, maximum);
     }
-
-    /// Return the current process-noise covariance for diagnostics and tests.
-    #[doc(hidden)]
-    pub fn process_noise(&self) -> f32 {
-        self.q
-    }
-
-    /// Return the current measurement-noise covariance for diagnostics and tests.
-    #[doc(hidden)]
-    pub fn measurement_noise(&self) -> f32 {
-        self.r
-    }
 }

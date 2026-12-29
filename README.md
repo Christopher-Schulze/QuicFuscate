@@ -14,7 +14,7 @@
   [![HTTP/3](https://img.shields.io/badge/HTTP-3-FF6B6B?style=for-the-badge&logo=internet-explorer)](https://en.wikipedia.org/wiki/HTTP/3)
   [![Obfuscation](https://img.shields.io/badge/Obfuscation-Enabled-6A5ACD?style=for-the-badge)](#stealth-techniques)
   [![DPI-Resistant](https://img.shields.io/badge/DPI-Resistant-FF8C00?style=for-the-badge)](#stealth-techniques)
-  [![FEC](https://img.shields.io/badge/FEC-RLNC%2BTetrys-9F7AEA?style=for-the-badge)](https://en.wikipedia.org/wiki/Forward_error_correction)
+  [![FEC](https://img.shields.io/badge/FEC-sliding%20window-9F7AEA?style=for-the-badge)](https://en.wikipedia.org/wiki/Forward_error_correction)
   [![AES-GCM](https://img.shields.io/badge/Encryption-AES--128--GCM-2B6CB0?style=for-the-badge)](https://datatracker.ietf.org/doc/html/rfc9001)
   [![AEGIS-128L](https://img.shields.io/badge/Performance-AEGIS--128L-2F855A?style=for-the-badge)](https://www.rfc-editor.org/rfc/rfc10032)
   [![SIMD](https://img.shields.io/badge/SIMD-Optimized-FFA500?style=for-the-badge&logo=cpu)](https://en.wikipedia.org/wiki/SIMD)
@@ -70,10 +70,10 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
 - Adaptive SIMD dispatch (AVX2/AVX-512/NEON) with runtime CPU feature detection for optimal performance paths
 - Handshake and stealth modes use rustls AES-128-GCM. `off` and `performance` pin libaegis AEGIS-128L for the post-auth payload. `manual` can choose either.
   PFS by default via ephemeral X25519 key exchange
-- Hybrid FEC (Adaptive RLNC + Tetrys-like Streaming) with ownership-preserving zero-overhead receive at 0% loss; escalates seamlessly under loss up to Wiedemann (GF(2^8), bitsliced, multi-U/block-BM with Rayon parallelization) and streaming burst (1 repair per N sources, partial-recovery toggle, SIMD-optimized GF(2^16) nibble paths)
+- Adaptive FEC: a sliding-window code over GF(2^8) that costs nothing on a clean link and adapts its repair rate to the measured loss
 - Zero-copy I/O with tunable memory pool and optional io_uring UDP fast path (Linux)
 - Active-probe mitigation with detector-driven escalation and Reality fallback proxying to avoid protocol disclosure under active scans
-- Adaptive StealthBrain control loop for the ACK policy, FEC hints and the MASQUE and Reality preference
+- Adaptive StealthBrain control loop for the ACK policy and the MASQUE and Reality preference
 - Server-authoritative control plane: Admin Web/API issues and revokes QKeys; server-side enforcement applies embedded stealth/FEC policy at runtime
 - Modular script suite: build/utils, test runners (incl. fuzz), benchmarks (Criterion, FEC CSV),
   TLS fingerprint verification, and in-tree tooling (no external quiche dependency)
@@ -90,14 +90,14 @@ QuicFuscate organizes its runtime into four explicit layers. This layering defin
   - `src/core.rs`
   - `src/transport/connection/`
   - `crates/qf-crypto/` packet protection (rustls AES-128-GCM; libaegis AEGIS-128L for `off` and `performance`)
-  - `src/fec/` public API (`auto` / `off` modes)
+  - `crates/qf-fec/` coding and recovery (`auto` / `off`)
 
 ### 2. Adaptive Policy/Control
 - runtime control loops that decide how capability is applied
 - examples:
   - `src/brain.rs`
   - `src/stealth/`
-  - `src/fec/` continuous auto-controller and target/family logic
+  - the controller in `crates/qf-fec/`
 
 ### 3. Platform Acceleration
 - hardware detection, SIMD dispatch, Linux fast paths, and owner-local hot-path helpers
@@ -150,17 +150,17 @@ Native TLS handshake profile selection (RealTLS) is the primary handshake path a
 AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"`, so the default payload cipher is AES-128-GCM. See "Cryptography Design" in ./docs/DOCUMENTATION.md.<br>
 
 ### Adaptive FEC & Recovery
-- **Hybrid RLNC + Streaming (Tetrys-like)**: Systematic sliding-window coding keeps source packets intact and emits repairs when the active window reaches the configured threshold<br>
-- **SIMD GF Arithmetic**: Bit-sliced GF(2^8)/GF(2^16) cores with consistent byte widths across encoder/decoder and optional GF(2^16) nibble paths for high-throughput recovery<br>
-- **Advanced Decoder Paths**: Sparse elimination (minimal-NNZ pivot), early repair recovery, and optional Wiedemann/block-BM acceleration for difficult loss patterns<br>
-- **Adaptive Mode Switching**: Auto-Mode balances overhead versus delivery probability, keeps a zero-mode fast path at 0% loss, and enables burst-capable streaming under sustained loss/jitter<br>
+- **Sliding-Window Code**: Source packets stay untouched and leave at once. Each repair covers the last 32 of them, so nothing waits for a block to fill<br>
+- **Partial Recovery**: Every source that the received repairs determine is delivered, even while newer losses stay open<br>
+- **Loss-Driven Cadence**: No repairs on a clean link. Under loss the measured rate decides how many sources share one repair<br>
+- **SIMD Arithmetic**: GF(2^8) kernels for AVX2, NEON and SVE2 with a scalar fallback<br>
 - **Operational Controls**: The available settings and their defaults are listed in the [FEC Operations Guide](./docs/DOCUMENTATION.md#fec-operations-guide)<br>
 - **Outcome**: High stability on lossy/high-jitter paths with minimal overhead under clean network conditions
 
 ### Adaptive Runtime Intelligence (StealthBrain)
 - **Telemetry-Driven Policy Engine**: Consumes ACK delay windows, ECN, delivery/loss dynamics, IAT/size divergence, and reorder signals to adapt transport and stealth behavior in real time<br>
 - **ACK Policy Optimization**: Adjusts the ACK threshold with cooldowns and step limits to avoid oscillation<br>
-- **Cross-Layer Hints**: Emits FEC hints and the MASQUE and Reality preference. Packet shape is fixed per connection<br>
+- **Cross-Layer Hints**: Emits the MASQUE and Reality preference. Packet shape is fixed per connection<br>
 - **Escalation Coordination**: Feeds probe pressure into the stealth escalation gates. The cover schedule is fixed when the connection starts
 
 ### Server-Authoritative Control Plane (QKey + Admin Web)
@@ -172,8 +172,6 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 - **Runtime CPU Dispatch**: Feature detection selects SIMD paths per host (x86/ARM), with a scalar fallback where required. It does not choose the payload cipher<br>
 - **SIMD Acceleration**: ARM NEON and x86 AVX2/AVX-512 optimizations
   - Hot loops (FEC arithmetic, crypto glue) vectorized where safe for multi-Gbps throughput<br>
-- **Bit-Sliced GF Multiplication**: Faster FEC arithmetic via dedicated AVX2/AVX512/NEON kernels
-  - Field ops implemented with bit-slicing and tableless strategies to minimize cache pressure<br>
 - **Batched Processing**: QUIC I/O and FEC arithmetic are processed in cache-hot batches to maximize throughput<br>
 - **Zero-Copy Architecture**: Minimizes memory allocations for maximum throughput
   - Lock-free buffer pool with tunables `--pool-capacity` and `--pool-block`<br>
@@ -194,7 +192,7 @@ flowchart LR
   core["core.rs\nSession orchestration"]
   transport["transport/\nconnection, packet, recovery, cc/, h3, anti_replay"]
   stealth["stealth/ + qftls.rs\nStealth, Native TLS profile injection"]
-  data["crypto/ + fec/\nAEAD, key exchange, adaptive RLNC + streaming"]
+  data["crypto/ + fec\nAEAD, key exchange, adaptive sliding-window FEC"]
   control["brain.rs + reality.rs + engine/\nPolicy loop, probe fallback, control-plane API"]
   runtime["implementations/ + optimize/\nRuntime wiring, SIMD, memory, telemetry"]
 
@@ -259,7 +257,7 @@ Development focuses on hardening and operational validation across all runtime s
   - `scripts/tests/fuzz/src/targets/crypto_operations.rs`
 - Retained backend evidence:
   - `bun scripts/qf.js bench aead`
-- FEC controller and codec tests: `crates/qf-fec/src/` and `src/fec/tests.rs`
+- FEC controller and codec tests: `crates/qf-fec/src/`, across two endpoints `src/core/connection/tests/in_quic_fec.rs`
 - Product source rules: `bun scripts/qf.js check source`
 - Transport overlap/divergence note: `docs/DOCUMENTATION.md` -> `Transport Overlap and Divergence vs quinn-udp`
 
@@ -284,7 +282,7 @@ Development focuses on hardening and operational validation across all runtime s
 ### Code Layout
 QuicFuscate uses a modular, consolidated layout:
 - `src/core.rs` (QUIC session and I/O), `src/crypto/` (AEAD and handshake glue),
-- `src/fec/` (encoder/decoder/adaptive/GF tables),
+- `crates/qf-fec/` (controller, encoder, receiver, field arithmetic),
 - `src/stealth/` (DoH, HTTP/3 masquerading, fingerprinting, Reality cover-target rotation, QPACK helpers, active-probe detection).
 - `src/reality.rs` (probe-time fallback proxying that preserves realistic upstream responses under active scanning).
 - `src/qftls.rs` (RealTLS rustls provider).
@@ -301,9 +299,9 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 | Transport Protocol  | Forked QUIC-like transport with an HTTP/3 surface                     |
 | Encryption          | rustls AES-128-GCM. `off` and `performance` use libaegis AEGIS-128L for the post-auth payload. `manual` can select either |
 | Key Exchange        | X25519 (ephemeral); Perfect Forward Secrecy by default                      |
-| Error Correction    | Hybrid Adaptive FEC (RLNC + Streaming)                                     |
+| Error Correction    | Adaptive sliding-window FEC over GF(2^8)                                   |
 | Stealth/Obfuscation | rustls-backed RealTLS, HTTP/3/QPACK shaping, Reality cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe detection + Reality fallback; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
-| Adaptive Intelligence | StealthBrain policy engine (ACK threshold, FEC hints, MASQUE and Reality preference) |
+| Adaptive Intelligence | StealthBrain policy engine (ACK threshold, MASQUE and Reality preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
 | Platforms           | Linux, macOS, Windows                                                      |
 | Architecture        | x86_64, ARM64                                                              |
@@ -385,8 +383,7 @@ Top runtime environment variables (quick reference):
 
 ```
   QUICFUSCATE_METRICS_ADDR         Telemetry bind address (default 127.0.0.1:9898)
-  QUICFUSCATE_FEC_STREAM_EVERY     Streaming FEC cadence override
-  QUICFUSCATE_RAYON_THREADS        Parallel worker cap for FEC paths
+  QUICFUSCATE_FEC_STREAM_EVERY     Slowest FEC repair cadence (1-32)
   QUICFUSCATE_DESKTOP_UPDATER_ACTIVE Desktop updater runtime activation gate
 ```
 
@@ -518,7 +515,7 @@ Planned work after `v0.6.1`, including the mobile clients for iOS and Android, i
 We welcome contributions from the community. Please read our guidelines before opening an issue or pull request:
 
 - Start here: [CONTRIBUTING.md](./docs/CONTRIBUTING.md)
-- Follow the consolidated module layout (`src/core.rs`, `src/crypto/`, `src/fec/`, `src/stealth/`) and keep documentation changes in `docs/DOCUMENTATION.md`
+- Follow the consolidated module layout (`src/core.rs`, `src/crypto/`, `src/stealth/`) and keep documentation changes in `docs/DOCUMENTATION.md`
 - Ensure CI, linters, and the static hardening audit pass locally before proposing changes
 - Update `config/quicfuscate.toml` and user-facing docs when behavior or flags change
 

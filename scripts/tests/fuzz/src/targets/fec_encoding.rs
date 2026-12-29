@@ -1,23 +1,23 @@
 //! Drives the FEC input boundaries that accept caller-controlled data.
 //!
-//! Proof boundary: this target drives the public GF(2^8) block path and the public wire parser
+//! Proof boundary: this target drives the public encoder and decoder and the public wire parser
 //! with arbitrary bytes. Both must either succeed or return a typed error. A panic, an abort, or an out-of-bounds access is a finding. The target does not
-//! prove recovery correctness, does not reach the private Fountain codec, and does not exercise
+//! prove recovery correctness and does not exercise
 //! pool exhaustion or mode transitions, which stay with their own owners.
 
 use std::sync::Arc;
 
-use quicfuscate::fec::{wire, Encoder8, FecDecoder8, FecPacket};
+use quicfuscate::fec::{wire, Decoder, Encoder, FecPacket};
 use quicfuscate::optimize::MemoryPool;
 
-/// Drive the systematic GF(2^8) block path. Malformed metadata must be rejected by `try_new`
+/// Drive the encoder and decoder. Malformed metadata must be rejected by `try_new`
 /// rather than panicking, so no result is unwrapped here.
 fn fuzz_block_path(data: &[u8], pool: &Arc<MemoryPool>) {
     if data.is_empty() {
         return;
     }
 
-    let mut encoder = Encoder8::new(4, 6);
+    let mut encoder = Encoder::new(4);
     let mut offset = 0usize;
     for id in 0..4u64 {
         let len = ((data[offset % data.len()] as usize) % 64).max(1);
@@ -47,17 +47,21 @@ fn fuzz_block_path(data: &[u8], pool: &Arc<MemoryPool>) {
     }
 
     let repair = encoder.generate_repair_packet(0, pool);
-    let mut decoder = FecDecoder8::new(4, Arc::clone(pool));
+    let mut decoder = Decoder::new(4, Arc::clone(pool));
     if let Some(packet) = repair {
         decoder.take_packet(packet);
     }
-    let _ = decoder.poll_recovered();
+    let _ = decoder.take_recovered();
 }
 
 /// The wire parser is the only FEC surface that sees raw peer bytes. Arbitrary datagrams,
 /// including truncated headers and impossible profiles, must return `WireError`.
 fn fuzz_wire_parser(data: &[u8]) {
     let _ = wire::parse_packet(data);
+    let _ = wire::parse_repair(data);
+    if let Some(tag) = data.first_chunk() {
+        let _ = wire::SourceTag::decode(tag);
+    }
 
     // Also probe prefixes so truncation at every header offset is covered, not just the full
     // length the fuzzer happened to produce.

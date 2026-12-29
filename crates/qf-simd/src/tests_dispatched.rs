@@ -4,32 +4,6 @@ use super::*;
 
 // ===================== GF(2^4) operations =====================
 
-#[test]
-fn gf4_mul_identity_and_zero() {
-    // GF(2^4) multiply by 1 preserves nibbles, multiply by 0 zeroes
-    let input = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
-    let mut dst_one = [0u8; 8];
-    let mut dst_zero = [0xFFu8; 8];
-    galois::gf4_mul(&input, 1, &mut dst_one);
-    galois::gf4_mul(&input, 0, &mut dst_zero);
-    assert_eq!(dst_one, input, "gf4 multiply by 1 should be identity");
-    assert_eq!(dst_zero, [0u8; 8], "gf4 multiply by 0 should be zero");
-}
-
-#[test]
-fn gf4_mul_xor_matches_separate_multiply_and_xor() {
-    let input = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
-    let initial = [0xA5, 0x5A, 0xC3, 0x3C, 0x96, 0x69, 0xF0, 0x0F];
-    let mut product = [0u8; 8];
-    let mut fused = initial;
-    galois::gf4_mul(&input, 7, &mut product);
-    galois::gf4_mul_xor(&input, 7, &mut fused);
-
-    for index in 0..initial.len() {
-        assert_eq!(fused[index], initial[index] ^ product[index]);
-    }
-}
-
 // ===================== Transport QUIC varint encode/decode =====================
 
 #[test]
