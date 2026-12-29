@@ -280,7 +280,8 @@ impl ClientConnection {
             Some(token) => Some(token),
             None => resolve_qkey_token_reference(&hop.qkey_token_ref)?,
         };
-        let stealth_config = Self::apply_hop_stealth_policy(base_stealth_config, &hop.policy)?;
+        let stealth_config =
+            Self::apply_hop_stealth_policy(base_stealth_config, &hop.policy, index)?;
         let fec_config = Self::build_hop_fec_config(config, &hop.policy, index, hop_count)?;
         Self::build_core_connection(
             config,
@@ -612,6 +613,7 @@ impl ClientConnection {
     fn apply_hop_stealth_policy(
         base: &crate::stealth::StealthConfig,
         policy: &qf_engine_types::HopPolicyOverrides,
+        index: usize,
     ) -> Result<crate::stealth::StealthConfig, EngineError> {
         let mut resolved = base.clone();
         if let Some(persona) = policy.persona {
@@ -625,6 +627,12 @@ impl ClientConnection {
         }
         if let Some(enabled) = policy.enable_timing_obfuscation {
             resolved.enable_timing_obfuscation = enabled;
+        }
+        // Browser headers and cover requests are for an observer of the client's link.
+        // Inside the first hop nobody sees them, they would only cost traffic.
+        if index > 0 {
+            resolved.enable_http3_masquerading = false;
+            resolved.use_qpack_headers = false;
         }
         resolved.validate().map_err(|error| {
             EngineError::Config(format!("Invalid per-hop stealth policy: {error}"))
@@ -1104,13 +1112,28 @@ mod tests {
             let base = ClientConnection::build_stealth_config(&config).expect("client projection");
             assert_eq!(base, config.stealth.preset());
             let mut policy = qf_engine_types::HopPolicyOverrides::default();
-            assert_eq!(ClientConnection::apply_hop_stealth_policy(&base, &policy).unwrap(), base);
+            assert_eq!(
+                ClientConnection::apply_hop_stealth_policy(&base, &policy, 0).unwrap(),
+                base
+            );
 
             policy.enable_timing_obfuscation = Some(false);
-            let hop = ClientConnection::apply_hop_stealth_policy(&base, &policy).unwrap();
+            let hop = ClientConnection::apply_hop_stealth_policy(&base, &policy, 0).unwrap();
             assert_eq!(
                 hop,
-                crate::stealth::StealthConfig { enable_timing_obfuscation: false, ..base }
+                crate::stealth::StealthConfig { enable_timing_obfuscation: false, ..base.clone() }
+            );
+
+            // Only the first hop is visible, so only it looks like a browser.
+            let inner = qf_engine_types::HopPolicyOverrides::default();
+            let inner = ClientConnection::apply_hop_stealth_policy(&base, &inner, 1).unwrap();
+            assert_eq!(
+                inner,
+                crate::stealth::StealthConfig {
+                    enable_http3_masquerading: false,
+                    use_qpack_headers: false,
+                    ..base
+                }
             );
         }
     }
@@ -1125,6 +1148,7 @@ mod tests {
         let hop = ClientConnection::apply_hop_stealth_policy(
             &base,
             &qf_engine_types::HopPolicyOverrides::default(),
+            0,
         )
         .expect("hop projection");
         assert!(!hop.enable_http3_masquerading);
@@ -1146,7 +1170,7 @@ mod tests {
             enable_timing_obfuscation: Some(true),
         };
 
-        let resolved = ClientConnection::apply_hop_stealth_policy(&base, &policy)
+        let resolved = ClientConnection::apply_hop_stealth_policy(&base, &policy, 0)
             .expect("valid per-hop policy");
         assert_eq!(resolved.initial_browser, crate::stealth::BrowserProfile::Firefox);
         assert_eq!(resolved.initial_os, crate::stealth::OsProfile::Linux);

@@ -2018,7 +2018,7 @@ A circuit sends the tunnel through one or more relays to an exit. Every hop is a
 | `qkey_token_ref` | none | `env:NAME`, `file:PATH` or `keychain:service/account` (macOS) |
 | `role` | `exit` | `relay` for all hops except the last, which must be `exit` |
 | `connect_timeout_ms`, `idle_timeout_ms` | 10000, 30000 | Above 0 |
-| `policy.persona`, `policy.fec_mode`, `policy.enable_traffic_padding`, `policy.enable_timing_obfuscation` | inherit | Per-hop override. FEC is off on relay hops unless set |
+| `policy.persona`, `policy.fec_mode`, `policy.enable_traffic_padding`, `policy.enable_timing_obfuscation` | inherit | Per-hop override. FEC is off on relay hops unless set. Browser headers and cover requests exist only on the first hop, the only one an observer of the client can see |
 
 - Endpoints, QKey IDs and token references must be unique inside a circuit.
 - Tokens are resolved at runtime. They are never written to diagnostics or exports.
