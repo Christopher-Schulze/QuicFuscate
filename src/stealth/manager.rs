@@ -14,13 +14,6 @@ pub struct StealthManager {
     cover_targets: Option<CoverTargetRotator>,
     /// Cryptographic manager for key derivation.
     _crypto_manager: Arc<CryptoManager>,
-    /// Whether this connection migrates its UDP port for disguise (TODO-1056).
-    /// Enabled for `stealth`, `stealth_max`, and `dynamic`; off for `off` and
-    /// `performance` — speed profiles never move the path for camouflage.
-    disguise_migration_enabled: bool,
-    /// Next scheduled disguise migration instant (clock domain). Redrawn from
-    /// a uniform 120..=600 s window after every migration or real path change.
-    next_disguise_migration: Mutex<std::time::Instant>,
     /// Active probe detector
     probe_detector: Option<ActiveProbeDetector>,
     /// Flow shaper for jitter and dummy retransmits
@@ -120,13 +113,6 @@ impl StealthManager {
 
         let cover_targets = Self::cover_targets_for_config(&config);
 
-        let disguise_migration_enabled = matches!(
-            config.mode,
-            StealthMode::Stealth | StealthMode::StealthMax | StealthMode::Dynamic
-        );
-        let next_disguise_migration =
-            Mutex::new(clock.now() + Self::draw_disguise_migration_delay());
-
         let probe_detector = if config.dynamic_enabled
             || config.enable_traffic_padding
             || config.enable_timing_obfuscation
@@ -217,8 +203,6 @@ impl StealthManager {
             fingerprint,
             cover_targets,
             _crypto_manager: crypto_manager,
-            disguise_migration_enabled,
-            next_disguise_migration,
             probe_detector,
             flow_shaper,
             cover_traffic,
@@ -310,35 +294,6 @@ impl StealthManager {
         }
 
         debug!("Profile consistency check completed for {}/{}", expected_browser, expected_os);
-    }
-
-    /// Draws the next disguise-migration delay: a uniform 120..=600 s window
-    /// (TODO-1056). A new draw happens per connection and after every
-    /// migration — never a fixed cadence a classifier could lock onto.
-    fn draw_disguise_migration_delay() -> std::time::Duration {
-        let jitter_secs = crate::transport::rand::fast_rand_u64_uniform(481);
-        std::time::Duration::from_secs(120 + jitter_secs)
-    }
-
-    /// Whether the disguise migration timer has fired (TODO-1056).
-    ///
-    /// The caller performs the actual migration through the path API. Speed
-    /// profiles (`off`, `performance`) never report due — they do not move the
-    /// path for camouflage.
-    pub(crate) fn disguise_migration_due(&self) -> bool {
-        if !self.disguise_migration_enabled {
-            return false;
-        }
-        let next = self.next_disguise_migration.lock().unwrap_or_else(|p| p.into_inner());
-        self.clock.now() >= *next
-    }
-
-    /// Records that a disguise migration (or a real path change) happened and
-    /// draws the next migration instant (TODO-1056). Called on success and on
-    /// failure alike — a failed migration must not trigger a retry storm.
-    pub(crate) fn note_disguise_migration(&self) {
-        let next = self.clock.now() + Self::draw_disguise_migration_delay();
-        *self.next_disguise_migration.lock().unwrap_or_else(|p| p.into_inner()) = next;
     }
 
     /// Builds the shared wire byte ledger for a new connection (TODO-1052).
@@ -447,16 +402,6 @@ impl StealthManager {
     pub(crate) fn current_persona_name(&self) -> String {
         let fingerprint = self.current_fingerprint();
         format!("{:?}/{:?}", fingerprint.browser, fingerprint.os)
-    }
-
-    /// Returns the persona OS the frozen fingerprint claims (TODO-1057).
-    ///
-    /// The persona is stable for the lifetime of a connection — this is the
-    /// live source of truth for outer IP/UDP header shaping, including after
-    /// a disguise migration rebinds the client socket. `pub` because the
-    /// binary runtime loop lives in a separate crate.
-    pub fn persona_os(&self) -> OsProfile {
-        self.current_fingerprint().os
     }
 
     /// Applies the configured browser/OS persona's QUIC parameters to the

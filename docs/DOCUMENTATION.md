@@ -983,7 +983,7 @@ Served by `/telemetry`.
 | FEC loss | `quicfuscate_fec_observed_packets_total`, `quicfuscate_fec_observed_lost_packets_total`, `quicfuscate_fec_observed_loss_ppm`, `quicfuscate_fec_estimated_loss_ppm` | FEC |
 | FEC traffic | `quicfuscate_fec_source_*`, `quicfuscate_fec_repair_*`, `quicfuscate_fec_wire_overhead_sent_ppm`, `quicfuscate_fec_wire_overhead_received_ppm`, `quicfuscate_fec_decoded_packets_total`, `quicfuscate_fec_recovered_packets_total`, `quicfuscate_fec_recovered_payload_bytes_total` | FEC |
 | FEC decoder | `quicfuscate_fec_decoder_*`, `quicfuscate_fec_symbol_*_total`, `quicfuscate_fec_coding_failures_total`, `quicfuscate_datagram_path_mtu_drops_total` | FEC |
-| Wire budget | `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`, `quicfuscate_cover_ping_idle_keepalive_total`, `quicfuscate_maybenot_padding_budget_dropped_total`, `quicfuscate_disguise_migration_failures_total` | FEC |
+| Wire budget | `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`, `quicfuscate_cover_ping_idle_keepalive_total`, `quicfuscate_maybenot_padding_budget_dropped_total` | FEC |
 | Data AEAD | `quicfuscate_data_aead_backend_aegis_l_total` | congestion |
 | HTTP/3 and TUN | `quicfuscate_h3_*`, `quicfuscate_ip_*`, `quicfuscate_tun_*_rejects_total` | packets |
 | I/O | `quicfuscate_io_driver_*`, `quicfuscate_io_uring_*` | packets |
@@ -1678,17 +1678,6 @@ profile_slots = ["chrome@windows", "firefox@macos", "safari@ios"]
 
 The rotation worker, the cover refresh worker and the REALITY session cleanup belong to `StealthRuntimeOwner`. It needs a running Tokio runtime and fails to start without one. Shutdown cancels and joins all workers within 5 s, then aborts the rest.
 
-### Disguise Port Migration
-
-`stealth`, `Stealth MAX` and `dynamic` plan a change of the local UDP port at a random time between 120 and 600 s. The time is drawn again after each attempt. `off` and `performance` never do this. The handshake is not repeated.
-
-Only the standalone client implements it. It binds a new socket, starts QUIC path validation and keeps the old socket for rollback. A failure raises `quicfuscate_disguise_migration_failures_total`.
-
-Known limits:
-
-- By source reading, validation cannot succeed today. A response on the new port is labeled with the old local address, and the standby socket is not read. Expect a rollback (TODO-1116).
-- The destination connection ID stays the same, so an observer can link both ports (TODO-1086).
-
 ### Outer IP and UDP Header Shaping
 
 `src/stealth/outer_header.rs` sets socket options on the client UDP socket so that the outer header matches the persona OS.
@@ -1699,7 +1688,7 @@ Known limits:
 | macOS, Linux, Android | 64 | set |
 | iOS | 64 | cleared |
 
-- Only the standalone client applies it, at connect and after each port migration. The engine client does not (TODO-1085).
+- Only the standalone client applies it, at connect. The engine client does not (TODO-1085).
 - Linux and macOS support both options. On Windows none is applied (TODO-1111).
 - An unsupported option keeps the OS default, logs one warning per process and never breaks the connection.
 - The IPv4 ID field is not controlled.
@@ -2288,7 +2277,7 @@ These sizes are UDP payload sizes, not link MTUs. On a 1500-byte IPv4 link the l
 | `migration_cooldown_ms` | 750 | Minimum time between local migrations, at most 60000. `0` disables it |
 | `migration_probe_target` | `"previous-window"` | Recovery boundary after a port change. Alternative: `"reduced-window"` |
 
-`QuicFuscateConnection::migrate_connection(new_peer)` starts validation and returns a path ID. The active path changes only after a matching PATH_RESPONSE. Validation fails after 3 seconds, and only one can be pending.
+The client never changes its address on purpose: that would need a fresh connection ID per path (RFC 9000, section 9.5), and browsers do not do it on a healthy path. A new address comes from a NAT or a network change. The active path changes only after a matching PATH_RESPONSE. Validation fails after 3 seconds, and only one can be pending.
 
 - A changed IP address resets congestion control and RTT. A changed port keeps part of the window as configured.
 - ACKs and losses from the old path release in-flight bytes but do not change the new path's model.
@@ -2297,8 +2286,7 @@ These sizes are UDP payload sizes, not link MTUs. On a 1500-byte IPv4 link the l
 
 Limits today:
 
-- NEW_CONNECTION_ID and RETIRE_CONNECTION_ID are accepted but have no effect. The connection ID stays the same across paths, so an observer can link them. `enable_migration = false` does not block a locally started migration (TODO-1086).
-- The timed disguise migration of the standalone client labels packets on the new socket with the old path, so by source inspection its validation cannot succeed (TODO-1116).
+- NEW_CONNECTION_ID and RETIRE_CONNECTION_ID are accepted but have no effect. The connection ID stays the same after an address change, so an observer can link both addresses.
 
 ### Outer-Hop Fallback for Blocked UDP
 

@@ -307,55 +307,13 @@ mod stealth_coverage_tests {
         assert_eq!(rotator.targets(), ["cover-a.example", "cover-b.example"]);
     }
 
-    // =========================================================================
-    // TODO-1056: disguise migration timer (2-10 min draw, stealth modes only)
-    // =========================================================================
-
-    #[test]
-    fn disguise_migration_never_due_for_speed_profiles() {
-        use qf_common::time_source::test_support::ManualTimeSource;
-        for cfg in [StealthConfig::off(), StealthConfig::performance()] {
-            let clock =
-                ManualTimeSource::new(std::time::Instant::now(), std::time::SystemTime::now());
-            let _guard = crate::time_source::install_for_test(clock.clone());
-            let m = make_manager(cfg);
-            clock.advance(std::time::Duration::from_secs(3600));
-            assert!(!m.disguise_migration_due(), "speed profiles never migrate for disguise");
-        }
-    }
-
-    #[test]
-    fn disguise_migration_fires_once_per_draw_for_stealth() {
-        use qf_common::time_source::test_support::ManualTimeSource;
-        let clock = ManualTimeSource::new(std::time::Instant::now(), std::time::SystemTime::now());
-        let _guard = crate::time_source::install_for_test(clock.clone());
-        let m = make_manager(StealthConfig::stealth());
-
-        // Draw is uniform in [120, 600]: not due before the minimum, always due
-        // past the maximum.
-        clock.advance(std::time::Duration::from_secs(119));
-        assert!(!m.disguise_migration_due(), "draw never fires before 120 s");
-        clock.advance(std::time::Duration::from_secs(482));
-        assert!(m.disguise_migration_due(), "draw must fire by 601 s");
-
-        // Recording the migration redraws the window — the next attempt is at
-        // least 120 s away again (no retry storm, no fixed cadence).
-        m.note_disguise_migration();
-        assert!(!m.disguise_migration_due(), "redraw starts a fresh window");
-        clock.advance(std::time::Duration::from_secs(119));
-        assert!(!m.disguise_migration_due(), "redraw respects the 120 s floor");
-        clock.advance(std::time::Duration::from_secs(482));
-        assert!(m.disguise_migration_due(), "redraw fires again by 601 s");
-    }
-
     #[test]
     fn elapsed_rotation_interval_starts_no_handshake_and_keeps_persona() {
         use qf_common::time_source::test_support::ManualTimeSource;
         let clock = ManualTimeSource::new(std::time::Instant::now(), std::time::SystemTime::now());
         let _guard = crate::time_source::install_for_test(clock.clone());
         // stealth_max historically rotated on a 120 s timer — advancing far past
-        // it must change neither the persona nor the TLS profile name; the only
-        // due signal is the disguise migration draw (TODO-1056).
+        // it must change neither the persona nor the TLS profile name.
         let m = make_manager(StealthConfig::stealth_max());
         let persona_before = m.current_persona_name();
         let tls_before = m.runtime_tls_profile(None).name.clone();
@@ -364,7 +322,6 @@ mod stealth_coverage_tests {
 
         assert_eq!(m.current_persona_name(), persona_before, "no mid-session persona swap");
         assert_eq!(m.runtime_tls_profile(None).name, tls_before, "no new handshake material");
-        assert!(m.disguise_migration_due(), "the only due signal is the migration draw");
     }
 
     #[test]

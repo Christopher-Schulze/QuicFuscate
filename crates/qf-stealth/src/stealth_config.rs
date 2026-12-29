@@ -68,8 +68,7 @@ pub struct StealthConfig {
     pub enable_protocol_mimicry: bool,
     /// Enable fingerprint rotation for the NEXT session only (TODO-1056).
     /// The rotation worker advances the persona cursor a future dial reads;
-    /// no timer ever starts a new handshake mid-connection. Active-connection
-    /// disguise is the QUIC port migration draw, not persona rotation.
+    /// no timer ever starts a new handshake mid-connection.
     pub enable_fingerprint_rotation: bool,
     /// Fingerprint rotation mode: Fixed (no rotation), Slots (configured slots), All (all profiles).
     /// Applies to the next-session cursor only.

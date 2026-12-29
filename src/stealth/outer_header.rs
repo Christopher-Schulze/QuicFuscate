@@ -3,8 +3,7 @@
 //! The censor reads the *outer* IP header of the client link — TTL, the DF
 //! flag, and the IPv4 ID field are cheaper tells than the ClientHello. This
 //! module maps the frozen persona OS to socket options applied on the client
-//! UDP socket at connect time and after every disguise migration (TODO-1056),
-//! because a freshly bound socket forgets them.
+//! UDP socket at connect time.
 //!
 //! Inner-packet normalization (TCP window/flags, ICMP suppression on the
 //! server exit path) is unaffected — that is `fingerprint::PacketNormalizer`'s
@@ -40,7 +39,7 @@ type SocketFd = std::os::unix::io::RawFd;
 type SocketFd = std::os::windows::io::RawSocket;
 
 /// Whether the "unsupported sockopt" warning already fired. The spec asks for
-/// a single log line per process — repeated disguise migrations must not spam.
+/// a single log line per process.
 static OUTER_HEADER_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Socket-level outer header policy for one persona OS.
