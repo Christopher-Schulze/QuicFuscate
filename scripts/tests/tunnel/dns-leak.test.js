@@ -31,3 +31,14 @@ test.each(MODES)("$mode no name lookup reaches the link and the previous resolve
   await connection.stop();
   expect(await client.hostState()).toEqual(before);
 }));
+
+test("the name of a public DoH server is not looked up in the open, also with a kill switch", () => withNetwork(async (net) => {
+  const { server, client } = await net.standard();
+  const vpn = await net.startServer(server);
+  await server.serve([SERVER_ADDRESS], ANSWER.address);
+  const link = await client.capture(client.device, "port 53");
+  const connection = await net.connect(vpn, client, { doh: "https://dns.google/dns-query", args: ["--kill-switch"] });
+  expect(await client.resolver()).toBe("127.0.0.1");
+  expect(await link.stop()).toEqual([]);
+  await connection.stop();
+}));

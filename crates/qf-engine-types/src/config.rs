@@ -395,6 +395,9 @@ pub struct StealthSection {
     pub enable_doh: Option<bool>,
     /// DoH provider URL
     pub doh_provider: Option<String>,
+    /// Addresses of the DoH server. Needed in the stealth modes for a server that is not
+    /// one of the known public ones, because its name is never looked up.
+    pub doh_addresses: Option<Vec<std::net::IpAddr>>,
     /// Padding strategy / wire shape (legacy spellings collapse onto the
     /// TODO-1052 shapes: `persona-trace` or `fixed-cell`).
     pub padding_strategy: Option<String>,
@@ -701,6 +704,7 @@ impl StealthSection {
         set(&mut runtime.enable_doh, written.enable_doh);
         set(&mut runtime.reality_cover_targets, written.written_cover_targets());
         set(&mut runtime.doh_provider, written.doh_provider);
+        set(&mut runtime.doh_addresses, written.doh_addresses);
         set(&mut runtime.wire_cap_bytes_per_sec, written.wire_cap_bytes_per_sec);
         set(&mut runtime.wire_cap_bytes_per_burst, written.wire_cap_bytes_per_burst);
         runtime.maybenot_machine = written.maybenot_machine;
@@ -952,6 +956,9 @@ mod tests {
             }),
             ("stealth", "enable_doh = false", false, |c| c.enable_doh = false),
             ("stealth", "enable_doh = true", false, |c| c.enable_doh = true),
+            ("stealth", "doh_addresses = [\"192.0.2.1\"]", false, |c| {
+                c.doh_addresses = vec!["192.0.2.1".parse().unwrap()]
+            }),
             ("stealth", "doh_provider = \"https://doh.example/q\"", false, |c| {
                 c.doh_provider = "https://doh.example/q".to_string()
             }),

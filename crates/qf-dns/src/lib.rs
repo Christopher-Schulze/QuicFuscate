@@ -846,6 +846,8 @@ pub struct DnsProxyConfig {
     /// the DoH client's rustls config so the DoH ClientHello matches the
     /// tunnel persona fixture. `None` keeps the reqwest rustls default.
     pub doh_persona_ciphers: Option<Vec<u16>>,
+    /// Configured addresses of the DoH server, instead of a lookup of its name.
+    pub doh_addresses: Vec<std::net::IpAddr>,
     /// Cached shared DoH HTTP client (lazily initialized). Cloning the
     /// config clones the `Arc`, sharing the underlying connection pool.
     doh_client: Arc<parking_lot::Mutex<Option<reqwest::Client>>>,
@@ -859,18 +861,19 @@ impl DnsProxyConfig {
     /// no TLS persona. Stealth-aware callers use
     /// [`Self::for_client_endpoints_with_policy`].
     pub fn for_client_endpoints(doh_endpoints: Vec<String>) -> Result<Self, DnsProxyError> {
-        Self::for_client_endpoints_with_policy(doh_endpoints, true, None)
+        Self::for_client_endpoints_with_policy(doh_endpoints, Vec::new(), true, None)
     }
 
     /// Build a client-side DoH configuration under an explicit cleartext
     /// policy (TODO-1058).
     ///
-    /// `allow_udp_fallback=false` forbids any UDP/53 upstream exchange — a
-    /// DoH failure surfaces as SERVFAIL, not a cleartext query.
+    /// `allow_udp_fallback=false` forbids any clear DNS query: a DoH failure
+    /// surfaces as SERVFAIL, and the name of the DoH server is never looked up.
     /// `persona_ciphers` carries the tunnel persona's TLS cipher list
     /// (`TlsProfile::cipher_suites`) so the DoH ClientHello matches it.
     pub fn for_client_endpoints_with_policy(
         doh_endpoints: Vec<String>,
+        doh_addresses: Vec<std::net::IpAddr>,
         allow_udp_fallback: bool,
         persona_ciphers: Option<Vec<u16>>,
     ) -> Result<Self, DnsProxyError> {
@@ -887,6 +890,7 @@ impl DnsProxyConfig {
             admission: DnsAdmissionConfig::client_default(),
             allow_udp_fallback,
             doh_persona_ciphers: persona_ciphers,
+            doh_addresses,
             doh_client: Arc::new(parking_lot::Mutex::new(None)),
         };
         config.prepare_doh_client()?;
@@ -901,6 +905,8 @@ impl DnsProxyConfig {
     pub fn prepare_doh_client(&self) -> Result<(), DnsProxyError> {
         let client = build_doh_client_for_endpoints(
             &self.doh_endpoints,
+            &self.doh_addresses,
+            self.allow_udp_fallback,
             self.doh_persona_ciphers.as_deref(),
         )?;
         *self.doh_client.lock() = Some(client);
@@ -921,6 +927,8 @@ impl DnsProxyConfig {
         }
         let client = build_doh_client_for_endpoints(
             &self.doh_endpoints,
+            &self.doh_addresses,
+            self.allow_udp_fallback,
             self.doh_persona_ciphers.as_deref(),
         )?;
         *guard = Some(client.clone());
@@ -944,6 +952,7 @@ impl Default for DnsProxyConfig {
             admission: DnsAdmissionConfig::server_default(),
             allow_udp_fallback: true,
             doh_persona_ciphers: None,
+            doh_addresses: Vec::new(),
             doh_client: Arc::new(parking_lot::Mutex::new(None)),
         }
     }

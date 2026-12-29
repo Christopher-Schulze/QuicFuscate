@@ -92,6 +92,8 @@ pub struct StealthConfig {
     pub enable_doh: bool,
     /// DoH provider endpoint URL (e.g. Cloudflare DNS JSON API).
     pub doh_provider: String,
+    /// Addresses of the DoH server, so that its name needs no lookup.
+    pub doh_addresses: Vec<std::net::IpAddr>,
     /// Enable real-time rate choke (token/leaky bucket) to smooth observable bitrate.
     pub enable_realtime_choke: bool,
     /// Target bitrate for choke in Mbps (0 = disabled).
@@ -185,6 +187,7 @@ impl StealthConfig {
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: true,
             doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
+            doh_addresses: Vec::new(),
             // Real-time choke: light smoothing in Stealth (disabled by default to avoid perf hits)
             enable_realtime_choke: false,
             choke_target_mbps: 0,
@@ -227,6 +230,7 @@ impl StealthConfig {
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: true,
             doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
+            doh_addresses: Vec::new(),
             enable_realtime_choke: false,
             choke_target_mbps: 0,
             choke_burst_ms: 0,
@@ -308,6 +312,7 @@ impl StealthConfig {
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: false,
             doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
+            doh_addresses: Vec::new(),
             enable_realtime_choke: false,
             choke_target_mbps: 0,
             choke_burst_ms: 0,
@@ -342,6 +347,7 @@ impl StealthConfig {
             fingerprint_rotation_profiles: Vec::new(),
             enable_doh: false,
             doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
+            doh_addresses: Vec::new(),
             enable_realtime_choke: false,
             choke_target_mbps: 0,
             choke_burst_ms: 0,
@@ -387,6 +393,7 @@ impl StealthConfig {
             // DNS over HTTPS: ON in Performance per spec (Cloudflare)
             enable_doh: true,
             doh_provider: DEFAULT_DOH_PROVIDER.to_string(),
+            doh_addresses: Vec::new(),
             // Real-time choke disabled for Performance
             enable_realtime_choke: false,
             choke_target_mbps: 0,

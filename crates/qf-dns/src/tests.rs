@@ -672,6 +672,7 @@ async fn test_doh_client_is_cached_and_shared() {
         admission: DnsAdmissionConfig::client_default(),
         allow_udp_fallback: true,
         doh_persona_ciphers: None,
+        doh_addresses: Vec::new(),
         doh_client: Arc::new(parking_lot::Mutex::new(None)),
     };
     // Before first call: cache is empty.
@@ -808,6 +809,7 @@ fn test_persona_cipher_list_rejects_unmappable_suites() {
 fn test_client_policy_constructor_carries_stealth_flags() {
     let config = DnsProxyConfig::for_client_endpoints_with_policy(
         vec!["https://127.0.0.1/dns-query".to_string()],
+        Vec::new(),
         false,
         Some(vec![0x1301, 0x1302, 0x1303]),
     )
@@ -815,6 +817,29 @@ fn test_client_policy_constructor_carries_stealth_flags() {
     assert!(!config.allow_udp_fallback);
     assert_eq!(config.doh_persona_ciphers, Some(vec![0x1301, 0x1302, 0x1303]));
     assert!(config.doh_client_inner(), "persona client must build at prepare time");
+}
+
+/// A stealth client must not reveal its DoH server by an open DNS query. The names
+/// below do not exist, so any lookup would fail the last case.
+#[test]
+fn a_stealth_client_never_looks_up_the_name_of_its_doh_server() {
+    let build = |endpoint: &str, addresses: &[&str]| {
+        DnsProxyConfig::for_client_endpoints_with_policy(
+            vec![endpoint.to_string()],
+            addresses.iter().map(|address| address.parse().unwrap()).collect(),
+            false,
+            None,
+        )
+    };
+    for public in ["cloudflare-dns.com", "dns.google", "dns.quad9.net"] {
+        build(&format!("https://{public}/dns-query"), &[]).expect(public);
+    }
+    let error = build("https://doh.invalid/dns-query", &[])
+        .map(|_| ())
+        .expect_err("no address")
+        .to_string();
+    assert!(error.contains("stealth.doh_addresses"), "{error}");
+    build("https://doh.invalid/dns-query", &["192.0.2.1", "2001:db8::1"]).expect("configured");
 }
 
 // ---- TODO-1064: HTTPS-record ECH extraction ----

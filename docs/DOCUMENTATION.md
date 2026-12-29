@@ -1368,7 +1368,7 @@ sudo tcpdump -ni eth0 port 53                                # must stay silent
 |---------|---------------|
 | Queries on the uplink | `--split-tunnel` is set, or a program uses a DNS server in the local network. `--kill-switch` blocks port 53 outside the tunnel on Linux and macOS |
 | All names fail | The DoH endpoint is not reachable. Check routes and `--doh-provider` |
-| Start fails with `could not resolve DoH endpoint host` | Use a DoH address without a host name, see [Client DNS Proxy](#client-dns-proxy) |
+| Start fails with `would send an open DNS query outside the tunnel` or `could not resolve DoH endpoint host` | Write the addresses of the DoH server to `stealth.doh_addresses`, see [Client DNS Proxy](#client-dns-proxy) |
 | `DNS proxy bind 127.0.0.1:53` | Another local DNS server uses the port. Stop it or use `--disable-doh` |
 | Resolver wrong after a crash | Start and stop the client once. If it reports a conflict, compare `/etc/resolv.conf` with `/etc/resolv.conf.quicfuscate.bak` and restore it by hand |
 
@@ -2720,8 +2720,8 @@ An embedded server sets `ipv6_server_ip`, `ipv6_pool_start` and `ipv6_pool_end` 
 
 With `client --tun` and without `--disable-doh`, the client starts a DNS proxy on `127.0.0.1:53` and, if possible, `[::1]:53`. It sends queries to the DoH endpoint and sets the system resolver to the proxy.
 
-- The host name of the DoH endpoint is resolved before the tunnel is up, with the normal system resolver. This lookup is visible outside the tunnel.
-- **Limitation:** with the kill switch on, by flag or by file, this lookup is blocked, so the start fails with `could not resolve DoH endpoint host` and the host stays blocked until cleanup (TODO-1107). Use an endpoint with an IP address, for example `--doh-provider https://1.1.1.1/dns-query`.
+- The addresses of the DoH servers of Cloudflare, Google and Quad9 are built in. For another server write them to `stealth.doh_addresses`, for example `["192.0.2.1"]`, or use a URL with an IP address.
+- The stealth modes never look up the name of a DoH server, because that is an open DNS query outside the tunnel. Without addresses the start fails and names the key. `off` and `performance` use the system resolver.
 - If DoH fails, the answer is SERVFAIL. The proxy never falls back to plain DNS, in any stealth mode.
 - DoH requests use the tunnel like all other traffic. With `--split-tunnel` they leave outside, and with the kill switch on they fail.
 - Only HTTPS URLs without credentials or fragment are accepted. Redirects are not followed. One query may take 5 seconds.

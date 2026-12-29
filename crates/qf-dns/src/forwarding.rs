@@ -127,6 +127,57 @@ pub fn build_doh_client() -> Result<reqwest::Client, DnsProxyError> {
         .map_err(|e| DnsProxyError::DohError(format!("HTTP client build failed: {e}")))
 }
 
+/// Addresses of public DoH servers, confirmed with their certificates on 2026-12-29.
+fn public_doh_addresses(host: &str) -> &'static [&'static str] {
+    match host {
+        "cloudflare-dns.com" => {
+            &["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]
+        }
+        "dns.google" => &["8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"],
+        "dns.quad9.net" => &["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"],
+        _ => &[],
+    }
+}
+
+/// Addresses for a DoH host name: the configured ones, else the known ones of a public
+/// server, else those of the system resolver. The last one is a clear DNS query outside
+/// the tunnel, so it needs permission.
+fn doh_addresses(
+    host: &str,
+    port: u16,
+    configured: &[std::net::IpAddr],
+    allow_system_lookup: bool,
+) -> Result<Vec<SocketAddr>, DnsProxyError> {
+    let known: Vec<std::net::IpAddr> = if configured.is_empty() {
+        public_doh_addresses(host).iter().filter_map(|address| address.parse().ok()).collect()
+    } else {
+        configured.to_vec()
+    };
+    if !known.is_empty() {
+        return Ok(known.into_iter().map(|address| SocketAddr::new(address, port)).collect());
+    }
+    if !allow_system_lookup {
+        return Err(DnsProxyError::ConfigError(format!(
+            "looking up the DoH server {host:?} would send an open DNS query outside the tunnel; \
+             write its addresses to stealth.doh_addresses"
+        )));
+    }
+    let addresses: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|error| {
+            DnsProxyError::ConfigError(format!(
+                "could not resolve DoH endpoint host {host:?}: {error}"
+            ))
+        })?
+        .collect();
+    if addresses.is_empty() {
+        return Err(DnsProxyError::ConfigError(format!(
+            "DoH endpoint host resolved to no addresses: {host}"
+        )));
+    }
+    Ok(addresses)
+}
+
 /// Build a DoH client with static resolution overrides for each endpoint.
 ///
 /// The overrides are deliberately resolved synchronously before a client-side
@@ -141,6 +192,8 @@ pub fn build_doh_client() -> Result<reqwest::Client, DnsProxyError> {
 /// is a QUIC advertisement that no honest TCP-TLS client sends.
 pub fn build_doh_client_for_endpoints(
     endpoints: &[String],
+    addresses: &[std::net::IpAddr],
+    allow_system_lookup: bool,
     persona_ciphers: Option<&[u16]>,
 ) -> Result<reqwest::Client, DnsProxyError> {
     if endpoints.is_empty() {
@@ -188,19 +241,7 @@ pub fn build_doh_client_for_endpoints(
         if host.parse::<std::net::IpAddr>().is_ok() {
             continue;
         }
-        let addresses: Vec<SocketAddr> = (host, port)
-            .to_socket_addrs()
-            .map_err(|error| {
-                DnsProxyError::ConfigError(format!(
-                    "could not resolve DoH endpoint host {host:?}: {error}"
-                ))
-            })?
-            .collect();
-        if addresses.is_empty() {
-            return Err(DnsProxyError::ConfigError(format!(
-                "DoH endpoint host resolved to no addresses: {host}"
-            )));
-        }
+        let addresses = doh_addresses(host, port, addresses, allow_system_lookup)?;
         builder = builder.resolve_to_addrs(host, &addresses);
     }
 

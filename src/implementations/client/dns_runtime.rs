@@ -47,6 +47,7 @@ impl ClientDnsRuntime {
         let (allow_udp_fallback, persona_ciphers) = stealth_dns_policy(stealth)?;
         Self::prepare_endpoint_with_policy(
             &stealth.doh_provider,
+            stealth.doh_addresses.clone(),
             allow_udp_fallback,
             persona_ciphers,
         )
@@ -58,13 +59,14 @@ impl ClientDnsRuntime {
     /// TLS persona. Stealth-aware callers use
     /// [`Self::prepare_endpoint_with_policy`].
     pub fn prepare_endpoint(endpoint: &str) -> Result<DnsProxyConfig, EngineError> {
-        Self::prepare_endpoint_with_policy(endpoint, true, None)
+        Self::prepare_endpoint_with_policy(endpoint, Vec::new(), true, None)
     }
 
     /// Resolve and pin one DoH endpoint under an explicit cleartext policy
     /// and optional persona cipher list (TODO-1058).
     pub fn prepare_endpoint_with_policy(
         endpoint: &str,
+        addresses: Vec<IpAddr>,
         allow_udp_fallback: bool,
         persona_ciphers: Option<Vec<u16>>,
     ) -> Result<DnsProxyConfig, EngineError> {
@@ -76,6 +78,7 @@ impl ClientDnsRuntime {
         }
         DnsProxyConfig::for_client_endpoints_with_policy(
             vec![endpoint.to_string()],
+            addresses,
             allow_udp_fallback,
             persona_ciphers,
         )

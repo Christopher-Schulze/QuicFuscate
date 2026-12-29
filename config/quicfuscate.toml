@@ -264,6 +264,9 @@ mode = "dynamic"
 # - "https://dns.quad9.net/dns-query" (privacy-focused)
 # - "https://dns.google/dns-query"
 # doh_provider = "https://cloudflare-dns.com/dns-query"
+# Addresses of a DoH server that is not in the list above. Its name is never looked up
+# in the stealth modes, because that query would be visible outside the tunnel.
+# doh_addresses = ["192.0.2.1"]
 
 # Wire shape configuration (TODO-1052): one shared byte budget pays for
 # padding, cover, and FEC repairs. Shape options:
