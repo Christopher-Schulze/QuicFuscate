@@ -22,6 +22,8 @@ test.skipIf(LINUX && ROOT)("a required memory lock fails before the TLS identity
   rmSync(join(directory.path, "server.key"));
   /** @param {boolean} required */
   const start = (required) => refusedServer(directory.path, {
+    // Some hosts let users lock enough memory for a small server.
+    ...(LINUX ? { lockedKiB: 64 } : {}),
     config: `[engine]\nmode = "server"\n\n[security]\nlock_memory = ${required}\nmemory_lock_failure_policy = "fail-closed"\n`,
   });
   const identityFailure = await start(false);

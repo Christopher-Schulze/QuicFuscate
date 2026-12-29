@@ -198,7 +198,7 @@ function productEnvironment(directory) {
  * @param {boolean} [echo]
  */
 export function startProduct(directory, [name, ...args], env = {}, echo = false) {
-  return new OwnedProcess([executable(name), ...args], { cwd: directory, echo, env: { ...productEnvironment(directory), ...env } });
+  return new OwnedProcess([...(name === "bash" ? [name] : [executable(name)]), ...args], { cwd: directory, echo, env: { ...productEnvironment(directory), ...env } });
 }
 
 /**
@@ -363,7 +363,7 @@ export function parseMetrics(text) {
 /** Startup settings without process-wide memory locking, which unprivileged hosts refuse. @param {number} [graceMs] */
 export const serverConfig = (graceMs = 1000) => `[engine]\nmode = "server"\nshutdown_timeout_ms = ${graceMs}\n\n[security]\nlock_memory = false\n`;
 
-/** @typedef {{ config?: string, env?: Record<string, string>, webPort?: number, password?: string, echo?: boolean }} ServerOptions */
+/** @typedef {{ config?: string, env?: Record<string, string>, webPort?: number, password?: string, echo?: boolean, lockedKiB?: number }} ServerOptions `lockedKiB` limits the memory that the server may lock */
 
 /**
  * Prepare the directory and the command line of a loopback server. Existing files of a restart are kept.
@@ -399,7 +399,9 @@ async function serverLaunch(directory, { config = serverConfig(), env = {}, webP
  */
 export async function refusedServer(directory, options = {}) {
   const { command, env } = await serverLaunch(directory, options);
-  const { code, output } = await runProduct(directory, command, env);
+  const [name, ...args] = command;
+  const limited = options.lockedKiB === undefined ? command : ["bash", "-c", 'ulimit -l "$0" && exec "$@"', String(options.lockedKiB), executable(name), ...args];
+  const { code, output } = await runProduct(directory, limited, env);
   if (code === 0) throw new Error(`server ended successfully instead of refusing to start\n${output}`);
   return output;
 }
