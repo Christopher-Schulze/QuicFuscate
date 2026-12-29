@@ -25,6 +25,7 @@ const TRACKED = [
 const IGNORED = [
   [/^AGENTS\.md$|(?:^|\/)\.(?:claude|opencode)\//, "local agent configuration"],
   [/^docs\/todo(?:\.md$|\/)/, "private register"],
+  [/^rust-analyzer\.toml$|^\.(?:vscode|idea)\//, "local editor settings"],
   [/^docs\/profiling\//, "profiling evidence"],
   [/(?:^|\/)target\//, "cargo output"],
   [/(?:^|\/)node_modules\//, "javascript dependencies"],

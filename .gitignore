@@ -89,6 +89,7 @@ docs/context.md
 
 # IDE/editor (future-proof)
 .vscode/
+/rust-analyzer.toml
 .idea/
 .claude/
 

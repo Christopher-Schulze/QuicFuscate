@@ -467,6 +467,44 @@ fn traffic_analysis_chaff_is_congestion_deferred_exact_sized_and_sequential() {
 }
 
 #[test]
+fn an_exhausted_wire_budget_neither_stops_nor_reshapes_the_defense() {
+    let mut pair = bench_paired_1rtt_connections();
+    let trace = qf_stealth::wire_budget::persona_trace(
+        qf_stealth::transport_params::EngineFamily::Chromium,
+    );
+    let ledger = |cap| {
+        let budget = qf_stealth::WireBudget {
+            cap_bytes_per_sec: cap,
+            cap_bytes_per_burst: cap,
+            shape: qf_stealth::WireShape::PersonaTrace,
+        };
+        // Quiet for a minute, so the browser trace has a packet due as well.
+        let start = Instant::now() - Duration::from_secs(60);
+        Some(qf_stealth::BudgetLedger::new(budget, Some(trace.clone()), 1200, start))
+    };
+    pair.client.set_wire_ledger(ledger(1 << 20));
+    assert!(pair.client.cover_ping_due().is_some());
+
+    enable_test_traffic_analysis(
+        &mut pair.client,
+        crate::transport::config::TrafficAnalysisDefense::ConstantRate,
+        100,
+        1200,
+    );
+    pair.client.set_wire_ledger(ledger(1 << 20));
+    assert_eq!(pair.client.cover_ping_due(), None);
+
+    pair.client.set_wire_ledger(ledger(0));
+    let mut packet = [0u8; 1500];
+    for _ in 0..5 {
+        let deadline = pair.client.traffic_analysis_deadline().expect("chaff deadline");
+        pair.client.on_traffic_analysis_timeout(deadline);
+        let (length, _) = pair.client.send(&mut packet).expect("chaff");
+        assert_eq!(length, 1200);
+    }
+}
+
+#[test]
 fn admitted_batch_emits_one_due_chaff_slot() {
     let mut pair = bench_paired_1rtt_connections();
     let deadline = enable_test_traffic_analysis(

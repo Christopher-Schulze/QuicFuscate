@@ -1673,7 +1673,7 @@ This is a separate, stronger and costly defense in `[transport.traffic_analysis]
 - Real data, ACKs, control, recovery and MTU probes always go first and use up a due slot. Missed slots are not repeated in a burst.
 - Only STREAM and DATAGRAM traffic keeps the scheduler active. After `idle_timeout_ms` it ramps down. Real traffic starts it again.
 - At most one chaff packet waits. Congestion delays it.
-- When a wire ledger exists, chaff is paid from it and waits if the budget is empty. The padding of real packets is not charged.
+- Rate and size of the defense are its own budget. The wire ledger neither pays nor limits it, and the persona cover PING stays silent while a defense is active.
 - The estimated maximum rate is logged when a policy is enabled.
 
 `[transport.qkey_traffic_analysis_ceiling]` limits what a QKey may request. A request has no effect until the encrypted bearer authentication succeeds. `[transport.intelligent_traffic_analysis_ceiling]` is parsed and validated, but no production code raises the level during a connection.

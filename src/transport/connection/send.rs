@@ -746,28 +746,17 @@ impl Connection {
                 let avail = out.len().saturating_sub(off + 1 + tag_reserve);
                 let needed = (chaff_size as usize).saturating_sub(off + 1 + tag_reserve);
                 let pad_len = needed.min(avail);
-                // TODO-1052: a chaff packet is cover-class spend - the
-                // ledger pays the whole wire image (header + PING + pad +
-                // tag) before it is emitted. A denied chaff stays pending
-                // for the next slot; it is never sent over the cap.
-                let wire_len = (off + 1 + pad_len + tag_reserve) as u64;
-                if self.can_stage_wire_spend(
-                    wire_len,
-                    self.admitted_batch_wire_reserved.saturating_add(staged_wire_spend),
-                    now,
-                ) {
-                    use crate::transport::Frame;
-                    let ping = Frame::Ping { mtu_probe: None };
-                    off += crate::transport::frames::to_bytes(&ping, &mut out[off..])?;
-                    wrote_ack_eliciting = true;
-                    emitted_chaff = true;
-                    packet_contents.control = true;
-                    if self.wire_ledger.is_some() {
-                        staged_wire_spend = staged_wire_spend.saturating_add(wire_len);
-                    }
-                    if pad_len > 0 {
-                        off += crate::transport::frames::write_padding(pad_len, &mut out[off..])?;
-                    }
+                // The operator chose rate and size of this defense, and the
+                // scheduler never exceeds them. The wire ledger must not cut
+                // it: a gap or an odd size is what the defense prevents.
+                use crate::transport::Frame;
+                let ping = Frame::Ping { mtu_probe: None };
+                off += crate::transport::frames::to_bytes(&ping, &mut out[off..])?;
+                wrote_ack_eliciting = true;
+                emitted_chaff = true;
+                packet_contents.control = true;
+                if pad_len > 0 {
+                    off += crate::transport::frames::write_padding(pad_len, &mut out[off..])?;
                 }
             }
         }
@@ -1259,8 +1248,12 @@ impl Connection {
     /// length the PING datagram must be padded to - the caller pads via
     /// `set_short_header_pad_target` - or `None` to stay silent. Ledgerless
     /// connections (`off`/`performance`) have no trace and never answer
-    /// `Some`.
+    /// `Some`. A traffic-analysis defense owns sizes and rhythm alone, so the
+    /// trace stays silent next to it.
     pub(crate) fn cover_ping_due(&mut self) -> Option<u64> {
+        if self.config.traffic_analysis_defense != TrafficAnalysisDefense::Off {
+            return None;
+        }
         self.wire_ledger.as_mut()?.cover_ping_due(self.clock.now())
     }
 
