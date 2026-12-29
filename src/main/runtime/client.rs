@@ -1105,6 +1105,15 @@ pub(super) async fn run_client(
                             break ExitReason::RemoteClosed(conn.conn.error().cloned());
                         }
                     }
+                    // Usually an ICMP message, which anyone can forge and a restarting
+                    // server causes for a moment. While connecting it means that nobody
+                    // answers; later the idle timeout decides.
+                    Err(e)
+                        if conn.conn.is_established()
+                            && !quicfuscate::transport::is_socket_gone(&e) =>
+                    {
+                        log::debug!("socket reported a network error: {e}");
+                    }
                     Err(e) => {
                         error!("Failed to read from socket: {}", e);
                         break ExitReason::SocketError(e.to_string());

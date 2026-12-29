@@ -145,6 +145,20 @@ test("the tunnel follows a new default gateway and restores its own routes", () 
   expect(await client.hostState()).toEqual({ ...before, ipv4: before.ipv4.replace(`via ${GATEWAY} `, `via ${next} `) });
 }));
 
+test("an unreachable message of the network does not end a running tunnel", () => withNetwork(async (net) => {
+  const { server, client, connection } = await net.tunnel();
+  // What a restarting server or a forged packet causes: every datagram is answered with "port unreachable".
+  const table = ["inet", "blocked"];
+  await server.run(["nft", "add", "table", ...table]);
+  await server.run(["nft", "add", "chain", ...table, "input", "{ type filter hook input priority -10 ; }"]);
+  await server.run(["nft", "add", "rule", ...table, "input", "udp", "dport", "4433", "counter", "reject", "with", "icmpx", "type", "port-unreachable"]);
+  expect((await client.ping(`${TUNNEL.v4}.1`)).loss).toBe(1);
+  expect((await server.run(["nft", "list", "table", ...table])).output).not.toContain("packets 0 ");
+  expect(connection.process.ended).toBe(false);
+  await server.run(["nft", "delete", "table", ...table]);
+  await waitFor("traffic after the interruption", async () => (await client.ping(`${TUNNEL.v4}.1`)).loss === 0, { timeout: 15_000, needs: [connection.process] });
+}));
+
 test("a second full tunnel on the same host is refused and does not disturb the first", () => withNetwork(async (net) => {
   const { client, vpn, connection } = await net.tunnel();
   const connected = await client.hostState();
