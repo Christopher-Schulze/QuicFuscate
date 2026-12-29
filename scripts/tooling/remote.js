@@ -1,11 +1,106 @@
 // Runs a tooling command on another machine over SSH, so Linux builds and tests do not load this one.
 // Everything lives in one owned directory there, including the Rust toolchain and all caches.
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { UsageError, CheckFailure } from "./errors.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
-/** Relative to the remote home directory. The only path this module ever writes to or deletes. */
-const REMOTE_DIRECTORY = "quicfuscate-remote";
 const SAFE_ARGUMENT = /^[A-Za-z0-9_.:=/@-]+$/;
+const RUN_TOKEN = /^[a-f0-9]{64}$/;
+
+/** @typedef {{token: string, fresh: boolean}} Workspace */
+
+/** A second checkout, host or explicitly named session cannot claim this run.
+ * @param {string} host @param {boolean} clean
+ */
+export function workspace(host, clean) {
+  const cache = join(process.env.QF_CACHE ?? join(homedir(), ".cache", "quicfuscate"), "remote");
+  const key = JSON.stringify([REPO_ROOT, host, process.env.QF_REMOTE_RUN ?? ""]);
+  const receipt = join(cache, createHash("sha256").update(key).digest("hex"));
+  const previous = lstatSync(receipt, { throwIfNoEntry: false });
+  if (previous && (!previous.isFile() || previous.nlink !== 1 || previous.size !== 64)) {
+    throw new CheckFailure([`invalid remote workspace receipt: ${receipt}`]);
+  }
+  if (clean && !previous) throw new CheckFailure([`no workspace receipt for ${host} in this checkout`]);
+  const token = previous ? readFileSync(receipt, "utf8") : randomBytes(32).toString("hex");
+  if (!RUN_TOKEN.test(token)) throw new CheckFailure([`invalid remote workspace token: ${receipt}`]);
+  if (!previous) {
+    mkdirSync(cache, { recursive: true, mode: 0o700 });
+    writeFileSync(receipt, token, { flag: "wx", mode: 0o600 });
+  }
+  return {
+    token, fresh: !previous,
+    release() {
+      if (readFileSync(receipt, "utf8") !== token) throw new CheckFailure(["remote receipt changed during cleanup"]);
+      unlinkSync(receipt);
+    },
+  };
+}
+
+/** Lock the directory itself. A replaced directory must fail even after waiting for the old lock.
+ * @param {Workspace} run @param {boolean} clean
+ */
+function claim({ token, fresh }, clean) {
+  if (!RUN_TOKEN.test(token) || (fresh && clean)) throw new UsageError("invalid remote workspace");
+  return [
+    "set -eu",
+    "umask 077",
+    'parent="$HOME/TESTING"',
+    `base="$parent/qf-${token.slice(0, 32)}"`,
+    'conflict() { printf "Remote workspace conflict: %s (%s)\\n" "$base" "$1" >&2; exit 75; }',
+    ...(fresh ? ['mkdir -p "$parent"'] : []),
+    '[ "$(realpath -e "$parent")" = "$parent" ] && [ -O "$parent" ] || conflict parent',
+    ...(fresh ? ['mkdir -m 700 "$base" || conflict collision'] : []),
+    '[ -d "$base" ] && [ ! -L "$base" ] || conflict directory',
+    'exec 9<"$base"',
+    clean ? 'flock -n 9 || conflict busy' : 'flock -w 600 9 || conflict timeout',
+    'identity=$(stat -Lc "%d-%i-%u-%a" /proc/self/fd/9)',
+    'verify() { [ "$(stat -c "%d-%i-%u-%a" "$base")" = "$identity" ] && [ -O "$base" ] && [ "${identity##*-}" = 700 ] || conflict identity; }',
+    'verify',
+    'read -r boot </proc/sys/kernel/random/boot_id',
+    `owner="$base/.owner-${token.slice(32)}-$identity-$boot"`,
+    ...(fresh ? ['mkdir "$owner"'] : []),
+    '[ -d "$owner" ] && [ ! -L "$owner" ] && [ -O "$owner" ] || conflict owner',
+    'for dir in source incoming tmp cache cargo rustup source/target; do [ ! -L "$base/$dir" ] || conflict "$dir"; done',
+    'printf "Workspace %s (%s, boot %s)\\n" "$base" "$identity" "$boot" >&2',
+    ...(fresh ? [] : [CHECK_CONSUMERS, 'verify']),
+  ];
+}
+
+// One procfs pass before reusing or removing a workspace, including commands with relative paths.
+const CHECK_CONSUMERS = `QF_WORKSPACE="$base" bun -e '
+      import { readdirSync, readlinkSync, readFileSync } from "node:fs";
+      const base = process.env.QF_WORKSPACE;
+      for (const pid of readdirSync("/proc")) {
+        if (!/^[0-9]+$/.test(pid)) continue;
+        for (const name of ["cwd", "exe", "cmdline"]) {
+          const entry = "/proc/" + pid + "/" + name;
+          let value;
+          try { value = name === "cmdline" ? readFileSync(entry, "utf8") : readlinkSync(entry); }
+          catch (error) {
+            if (["ENOENT", "EACCES", "EPERM"].includes(error.code)) continue;
+            throw error;
+          }
+          if (value === base || value.includes(base + "/") || value.includes(base + "\\0")) {
+            throw Error("workspace in use by PID " + pid);
+          }
+        }
+      }' || conflict consumer`;
+
+/** @param {Workspace} run */
+export function cleanupScript(run) {
+  return [
+    ...claim(run, true),
+    'namespaces=$(ip netns list)',
+    'if printf "%s\\n" "$namespaces" | grep -q "^qf"; then conflict namespace; fi',
+    'verify',
+    // Root tests may have created private directories. Choose the removal mode before changing anything.
+    'if [ -d "$owner/privileged" ]; then sudo -n rm -r --one-file-system -- "$base"; else rm -r --one-file-system -- "$base"; fi',
+    '[ ! -e "$base" ] && [ ! -L "$base" ] || conflict residue',
+  ].join("\n");
+}
 
 /** @param {string | undefined} host @returns {string} */
 function remoteHost(host = process.env.QF_REMOTE) {
@@ -15,31 +110,34 @@ function remoteHost(host = process.env.QF_REMOTE) {
   return host;
 }
 
+/** @param {string[]} args */
+function validateCommand(args) {
+  const unsafe = args.find((argument) => !SAFE_ARGUMENT.test(argument));
+  if (unsafe !== undefined) throw new UsageError(`argument is not allowed for a remote run: ${unsafe}`);
+}
+
 /**
  * The remote shell script for one run. Arguments are restricted, so nothing needs quoting.
  * @param {string[]} args
  * @param {boolean} root
+ * @param {Workspace} run
  */
-export function remoteScript(args, root) {
-  const unsafe = args.find((argument) => !SAFE_ARGUMENT.test(argument));
-  if (unsafe !== undefined) throw new UsageError(`argument is not allowed for a remote run: ${unsafe}`);
+export function remoteScript(args, root, run) {
+  validateCommand(args);
   const environment = [
     'HOME="$HOME"', 'CARGO_HOME="$base/cargo"', 'RUSTUP_HOME="$base/rustup"', "RUSTUP_AUTO_INSTALL=1", 'QF_CACHE="$base/cache"', 'TMPDIR="$base/tmp"',
     'PATH="$HOME/.cargo/bin:$PATH"', "CARGO_BUILD_JOBS=1", "CARGO_INCREMENTAL=0",
   ].join(" ");
   return [
-    "set -eu",
-    `base="$HOME/${REMOTE_DIRECTORY}"`,
+    ...claim(run, false),
     'mkdir -p "$base/source" "$base/incoming" "$base/tmp"',
-    // Two runs share this directory, so the second one waits, but never without an end.
-    'exec 9>>"$base/lock"',
-    'flock -w 600 9 || { echo "another remote run is still active after 600 s" >&2; exit 75; }',
     // Replace only files whose content changed. Cargo rebuilds by modification time, so touching every file
     // would compile the whole workspace again. The build output stays.
     'find "$base/incoming" -mindepth 1 -delete',
     'tar -xf - -C "$base/incoming"',
     'rsync -rlpc --delete --exclude=/target "$base/incoming/" "$base/source/"',
     'cd "$base/source"',
+    ...(root ? ['mkdir -p "$owner/privileged"'] : []),
     // Only the inner runner knows when a build ends and full-speed measurement starts.
     `${root ? "sudo -n " : ""}env ${environment} "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&-`,
   ].join("\n");
@@ -61,7 +159,7 @@ function workingTreeArchive(files) {
 
 /** @param {string} host @param {string} script @param {ReturnType<typeof stagedArchive> | ReturnType<typeof workingTreeArchive> | null} archive */
 async function runSsh(host, script, archive) {
-  const child = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", host, script], {
+  const child = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", host, script], {
     stdin: archive ? archive.stdout : "ignore", stdout: "inherit", stderr: "inherit",
   });
   const exitCode = await child.exited;
@@ -73,18 +171,10 @@ async function runSsh(host, script, archive) {
 export async function runRemote(args) {
   const host = remoteHost();
   if (args[0] === "clean" && args.length === 1) {
-    const script = [
-      "set -eu",
-      `base="$HOME/${REMOTE_DIRECTORY}"`,
-      'if [ -e "$base/lock" ]; then exec 9<"$base/lock"; flock -n 9 || { echo "a remote run is active" >&2; exit 75; }; fi',
-      // Tests started as root leave root-owned files.
-      '[ -e "$base" ] && { rm -rf "$base" 2>/dev/null || sudo -n rm -rf "$base"; }',
-      '[ ! -e "$base" ]',
-      "! pgrep -af quicfuscate-remote | grep -v pgrep",
-      'ip netns list 2>/dev/null | grep -c "^qf" | grep -qx 0',
-    ].join("\n");
-    await runSsh(host, script, null);
-    console.log(`PASS: ${host} has no files, processes or namespaces left`);
+    const run = workspace(host, true);
+    await runSsh(host, cleanupScript(run), null);
+    run.release();
+    console.log(`PASS: removed the verified workspace on ${host}`);
     return;
   }
   const command = [...args];
@@ -93,8 +183,9 @@ export async function runRemote(args) {
   const staged = option("--staged");
   const root = option("--root");
   if (command.length === 0) throw new UsageError("Usage: bun scripts/qf.js remote [--staged] [--root] <command...> | clean");
-  if (staged) return runSsh(host, remoteScript(command, root), stagedArchive());
+  validateCommand(command);
+  if (staged) return runSsh(host, remoteScript(command, root, workspace(host, false)), stagedArchive());
   const files = gitPaths(REPO_ROOT, ["ls-files", "--cached", "--others", "--exclude-standard"]);
   const deleted = new Set(gitPaths(REPO_ROOT, ["ls-files", "--deleted"]));
-  await runSsh(host, remoteScript(command, root), workingTreeArchive(files.filter((path) => !deleted.has(path))));
+  await runSsh(host, remoteScript(command, root, workspace(host, false)), workingTreeArchive(files.filter((path) => !deleted.has(path))));
 }

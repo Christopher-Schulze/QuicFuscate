@@ -51,7 +51,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/dev.js")).runDev(args),
   },
   remote: {
-    summary: "Run a command on the test machine named by QF_REMOTE, `remote clean` removes everything there",
+    summary: "Run on QF_REMOTE in a private workspace, then use `remote clean` to remove that workspace",
     run: async (args) => (await import("./tooling/remote.js")).runRemote(args),
   },
   clean: {
