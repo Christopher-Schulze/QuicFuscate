@@ -2241,6 +2241,8 @@ The transport is a QUIC v1/v2 implementation in this repository. `src/transport/
 - Connection IDs are at most 20 bytes. Packet numbers use 1 to 4 bytes, big-endian.
 - Initial, Handshake and 0-RTT packets carry the RFC 9000 Length field. A declared length below 20 bytes, or beyond the datagram, is rejected.
 - Coalesced packets advance by their declared length. Short, Retry and Version Negotiation packets consume the rest of the datagram.
+- A packet that does not open is dropped without any effect, and the packets behind it are still processed. The same holds for an Initial with invalid frames, because anyone can forge one.
+- Any other opened packet comes from the peer. If it breaks a rule, for example with an ACK for a packet that was never sent, the connection closes once with the matching error code.
 - CRYPTO, STREAM and DATAGRAM frame data is limited to 64 KiB per frame.
 - `preflight_frame_payload` checks the syntax and packet-space legality of all frames before the first one is dispatched. Later semantic errors can still occur after earlier frames of the same packet were applied (TODO-1129).
 - All varint work uses the codec in `crates/qf-transport-pn/src/varint.rs`.
@@ -2254,7 +2256,7 @@ The transport is a QUIC v1/v2 implementation in this repository. `src/transport/
 | Incoming receive window | 65536 bytes | Close with `CRYPTO_BUFFER_EXCEEDED` (`0x0d`) |
 | Incoming separate ranges | 1024 | Close with `CRYPTO_BUFFER_EXCEEDED` |
 
-Conflicting overlaps close with `PROTOCOL_VIOLATION`. Two transaction gaps remain: a failed Initial or Handshake seal can lose queued data (TODO-1125), and a packet number can be recorded before all frames are processed (TODO-1129).
+Conflicting overlaps close with `PROTOCOL_VIOLATION`. If sealing an Initial or Handshake packet fails, its data, ACK and probe stay queued for the next one.
 
 ### QUIC Version Negotiation and Retry
 

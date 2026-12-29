@@ -310,6 +310,7 @@ fn send_info_keeps_ack_only_packets_out_of_external_pacing() {
     let mut pair = bench_paired_1rtt_connections();
     pair.server.pmtu = pmtu_state(false, PmtuPolicy::default());
     assert!(pair.server.pkt_spaces[2].on_packet_recv(7));
+    pair.client.next_send_pn_by_space[2] = 7 + 1;
     pair.server.pkt_spaces[2].note_ack_eliciting(0, 1);
     let bytes_in_flight = pair.server.recovery.bytes_in_flight;
     let mut packet = [0u8; 1500];
@@ -597,6 +598,7 @@ fn traffic_analysis_pending_slot_never_turns_ack_only_into_chaff() {
     );
     pair.server.on_traffic_analysis_timeout(deadline);
     assert!(pair.server.pkt_spaces[2].on_packet_recv(7));
+    pair.client.next_send_pn_by_space[2] = 7 + 1;
     pair.server.pkt_spaces[2].note_ack_eliciting(0, 1);
     let bytes_in_flight = pair.server.recovery.bytes_in_flight;
     let mut packet = [0u8; 1500];
@@ -810,6 +812,7 @@ fn datagrams_remain_queued_when_short_header_seal_fails() {
     assert_eq!(pair.client.stats.dgram_sent, 0);
     pair.client.pending_control.push_back(Frame::MaxData { max: 1024 });
     assert!(pair.client.pkt_spaces[2].on_packet_recv(7));
+    pair.server.next_send_pn_by_space[2] = 7 + 1;
     pair.client.pkt_spaces[2].note_ack_eliciting(0, 1);
     pair.client.pending_probe_spaces.push_back(recovery::PacketSpace::Application);
 

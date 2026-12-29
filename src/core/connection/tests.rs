@@ -359,18 +359,6 @@ fn tls_terminal_failure_suppresses_later_probe_fallback() {
 fn protected_live_error_and_unauthenticated_probe_take_distinct_core_paths() {
     let (mut sender, mut receiver) =
         test_tls_connection_pair(StealthConfig::default(), StealthConfig::default());
-    let mut packet = [0u8; 2048];
-    let invalid = crate::transport::Frame::HandshakeDone;
-    let length = sender
-        .conn
-        .send_test_short_frame(&mut packet, &invalid)
-        .expect("seal protocol-invalid protected frame");
-    assert_eq!(
-        receiver.recv_on_path_mut(&mut packet[..length], sender.local_addr, receiver.local_addr),
-        Ok(length)
-    );
-    assert!(!receiver.conn.is_closed());
-    assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 0);
 
     let mut probe = [0xA5u8; 32];
     assert_eq!(
@@ -380,15 +368,23 @@ fn protected_live_error_and_unauthenticated_probe_take_distinct_core_paths() {
     assert!(!receiver.conn.is_closed());
     assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 1);
 
-    let valid = crate::transport::Frame::Ping { mtu_probe: None };
-    let length =
-        sender.conn.send_test_short_frame(&mut packet, &valid).expect("seal valid protected frame");
-    assert_eq!(
-        receiver.recv_on_path_mut(&mut packet[..length], sender.local_addr, receiver.local_addr),
-        Ok(length)
-    );
-    assert!(!receiver.conn.is_closed());
-    assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 1);
+    let mut packet = [0u8; 2048];
+    let mut deliver = |frame, closed| {
+        let length = sender.conn.send_test_short_frame(&mut packet, &frame).expect("seal frame");
+        assert_eq!(
+            receiver.recv_on_path_mut(
+                &mut packet[..length],
+                sender.local_addr,
+                receiver.local_addr
+            ),
+            Ok(length)
+        );
+        assert_eq!(receiver.conn.is_closed(), closed);
+        assert_eq!(receiver.stealth_manager.fallback_invocations_for_test(), 1);
+    };
+    deliver(crate::transport::Frame::Ping { mtu_probe: None }, false);
+    // Only the peer can have sent it, so breaking the protocol closes the connection.
+    deliver(crate::transport::Frame::HandshakeDone, true);
 }
 
 fn framed_tunnel_packet(packet: &[u8]) -> Vec<u8> {
@@ -1910,7 +1906,7 @@ fn reorder_window_tick_arms_gather_timer_not_packet_hold() {
     assert!(edge - now <= Duration::from_micros(QuicFuscateConnection::REORDER_HOLD_MAX_US));
 
     // A mid-window tick keeps the timer without re-arming or clearing.
-    connection.reorder_window_tick(&bulk, now + Duration::from_micros(10));
+    connection.reorder_window_tick(&bulk, now + (edge - now) / 2);
     assert_eq!(connection.bulk_window_release.get(), Some(edge));
     assert!(!connection.burst_draining.get());
 

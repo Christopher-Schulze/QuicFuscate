@@ -316,7 +316,6 @@ impl Connection {
                 if out.len() < header_reserve {
                     return Err(buffer_too_short());
                 }
-                let mut off = header_reserve;
 
                 // The CRYPTO data budget must reserve room for everything written into
                 // the same packet *after* the data: the AEAD tag (16), the CRYPTO frame
@@ -328,7 +327,7 @@ impl Connection {
                 // data - but the oversized write would still error out every send.)
                 const SEND_FRAME_OVERHEAD_RESERVE: usize = 64;
                 let crypto_budget =
-                    out.len().saturating_sub(off + 16 + SEND_FRAME_OVERHEAD_RESERVE);
+                    out.len().saturating_sub(header_reserve + 16 + SEND_FRAME_OVERHEAD_RESERVE);
                 let (lvl, max_len) = match pkt_ty {
                     PacketType::Initial => {
                         (qf_transport_types::QuicEncryptionLevel::Initial, crypto_budget)
@@ -362,60 +361,34 @@ impl Connection {
                 // always carries PING (ack-eliciting), plus retransmitted or
                 // fresh CRYPTO when available. Client Initial probes stay
                 // padded to >= 1200 bytes (sec. 6.2.2.1) via target_total below.
+                let crypto_range = crypto_frame.as_ref().map(|(o, d)| (*o, d.len() as u64));
+                let sealed = self.seal_handshake_flight(
+                    &mut base_hdr,
+                    (pn, pn_len),
+                    crypto_frame,
+                    ack_only,
+                    now,
+                    out,
+                );
+                let (used, wrote_handshake_ack) = match sealed {
+                    Ok(Some(sealed)) => sealed,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        // Nothing left, so the CRYPTO range goes first next time. ACK
+                        // and probe were not taken yet.
+                        if let Some((offset, length)) = crypto_range {
+                            let space = recovery::PacketSpace::from_index(space_idx);
+                            self.requeue_crypto_range(space, offset, length)?;
+                        }
+                        return Err(error);
+                    }
+                };
                 if let Some(pos) = probe_pos {
                     self.pending_probe_spaces.remove(pos);
                 }
-                let crypto_range = crypto_frame.as_ref().map(|(o, d)| (*o, d.len() as u64));
-
-                // Inspect without consuming. The capacity check below can reject the frame and
-                // `to_bytes` can fail; either would otherwise discard a pending ACK that no
-                // further inbound packet is guaranteed to re-trigger.
-                let mut wrote_handshake_ack = false;
-                if let Some((ack_delay, ack_ranges)) =
-                    self.pkt_spaces[space_idx].peek_ack_at(self.config.ack_delay_exponent, now)
-                {
-                    let room = out.len().saturating_sub(off).saturating_sub(16);
-                    if let Some(ack) = Self::ack_that_fits(ack_delay, ack_ranges, None, room)? {
-                        off += frames::to_bytes(&ack, &mut out[off..])?;
-                        // Committed only now that the bytes are in the packet.
-                        self.pkt_spaces[space_idx].commit_ack_at(now);
-                        wrote_handshake_ack = true;
-                    }
+                if wrote_handshake_ack {
+                    self.pkt_spaces[space_idx].commit_ack_at(now);
                 }
-                if ack_only && !wrote_handshake_ack {
-                    continue;
-                }
-                if !ack_only {
-                    let ping = Frame::Ping { mtu_probe: None };
-                    off += frames::to_bytes(&ping, &mut out[off..])?;
-                    if let Some((crypto_off, data)) = crypto_frame {
-                        let frame = Frame::Crypto { offset: crypto_off, data: Cow::Owned(data) };
-                        let written = frames::to_bytes(&frame, &mut out[off..])?;
-                        off += written;
-                    }
-                }
-
-                // RFC 9000 section 14.1 keeps client Initials at the 1200-byte
-                // minimum; the seal path resolves the final Length varint and
-                // pads with PADDING frames accordingly.
-                let payload_len = off - header_reserve;
-                let min_total =
-                    if matches!(pkt_ty, PacketType::Initial) { MIN_CLIENT_INITIAL_LEN } else { 0 };
-                let used = {
-                    let crypto = self.crypto.read();
-                    packet::seal_long_header_packet(
-                        &crypto,
-                        &mut base_hdr,
-                        packet::LongSealPlan {
-                            pn,
-                            pn_len,
-                            header_reserve,
-                            payload_len,
-                            min_packet_len: min_total,
-                        },
-                        out,
-                    )?
-                };
 
                 trace_send_packet(
                     self.is_server,
@@ -1390,6 +1363,54 @@ impl Connection {
             }
             _ => 0,
         }
+    }
+
+    /// Write and seal one Initial or Handshake packet without changing any state.
+    /// Returns its length and whether it carries an ACK, or `None` if it would be
+    /// empty because the pending ACK does not fit.
+    fn seal_handshake_flight(
+        &self,
+        header: &mut packet::Header,
+        (pn, pn_len): (u64, usize),
+        crypto_frame: Option<(u64, Vec<u8>)>,
+        ack_only: bool,
+        now: std::time::Instant,
+        out: &mut [u8],
+    ) -> Result<Option<(usize, bool)>, crate::error::ConnectionError> {
+        let is_initial = matches!(header.ty, PacketType::Initial);
+        let header_reserve = packet::long_header_reserve(header)?;
+        let mut off = header_reserve;
+        let mut wrote_ack = false;
+        if let Some((ack_delay, ack_ranges)) = self.pkt_spaces[usize::from(!is_initial)]
+            .peek_ack_at(self.config.ack_delay_exponent, now)
+        {
+            let room = out.len().saturating_sub(off).saturating_sub(16);
+            if let Some(ack) = Self::ack_that_fits(ack_delay, ack_ranges, None, room)? {
+                off += frames::to_bytes(&ack, &mut out[off..])?;
+                wrote_ack = true;
+            }
+        }
+        if ack_only && !wrote_ack {
+            return Ok(None);
+        }
+        if !ack_only {
+            off += frames::to_bytes(&Frame::Ping { mtu_probe: None }, &mut out[off..])?;
+            if let Some((offset, data)) = crypto_frame {
+                let frame = Frame::Crypto { offset, data: Cow::Owned(data) };
+                off += frames::to_bytes(&frame, &mut out[off..])?;
+            }
+        }
+        // RFC 9000 section 14.1 keeps client Initials at the 1200-byte minimum. The
+        // seal path resolves the final Length and pads with PADDING frames.
+        let plan = packet::LongSealPlan {
+            pn,
+            pn_len,
+            header_reserve,
+            payload_len: off - header_reserve,
+            min_packet_len: if is_initial { MIN_CLIENT_INITIAL_LEN } else { 0 },
+        };
+        let used = packet::seal_long_header_packet(&self.crypto.read(), header, plan, out)?;
+        Ok(Some((used, wrote_ack)))
     }
 
     /// Have the next read key ready before the peer starts to use it.

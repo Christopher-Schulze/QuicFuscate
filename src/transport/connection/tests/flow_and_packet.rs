@@ -93,13 +93,15 @@ fn outbound_packet_send_rejects_invalid_packet_number_before_mutation() {
 
 #[test]
 fn zero_rtt_preflight_rejects_unidirectional_and_server_initiated_streams() {
-    assert!(Connection::preflight_frame_payload(&[0x0A, 0x00, 0x00], PacketType::ZeroRTT).is_ok());
+    assert!(
+        Connection::preflight_frame_payload(&[0x0A, 0x00, 0x00], PacketType::ZeroRTT, 1).is_ok()
+    );
     assert!(matches!(
-        Connection::preflight_frame_payload(&[0x0A, 0x02, 0x00], PacketType::ZeroRTT),
+        Connection::preflight_frame_payload(&[0x0A, 0x02, 0x00], PacketType::ZeroRTT, 1),
         Err(ConnectionError::InvalidFrame)
     ));
     assert!(matches!(
-        Connection::preflight_frame_payload(&[0x0A, 0x03, 0x00], PacketType::ZeroRTT),
+        Connection::preflight_frame_payload(&[0x0A, 0x03, 0x00], PacketType::ZeroRTT, 1),
         Err(ConnectionError::InvalidFrame)
     ));
 }
@@ -436,6 +438,82 @@ fn handshake_missing_hp_preserves_crypto_until_peer_opened_retry() {
     }
 }
 
+/// The keys exist, but sealing fails after CRYPTO, ACK and probe were selected.
+#[test]
+fn a_failed_handshake_seal_keeps_crypto_ack_and_probe_for_the_next_packet() {
+    use crate::crypto::aead::{Algorithm, KeyScheduleHooks, Level};
+
+    struct Broken;
+    impl packet::HeaderProtector for Broken {
+        fn new_mask(&self, _sample: &[u8]) -> Result<[u8; 5], ConnectionError> {
+            Err(ConnectionError::InvalidState)
+        }
+    }
+
+    for (packet_type, level, space) in
+        [(PacketType::Initial, Level::Initial, 0), (PacketType::Handshake, Level::Handshake, 1)]
+    {
+        let mut client = make_conn();
+        let payload = b"queued handshake bytes";
+        let secret = [0x5Au8; 32];
+        let install = |client: &Connection, broken: bool| {
+            let mut crypto = client.crypto.write();
+            crypto.set_write_secret(level, Algorithm::AES128_GCM, &secret).expect("write keys");
+            if broken && space == 0 {
+                crypto.hp_initial = Some(Box::new(Broken));
+            } else if broken {
+                crypto.hp_handshake = Some(Box::new(Broken));
+            }
+        };
+        install(&client, true);
+        let packet_space = recovery::PacketSpace::from_index(space);
+        {
+            let mut crypto = client.crypto.write();
+            let stream =
+                if space == 0 { &mut crypto.crypto_initial } else { &mut crypto.crypto_handshake };
+            stream.send(payload).expect("queue CRYPTO flight");
+        }
+        assert!(client.pkt_spaces[space].on_packet_recv(4));
+        client.pkt_spaces[space].note_ack_eliciting(0, 1);
+        client.pending_probe_spaces.push_back(packet_space);
+
+        let mut packet = [0u8; 1500];
+        for _ in 0..2 {
+            assert!(matches!(client.send(&mut packet), Err(ConnectionError::InvalidState)));
+            assert_eq!(client.next_send_pn_by_space[space], 0);
+            assert_eq!(client.stats.sent, 0);
+            assert!(client.pkt_spaces[space].has_pending_ack());
+            assert_eq!(client.pending_probe_spaces.front(), Some(&packet_space));
+            assert!(!client.recovery.tracks_sent_packet(packet_space, 0));
+        }
+
+        install(&client, false);
+        let (length, _) = client.send(&mut packet).expect("retry");
+        assert!(!client.pkt_spaces[space].has_pending_ack());
+        assert!(client.pending_probe_spaces.is_empty());
+        assert!(client.recovery.tracks_sent_packet(packet_space, 0));
+
+        let mut peer = packet::CryptoContext::default();
+        peer.set_read_secret(level, Algorithm::AES128_GCM, &secret).expect("read keys");
+        let (header, start, plaintext_len) =
+            packet::unprotect_and_decrypt(&peer, &mut packet[..length], 0, 0).expect("peer opens");
+        assert_eq!(header.ty, packet_type);
+        let mut rest = &packet[start..start + plaintext_len];
+        let (mut acknowledged, mut crypto) = (false, Vec::new());
+        while !rest.is_empty() {
+            let (frame, used) = frames::from_bytes(rest, packet_type).expect("frame");
+            match frame {
+                Frame::Ack { ranges, .. } => acknowledged = ranges[..] == [(4, 5)],
+                Frame::Crypto { offset, data } => crypto.push((offset, data.into_owned())),
+                _ => {}
+            }
+            rest = &rest[used..];
+        }
+        assert!(acknowledged);
+        assert_eq!(crypto, [(0, payload.to_vec())], "sent once, from the start");
+    }
+}
+
 #[test]
 fn failed_zero_rtt_seal_preserves_replay_safe_stream_for_retry() {
     use crate::crypto::aead::{Algorithm, KeyScheduleHooks, Level};
@@ -679,18 +757,18 @@ fn stats_start_zeroed() {
 #[test]
 fn receive_frame_preflight_rejects_empty_and_malformed_suffixes() {
     assert!(matches!(
-        Connection::preflight_frame_payload(&[], PacketType::Short),
+        Connection::preflight_frame_payload(&[], PacketType::Short, 1),
         Err(ConnectionError::InvalidFrame)
     ));
     assert!(matches!(
-        Connection::preflight_frame_payload(&[0x01, 0x1F], PacketType::Short),
+        Connection::preflight_frame_payload(&[0x01, 0x1F], PacketType::Short, 1),
         Err(ConnectionError::InvalidFrame)
     ));
     assert!(matches!(
-        Connection::preflight_frame_payload(&[0x0E, 0x40], PacketType::Short),
+        Connection::preflight_frame_payload(&[0x0E, 0x40], PacketType::Short, 1),
         Err(ConnectionError::BufferTooShort)
     ));
-    assert_eq!(Connection::preflight_frame_payload(&[0x01, 0x00], PacketType::Short), Ok(()));
+    assert_eq!(Connection::preflight_frame_payload(&[0x01, 0x00], PacketType::Short, 1), Ok(()));
 }
 
 // ---- Stream Priority -------------------------------------------------
@@ -1568,6 +1646,7 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     pair.client.cwnd = pair.client.recovery.cwnd;
     pair.client.pending_control.push_back(Frame::MaxData { max: 1024 });
     assert!(pair.client.pkt_spaces[2].on_packet_recv(7));
+    pair.server.next_send_pn_by_space[2] = 7 + 1;
     pair.client.pkt_spaces[2].note_ack_eliciting(0, 1);
     pair.client.pending_probe_spaces.push_back(recovery::PacketSpace::Application);
     let stream_payload = b"retained after aborted batch";
@@ -1919,6 +1998,7 @@ fn failed_admitted_seal_preserves_unsent_obligations() {
     pair.client.cwnd = pair.client.recovery.cwnd;
     pair.client.pending_control.push_back(Frame::MaxData { max: 2048 });
     assert!(pair.client.pkt_spaces[2].on_packet_recv(9));
+    pair.server.next_send_pn_by_space[2] = 9 + 1;
     pair.client.pkt_spaces[2].note_ack_eliciting(0, 1);
     pair.client.pending_probe_spaces.push_back(recovery::PacketSpace::Application);
     let stream_payload = b"seal failure keeps stream ownership";
@@ -2014,4 +2094,78 @@ fn short_header_pad_target_sets_sealed_length() {
     let (len, _) = pair.client.send(&mut buf).expect("padded send");
     assert_eq!(len, 900);
     assert!(!buf.starts_with(&[0xF1, 0xEC]));
+}
+
+// ---- Broken packets --------------------------------------------------
+
+fn close_code(connection: &Connection) -> Option<u64> {
+    connection.pending_control.iter().find_map(|frame| match frame {
+        Frame::ConnectionClose { error_code, .. } => Some(*error_code),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_authenticated_violation_closes_once_with_its_code() {
+    for (name, frame, code) in [
+        ("HANDSHAKE_DONE to a server", Frame::HandshakeDone, 0x0a),
+        (
+            "ACK for a packet that was never sent",
+            Frame::Ack { ack_delay: 0, ranges: [(0, 5)].into_iter().collect(), ecn_counts: None },
+            0x0a,
+        ),
+    ] {
+        let mut pair = bench_paired_1rtt_connections();
+        let mut packet = [0u8; 1500];
+        for _ in 0..2 {
+            let length = pair.client.send_test_short_frame(&mut packet, &frame).expect(name);
+            let _ = pair.server.recv(&mut packet[..length], &pair.recv_info);
+        }
+        assert!(pair.server.is_closed(), "{name}");
+        assert_eq!(close_code(&pair.server), Some(code), "{name}");
+        assert_eq!(pair.server.local_error(), Some(&ConnectionError::ProtocolViolation), "{name}");
+        assert_eq!(pair.server.pending_control.len(), 1, "{name}");
+        assert_eq!(pair.server.recovery.get_loss_rate(), 0.0, "{name}");
+    }
+}
+
+/// Initial keys follow from the connection ID on the wire, so anyone can forge one.
+#[test]
+fn a_forged_initial_has_no_effect_and_does_not_stop_the_packets_behind_it() {
+    let (mut client, mut server, to_server, to_client) =
+        live_tls_client_server(PROTOCOL_VERSION, "forged-initial");
+    let mut buffer = [0u8; 4096];
+    let (length, _) = client.send(&mut buffer).expect("client Initial");
+    server.recv(&mut buffer[..length], &to_server).expect("server receives");
+    let (length, _) = server.send(&mut buffer).expect("server flight");
+    let genuine = buffer[..length].to_vec();
+
+    // An ACK for packet 63, which the client never sent.
+    let payload = [0x02, 0x3f, 0x00, 0x00, 0x00];
+    let mut header = packet::parse_header(&genuine, 0).expect("server Initial").0;
+    let header_reserve = packet::long_header_reserve(&header).expect("header size");
+    buffer[header_reserve..header_reserve + payload.len()].copy_from_slice(&payload);
+    let plan = packet::LongSealPlan {
+        pn: 40,
+        pn_len: 1,
+        header_reserve,
+        payload_len: payload.len(),
+        min_packet_len: 0,
+    };
+    let length =
+        packet::seal_long_header_packet(&server.crypto.read(), &mut header, plan, &mut buffer)
+            .expect("seal forged Initial");
+    let forged = buffer[..length].to_vec();
+
+    assert_eq!(
+        client.recv(&mut forged.clone(), &to_client),
+        Err(ConnectionError::ProtocolViolation)
+    );
+    assert_eq!((client.is_closed(), client.local_error()), (false, None));
+    assert_eq!(client.pkt_spaces[0].largest_recv, None);
+    assert_eq!(client.stats.recv, 0);
+
+    let mut datagram = [forged, genuine].concat();
+    assert_eq!(client.recv(&mut datagram, &to_client), Ok(datagram.len()));
+    assert_eq!(client.pkt_spaces[0].largest_recv, Some(0));
 }

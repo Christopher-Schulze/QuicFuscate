@@ -377,7 +377,7 @@ impl Connection {
     }
 
     /// Close the connection because the peer broke a rule.
-    fn fail_connection(&mut self, error: ConnectionError, code: u64) -> ConnectionError {
+    pub(super) fn fail_connection(&mut self, error: ConnectionError, code: u64) -> ConnectionError {
         self.record_local_error(error.clone());
         if !self.is_closed {
             let _ = self.close(false, code, error.to_string().as_bytes());

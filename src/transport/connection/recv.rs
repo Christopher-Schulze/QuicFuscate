@@ -28,10 +28,12 @@ impl Connection {
     }
 
     /// Validates the complete decrypted frame payload before receive-side state is mutated.
+    /// `packets_sent` counts our packets in the same packet number space.
     #[inline(always)]
     pub(super) fn preflight_frame_payload(
         payload: &[u8],
         pkt_ty: PacketType,
+        packets_sent: u64,
     ) -> Result<(), crate::error::ConnectionError> {
         if payload.is_empty() {
             return Err(crate::error::ConnectionError::InvalidFrame);
@@ -41,6 +43,13 @@ impl Connection {
         while off < payload.len() {
             prefetch_frame_parse_window(payload, off);
             let (frame, used) = frames::from_bytes(&payload[off..], pkt_ty)?;
+            // Acknowledging packets that were never sent would make every later one
+            // look lost (RFC 9000 section 13.1).
+            if let Frame::Ack { ranges, .. } = &frame {
+                if ranges.iter().any(|&(_, end)| end > packets_sent) {
+                    return Err(crate::error::ConnectionError::ProtocolViolation);
+                }
+            }
             if pkt_ty == PacketType::ZeroRTT {
                 if let Frame::Stream { stream_id, .. } = &frame {
                     if *stream_id & 0x3 != 0 {
@@ -116,28 +125,66 @@ impl Connection {
     /// Coalesced datagrams (RFC 9000 section 12.2) are processed packet by
     /// packet: the declared long-header Length bounds each span while Short,
     /// Retry and Version Negotiation packets consume the remaining datagram.
-    /// A failure in one packet ends the datagram with that packet's error.
+    ///
+    /// A packet that does not open is dropped, and so is a broken Initial, because
+    /// anyone can build one. Neither has an effect or stops the packets behind it.
+    /// Any other opened packet comes from the peer, so breaking a rule closes the
+    /// connection.
     #[inline(always)]
     pub(crate) fn recv_with_packet_open_state(
         &mut self,
         buf: &mut [u8],
         info: &RecvInfo,
     ) -> (Result<usize, crate::error::ConnectionError>, bool) {
-        let mut packet_opened = false;
         let short_dcid_len = self.scid.as_ref().len();
+        let (mut any_opened, mut any_accepted) = (false, false);
+        let mut dropped = None;
         let mut offset = 0usize;
-        let result = loop {
+        loop {
             let span = packet::packet_wire_span(&buf[offset..], short_dcid_len);
             let end = offset.saturating_add(span).min(buf.len());
-            if let Err(error) = self.recv_inner(&mut buf[offset..end], info, &mut packet_opened) {
-                break Err(error);
+            let mut opened = None;
+            let result = self.recv_inner(&mut buf[offset..end], info, &mut opened);
+            any_opened |= opened.is_some();
+            match result {
+                Ok(_) => any_accepted = true,
+                Err(error) if opened.is_some_and(|ty| ty != PacketType::Initial) => {
+                    let code = Self::violation_code(&error);
+                    return (Err(self.fail_connection(error, code)), true);
+                }
+                Err(error) if self.is_closed => return (Err(error), any_opened),
+                Err(error) => {
+                    dropped.get_or_insert(error);
+                }
             }
             offset = end;
             if offset >= buf.len() {
-                break Ok(offset);
+                break;
             }
-        };
-        (result, packet_opened)
+        }
+        match dropped {
+            Some(error) if !any_accepted => (Err(error), any_opened),
+            _ => (Ok(offset), any_opened),
+        }
+    }
+
+    /// Transport error code (RFC 9000 section 20.1) for a rule the peer broke.
+    fn violation_code(error: &crate::error::ConnectionError) -> u64 {
+        use crate::error::ConnectionError;
+        match error {
+            ConnectionError::FlowControl => 0x03,
+            ConnectionError::StreamLimit => 0x04,
+            ConnectionError::InvalidStreamState(_) => 0x05,
+            ConnectionError::FinalSize => 0x06,
+            ConnectionError::InvalidFrame
+            | ConnectionError::InvalidPacket
+            | ConnectionError::FrameEncoding
+            | ConnectionError::BufferTooShort => 0x07,
+            ConnectionError::ProtocolViolation => 0x0a,
+            ConnectionError::CryptoBufferExceeded => 0x0d,
+            ConnectionError::KeyUpdateError => 0x0e,
+            _ => 0x01,
+        }
     }
 
     #[inline(always)]
@@ -145,7 +192,7 @@ impl Connection {
         &mut self,
         buf: &mut [u8],
         info: &RecvInfo,
-        packet_opened: &mut bool,
+        opened: &mut Option<PacketType>,
     ) -> Result<usize, crate::error::ConnectionError> {
         use crate::error::ConnectionError;
         use udpfast::unlikely;
@@ -274,8 +321,8 @@ impl Connection {
                 pre_parsed_hdr,
             )?,
         };
-        *packet_opened = true;
         let pkt_ty = hdr_native.ty;
+        *opened = Some(pkt_ty);
         let space_idx = match pkt_ty {
             PacketType::Initial => 0,
             PacketType::Handshake => 1,
@@ -292,7 +339,11 @@ impl Connection {
         // Preflight every frame before changing packet-number, connection, or stream state.
         // A malformed, truncated, or packet-space-invalid frame must not turn into a successful
         // receive merely because an earlier frame in the same payload was valid.
-        Self::preflight_frame_payload(&buf[aad_len..end], pkt_ty)?;
+        Self::preflight_frame_payload(
+            &buf[aad_len..end],
+            pkt_ty,
+            self.next_send_pn_by_space[space_idx],
+        )?;
         if pkt_ty == PacketType::Initial
             && self
                 .peer_initial_scid

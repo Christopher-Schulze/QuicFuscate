@@ -422,7 +422,7 @@ impl Connection {
         stream.ack_crypto(offset, length)
     }
 
-    pub(super) fn requeue_crypto_range(
+    pub(in crate::transport::connection) fn requeue_crypto_range(
         &mut self,
         space: recovery::PacketSpace,
         offset: u64,

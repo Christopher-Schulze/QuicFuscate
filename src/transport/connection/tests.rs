@@ -2538,7 +2538,7 @@ fn coalesced_datagram_processes_each_declared_packet() {
 }
 
 #[test]
-fn trailing_bytes_after_declared_span_fail_closed() {
+fn trailing_bytes_after_declared_span_are_dropped() {
     for version in [PROTOCOL_VERSION, crate::transport::PROTOCOL_VERSION_V2] {
         let (mut client, mut server, c2s, _s2c) = live_tls_client_server(version, "rfc-trailing");
         let mut packet = [0u8; 4096];
@@ -2546,9 +2546,9 @@ fn trailing_bytes_after_declared_span_fail_closed() {
         let mut datagram = packet[..client_len].to_vec();
         datagram.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef]);
         let recv_before = server.stats.recv;
-        // The garbage trailer is processed as its own packet and rejected;
-        // it must never be absorbed into the declared Initial span.
-        assert!(server.recv(&mut datagram, &c2s).is_err());
+        // The garbage trailer is a packet of its own. It must neither be absorbed
+        // into the declared Initial span nor stop the Initial.
+        assert_eq!(server.recv(&mut datagram, &c2s), Ok(datagram.len()));
         assert_eq!(server.stats.recv, recv_before + 1);
     }
 }
