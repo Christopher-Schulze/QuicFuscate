@@ -384,6 +384,7 @@ fn test_send_info() -> crate::transport::SendInfo {
         congestion_controlled: true,
         path_control: false,
         bulk_only: false,
+        fec: crate::transport::FecRole::None,
     }
 }
 
@@ -557,7 +558,9 @@ fn masque_request_headers_bind_auth_and_connection_generation() {
 
     let headers = connection.build_masque_request_headers();
 
-    assert_eq!(headers.len(), 2);
+    // Auth, generation and the offer to receive in-QUIC FEC frames.
+    assert_eq!(headers.len(), 3);
+    assert!(QuicFuscateConnection::has_fec_support_header(&headers));
     assert!(headers.iter().any(|header| {
         header.name() == b"x-qf-auth" && header.value() == b"00112233445566778899aabbccddeeff"
     }));
@@ -2193,55 +2196,6 @@ fn stealth_drops_cleartext_fec_wrapper() {
     assert_eq!(performance.fec_wrapper_drops(), 0);
 }
 
-fn enqueued_repair_symbol(conn: &mut QuicFuscateConnection, epoch: u32) {
-    let meta = wire::WirePacketMeta {
-        profile: wire::WireProfile {
-            epoch,
-            codec: wire::WireCodec::Gf8,
-            source_count: 4,
-            total_count: 6,
-            interleave_depth: 1,
-        },
-        window: 0,
-        sequence: 1,
-        repair_index: wire::SYSTEMATIC_REPAIR_INDEX,
-        block_index: 0,
-        systematic: true,
-        sliding: false,
-    };
-    let mut symbol = vec![0u8; wire::SYMBOL_HEADER_LEN + 4];
-    let written = wire::write_symbol(meta, &[1, 2, 3, 4], &mut symbol).expect("symbol");
-    let mut blob = vec![wire::QUIC_REPAIR_DISCRIMINATOR];
-    blob.extend_from_slice(&symbol[..written]);
-    conn.conn.enqueue_received_datagram(std::borrow::Cow::Owned(blob));
-}
-
-#[test]
-fn quic_repair_from_previous_epoch_is_rejected() {
-    let mut conn = test_connection();
-    conn.fence_fec_symbol_epoch(8);
-    enqueued_repair_symbol(&mut conn, 4);
-    conn.absorb_quic_fec_datagrams();
-    assert_eq!(conn.fec_epoch_rejects(), 1);
-    assert_eq!(conn.conn.dgram_recv_queue_len(), 0);
-}
-
-#[test]
-fn quic_repair_epoch_floor_advances_on_admission() {
-    let mut conn = test_connection();
-    enqueued_repair_symbol(&mut conn, 8);
-    conn.absorb_quic_fec_datagrams();
-    // The admitted epoch-8 symbol raised the floor without an explicit fence:
-    // a straggler from epoch 4 must now be rejected before it reaches the decoder.
-    enqueued_repair_symbol(&mut conn, 4);
-    conn.absorb_quic_fec_datagrams();
-    assert_eq!(conn.fec_epoch_rejects(), 1);
-    // Same-epoch traffic stays admitted (epoch is not "newer than floor").
-    enqueued_repair_symbol(&mut conn, 8);
-    conn.absorb_quic_fec_datagrams();
-    assert_eq!(conn.fec_epoch_rejects(), 1);
-}
-
 // ---- TODO-1061: Maybenot wire-defense adapter ----
 
 /// Serialized pad-on-send machine shared with the runtime tests.
@@ -2769,3 +2723,146 @@ fn emergency_rollback_retires_inflight_negotiation_runtime() {
         .private_packet_protection_control_tick()
         .expect("control tick stays clean after runtime rollback");
 }
+
+/// Two TLS-connected endpoints whose packets pass through the test, so each
+/// case decides which client datagram is dropped, duplicated or reordered.
+/// Application DATAGRAMs are never retransmitted by QUIC: a payload that
+/// arrives although its packet was dropped can only come from FEC.
+struct FecPair {
+    client: QuicFuscateConnection,
+    server: QuicFuscateConnection,
+}
+
+impl FecPair {
+    const FILLER_LEN: usize = 40;
+
+    fn new(stealth: StealthConfig) -> Self {
+        let (mut client, mut server) = test_tls_connection_pair(stealth.clone(), stealth);
+        for endpoint in [&mut client, &mut server] {
+            endpoint.conn.enable_datagrams(256, 256);
+            endpoint.conn.set_stealth_timing_for_test(false, 0);
+        }
+        let mut pair = Self { client, server };
+        pair.settle();
+        pair
+    }
+
+    /// Everything `endpoint` can put on the wire right now, in wire order.
+    fn drain(endpoint: &mut QuicFuscateConnection) -> Vec<Vec<u8>> {
+        // Shaping only delays packets by some milliseconds. The bound keeps
+        // recurring deadlines from holding the test.
+        const LONGEST_HOLD: Duration = Duration::from_millis(100);
+        let mut packets = Vec::new();
+        let mut buffer = [0u8; 2048];
+        let mut holds = 0;
+        loop {
+            let (length, _) = endpoint.send_with_info(&mut buffer).expect("send poll");
+            if length > 0 {
+                packets.push(buffer[..length].to_vec());
+                holds = 0;
+                continue;
+            }
+            // Every reason to hold a packet, but no recovery timer: that one
+            // would add probes the test did not ask for.
+            let now = endpoint.clock.now();
+            let hold = [
+                endpoint.next_outbound_release_deadline(),
+                endpoint.conn.traffic_analysis_deadline(),
+                endpoint.conn.handshake_send_ready_at(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|release| *release > now && *release - now <= LONGEST_HOLD)
+            .min();
+            match hold {
+                Some(release) if holds < 8 => {
+                    holds += 1;
+                    std::thread::sleep(release - now);
+                }
+                _ => return packets,
+            }
+        }
+    }
+
+    fn deliver(&mut self, packets: &[Vec<u8>]) {
+        for packet in packets {
+            let (from, to) = (self.client.local_addr, self.server.local_addr);
+            self.server.recv_on_path_mut(&mut packet.clone(), from, to).expect("server receive");
+        }
+    }
+
+    /// Return server feedback so the congestion window never limits a test.
+    fn acknowledge(&mut self) {
+        for mut packet in Self::drain(&mut self.server) {
+            let (from, to) = (self.server.local_addr, self.client.local_addr);
+            self.client.recv_on_path_mut(&mut packet, from, to).expect("client receive");
+        }
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            let packets = Self::drain(&mut self.client);
+            self.deliver(&packets);
+            self.acknowledge();
+        }
+    }
+
+    /// Switch the client to one codec shape and deliver what it announces.
+    fn protect(&mut self, family: crate::fec::FecBackendFamily, window: usize, redundancy: f32) {
+        self.client.fec.transition_to_target(crate::fec::FecProtectionTarget {
+            family,
+            redundancy,
+            effective_window: window,
+            stream_every: None,
+        });
+        self.settle();
+    }
+
+    /// Packets of one application payload: its source first, then any repairs.
+    fn send(&mut self, payload: &[u8]) -> Vec<Vec<u8>> {
+        self.client.conn.dgram_send(payload).expect("queue payload");
+        Self::drain(&mut self.client)
+    }
+
+    /// Send one payload per window position and lose the sources in `lost`.
+    fn send_window(&mut self, payloads: &[Vec<u8>], lost: &[usize]) {
+        for (index, payload) in payloads.iter().enumerate() {
+            let packets = self.send(payload);
+            assert!(!packets.is_empty(), "payload {index} must leave the sender");
+            self.deliver(&packets[usize::from(lost.contains(&index))..]);
+            self.acknowledge();
+        }
+        self.settle();
+    }
+
+    /// Fill the open window with payloads that [`Self::received`] ignores. The
+    /// wrapper codes ACKs and PINGs as well, so timing can leave it half full.
+    fn close_window(&mut self, window: usize) {
+        self.send_window(&vec![vec![0; Self::FILLER_LEN]; window], &[]);
+    }
+
+    fn received(&mut self) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| self.server.conn.dgram_recv_vec().ok())
+            .filter(|payload| payload.len() != Self::FILLER_LEN)
+            .collect()
+    }
+}
+
+/// Distinct payloads of slightly different length, so a wrong symbol or a
+/// wrong recovered length cannot go unnoticed.
+fn fec_payloads(count: usize, length: usize) -> Vec<Vec<u8>> {
+    (0..count).map(|index| vec![index as u8 + 1; length - index % 5]).collect()
+}
+
+fn assert_same_payloads(mut received: Vec<Vec<u8>>, expected: &[Vec<u8>]) {
+    let mut expected = expected.to_vec();
+    received.sort();
+    expected.sort();
+    assert_eq!(
+        received.iter().map(|payload| (payload[0], payload.len())).collect::<Vec<_>>(),
+        expected.iter().map(|payload| (payload[0], payload.len())).collect::<Vec<_>>()
+    );
+    assert_eq!(received, expected);
+}
+
+mod in_quic_fec;

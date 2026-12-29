@@ -706,6 +706,52 @@ fn udp_gso_capable(fd: std::os::unix::io::RawFd) -> bool {
     }
 }
 
+/// H3_INTERNAL_ERROR, the generic close code of an HTTP/3 server.
+const CONNECTION_FAILURE_CODE: u64 = 0x102;
+
+/// Contain a transport error to the connection it belongs to: close it, count
+/// it and log it once. Its close frame leaves with the next send, and
+/// `reconcile` removes the session. Returns `false` if it was closed already.
+pub(super) fn close_failed_connection(
+    conn: &mut QuicFuscateConnection,
+    addr: SocketAddr,
+    error: &crate::error::ConnectionError,
+    metrics: &Metrics,
+) -> bool {
+    if conn.conn.is_closed() {
+        return false;
+    }
+    log::error!("closing connection to {addr} after a transport error: {error}");
+    metrics.record_connection_failure();
+    if let Err(error) = conn.conn.close(true, CONNECTION_FAILURE_CODE, b"internal_error") {
+        log::warn!("close of failed connection to {addr} failed: {error}");
+    }
+    true
+}
+
+/// Contain a refused datagram to its peer: UDP loss, which QUIC handles. Only a
+/// socket that is gone for every client is a server fault.
+pub(super) fn contain_datagram_error(
+    target: SocketAddr,
+    error: &std::io::Error,
+    metrics: &Metrics,
+) -> Result<(), DataPlaneFault> {
+    #[cfg(unix)]
+    let socket_gone = matches!(error.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK));
+    #[cfg(windows)]
+    let socket_gone =
+        error.raw_os_error() == Some(windows_sys::Win32::Networking::WinSock::WSAENOTSOCK);
+    if socket_gone {
+        return Err(DataPlaneFault::TransportSend {
+            component: "server UDP socket".to_string(),
+            error: error.to_string(),
+        });
+    }
+    metrics.record_datagram_send_failure();
+    log::debug!("datagram to {target} refused by the socket: {error}");
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn flush_live_server_outgoing(
     socket: &tokio::net::UdpSocket,
@@ -745,11 +791,9 @@ pub async fn flush_live_server_outgoing(
             Ok(_) => break,
             Err(crate::error::ConnectionError::Done) => break,
             Err(error) => {
-                log::error!("Send failed to {}: {:?}", addr, error);
-                return Err(DataPlaneFault::TransportSend {
-                    component: format!("server connection send to {addr}"),
-                    error: error.to_string(),
-                });
+                if !close_failed_connection(conn, addr, &error, metrics) {
+                    break;
+                }
             }
         }
     }
@@ -896,12 +940,10 @@ pub async fn flush_live_server_outgoing(
                 }
             }
             let &(target, start, len) = &staging_spans[index];
-            send_live_datagram_to(socket, &target, &staging_flat[start..start + len])
-                .await
-                .map_err(|error| DataPlaneFault::TransportSend {
-                    component: format!("server UDP send to {target}"),
-                    error: error.to_string(),
-                })?;
+            let datagram = &staging_flat[start..start + len];
+            if let Err(error) = send_live_datagram_to(socket, &target, datagram).await {
+                contain_datagram_error(target, &error, metrics)?;
+            }
             index += 1;
         }
     }

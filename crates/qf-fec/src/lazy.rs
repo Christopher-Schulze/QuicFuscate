@@ -30,6 +30,9 @@ pub struct LazyDecoder {
     repairs_skipped: u64,
     full_recovery_pending: bool,
     partial_recovery_pending: bool,
+    /// Newest block position that an equation in the inner decoder covers. A
+    /// source at or below it can complete that equation when it arrives late.
+    equation_frontier: Option<u64>,
 }
 
 impl LazyDecoder {
@@ -73,6 +76,7 @@ impl LazyDecoder {
             repairs_skipped: 0,
             full_recovery_pending: false,
             partial_recovery_pending: false,
+            equation_frontier: None,
         }
     }
 
@@ -124,6 +128,7 @@ impl LazyDecoder {
             repairs_skipped: 0,
             full_recovery_pending: false,
             partial_recovery_pending: false,
+            equation_frontier: None,
         }
     }
 
@@ -140,12 +145,22 @@ impl LazyDecoder {
         last.saturating_sub(first).saturating_add(1) > self.seen_seqs.len() as u64
     }
 
+    /// Newest block position a repair covers. A fountain repair has a symbol id
+    /// instead of an anchor and covers its whole window.
+    fn last_covered(&self, repair: &FecPacket) -> u64 {
+        match self.inner {
+            DecoderVariant::Fountain(_) => u64::MAX,
+            _ => repair.id / self.depth as u64,
+        }
+    }
+
     fn flush_to_decoder(&mut self) -> bool {
         let mut flushed_repair = false;
         while let Some(source) = self.pending_sources.pop_front() {
             self.inner.take_packet(source);
         }
         while let Some(repair) = self.pending_repairs.pop_front() {
+            self.equation_frontier = self.equation_frontier.max(Some(self.last_covered(&repair)));
             self.inner.take_packet(repair);
             flushed_repair = true;
         }
@@ -183,6 +198,12 @@ impl LazyDecoder {
             }
 
             let cur_block = self.source_block_seq(packet.seq);
+            // A repair that overtook its sources counts as covering them.
+            let covered = self.equation_frontier.is_some_and(|frontier| cur_block <= frontier)
+                || self.pending_repairs.iter().any(|repair| {
+                    let last = self.last_covered(repair);
+                    cur_block <= last && (last == u64::MAX || last - cur_block < self.k as u64)
+                });
             if self.has_gaps() {
                 // TODO-897: A permanent loss keeps has_gaps() true forever, so
                 // the clean-path clear below is unreachable and seen_seqs leaks
@@ -206,13 +227,13 @@ impl LazyDecoder {
                     self.seen_seq_min = Some(cur_block);
                     self.seen_seq_max = Some(cur_block);
                 }
-                if !self.pending_repairs.is_empty() && self.flush_to_decoder() {
-                    self.full_recovery_pending = true;
-                    self.inner.take_packet(packet);
-                    self.partial_recovery_pending = true;
-                } else {
-                    self.push_pending_source(packet);
-                }
+            }
+            if covered || (self.has_gaps() && !self.pending_repairs.is_empty()) {
+                self.flush_to_decoder();
+                self.inner.take_packet(packet);
+                self.full_recovery_pending = true;
+            } else if self.has_gaps() {
+                self.push_pending_source(packet);
             } else {
                 self.repairs_skipped += self.pending_repairs.len() as u64;
                 self.pending_repairs.clear();
@@ -220,7 +241,12 @@ impl LazyDecoder {
                     self.seen_seqs.clear();
                     self.seen_seq_min = None;
                     self.seen_seq_max = None;
-                    self.pending_sources.clear();
+                    if self.wire_streaming_loss_signaled {
+                        // Equations of the next window slide back over this one.
+                        self.push_pending_source(packet);
+                    } else {
+                        self.pending_sources.clear();
+                    }
                 } else {
                     self.push_pending_source(packet);
                 }

@@ -8,16 +8,36 @@ use std::fmt;
 pub const MAGIC: [u8; 2] = [0xF1, 0xEC];
 pub const VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 32;
-/// Symbol header inside a QUIC repair frame: the wire header without `MAGIC`.
-pub const SYMBOL_HEADER_LEN: usize = HEADER_LEN - 2;
-/// First byte of a DATAGRAM payload that carries an in-QUIC FEC symbol.
-pub const QUIC_REPAIR_DISCRIMINATOR: u8 = 0xFE;
+/// Wrapper header without `MAGIC`.
+const SYMBOL_HEADER_LEN: usize = HEADER_LEN - 2;
 pub const SOURCE_LENGTH_LEN: usize = 2;
 pub const MAX_DATAGRAM_OVERHEAD: usize = HEADER_LEN + (2 * SOURCE_LENGTH_LEN);
 pub const SYSTEMATIC_REPAIR_INDEX: u16 = u16::MAX;
 pub const MAX_SOURCE_COUNT: u16 = 2048;
 pub const MAX_TOTAL_COUNT: u16 = super::MAX_FOUNTAIN_SOURCE_SYMBOLS as u16;
 pub const MAX_GF8_BLOCK_SOURCE_COUNT: usize = u8::MAX as usize;
+
+/// In-QUIC source tag, big-endian: coding (u8), epoch (u32), source count
+/// (u16), total count (u16), sequence (u32). Coding holds the codec in bits
+/// 0-2, the interleave depth minus one in bits 3-5 and the sliding flag in
+/// bit 6.
+pub const SOURCE_TAG_LEN: usize = qf_transport_types::FEC_SOURCE_TAG_LEN;
+/// In-QUIC repair header: a source tag for the equation anchor, then the
+/// repair ordinal (u16).
+pub const REPAIR_HEADER_LEN: usize = SOURCE_TAG_LEN + 2;
+/// How much longer a repair packet is than the longest packet it protects:
+/// first byte, packet number, AEAD tag, frame type and length, repair header
+/// and both source lengths. The connection ID is not coded, so it cancels out.
+pub const REPAIR_PACKET_GROWTH: usize =
+    1 + 4 + 16 + 2 + 2 + REPAIR_HEADER_LEN + 2 * SOURCE_LENGTH_LEN;
+/// Path capacity that a protected packet leaves for its tag frame and for the
+/// growth of its repair packet.
+pub const SOURCE_PACKET_OVERHEAD: usize = REPAIR_PACKET_GROWTH + 2 + SOURCE_TAG_LEN;
+const _: () = assert!(SOURCE_TAG_LEN == 1 + 4 + 2 + 2 + 4);
+
+const CODING_CODEC_MASK: u8 = 0b111;
+const CODING_DEPTH_SHIFT: u8 = 3;
+const CODING_SLIDING: u8 = 1 << 6;
 
 const FLAG_SYSTEMATIC: u8 = 1 << 0;
 const FLAG_REPAIR_ACK: u8 = 1 << 1;
@@ -345,14 +365,128 @@ impl WirePacketMeta {
     }
 }
 
+/// Global id of a fountain repair: unique per window and ordinal, and derived by
+/// both endpoints from the last source of the window.
+pub fn fountain_symbol_id(window_anchor: u64, repair_index: u16) -> u64 {
+    (window_anchor << 16) | u64::from(repair_index)
+}
+
+/// Identity of one QUIC packet that acts as an in-QUIC FEC source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceTag {
+    pub profile: WireProfile,
+    pub sequence: u32,
+}
+
+impl SourceTag {
+    pub fn encode(self) -> [u8; SOURCE_TAG_LEN] {
+        encode_tag(self.profile, self.sequence, false)
+    }
+
+    pub fn decode(bytes: &[u8; SOURCE_TAG_LEN]) -> Result<WirePacketMeta, WireError> {
+        let (profile, sequence, sliding) = decode_tag(bytes)?;
+        let depth = u32::from(profile.interleave_depth);
+        WirePacketMeta {
+            profile,
+            window: sequence / u32::from(profile.source_count),
+            sequence: u64::from(sequence),
+            repair_index: SYSTEMATIC_REPAIR_INDEX,
+            block_index: (sequence % depth) as u8,
+            systematic: true,
+            sliding,
+        }
+        .validate()
+    }
+}
+
+fn encode_tag(profile: WireProfile, sequence: u32, sliding: bool) -> [u8; SOURCE_TAG_LEN] {
+    let mut tag = [0u8; SOURCE_TAG_LEN];
+    tag[0] = profile.codec as u8
+        | (profile.interleave_depth.saturating_sub(1) << CODING_DEPTH_SHIFT)
+        | if sliding { CODING_SLIDING } else { 0 };
+    tag[1..5].copy_from_slice(&profile.epoch.to_be_bytes());
+    tag[5..7].copy_from_slice(&profile.source_count.to_be_bytes());
+    tag[7..9].copy_from_slice(&profile.total_count.to_be_bytes());
+    tag[9..].copy_from_slice(&sequence.to_be_bytes());
+    tag
+}
+
+/// The returned profile is validated, so its counts are never zero.
+fn decode_tag(bytes: &[u8; SOURCE_TAG_LEN]) -> Result<(WireProfile, u32, bool), WireError> {
+    let [coding, e0, e1, e2, e3, k0, k1, n0, n1, s0, s1, s2, s3] = *bytes;
+    if coding & 0x80 != 0 {
+        return Err(WireError::UnsupportedFlags(coding));
+    }
+    let profile = WireProfile {
+        epoch: u32::from_be_bytes([e0, e1, e2, e3]),
+        codec: WireCodec::from_byte(coding & CODING_CODEC_MASK)?,
+        source_count: u16::from_be_bytes([k0, k1]),
+        total_count: u16::from_be_bytes([n0, n1]),
+        interleave_depth: ((coding >> CODING_DEPTH_SHIFT) & 0b111) + 1,
+    }
+    .validate()?;
+    Ok((profile, u32::from_be_bytes([s0, s1, s2, s3]), coding & CODING_SLIDING != 0))
+}
+
+/// Header of an in-QUIC repair symbol; the coded symbol follows it directly.
+pub fn encode_repair_header(meta: WirePacketMeta) -> Result<[u8; REPAIR_HEADER_LEN], WireError> {
+    let meta = meta.validate()?;
+    if meta.systematic {
+        return Err(WireError::InvalidRepairMetadata);
+    }
+    let anchor =
+        if meta.profile.codec == WireCodec::Fountain { meta.sequence >> 16 } else { meta.sequence };
+    let anchor = u32::try_from(anchor).map_err(|_| WireError::RepairOutsideWindow)?;
+    let mut header = [0u8; REPAIR_HEADER_LEN];
+    header[..SOURCE_TAG_LEN].copy_from_slice(&encode_tag(meta.profile, anchor, meta.sliding));
+    header[SOURCE_TAG_LEN..].copy_from_slice(&meta.repair_index.to_be_bytes());
+    Ok(header)
+}
+
+pub fn parse_repair(frame: &[u8]) -> Result<ParsedWirePacket<'_>, WireError> {
+    let (header, payload) =
+        frame.split_first_chunk::<REPAIR_HEADER_LEN>().ok_or(WireError::BufferTooShort)?;
+    let (tag, ordinal) =
+        header.split_first_chunk::<SOURCE_TAG_LEN>().ok_or(WireError::BufferTooShort)?;
+    let (profile, anchor, sliding) = decode_tag(tag)?;
+    let repair_index = u16::from_be_bytes([ordinal[0], ordinal[1]]);
+    let meta = WirePacketMeta {
+        profile,
+        window: anchor / u32::from(profile.source_count),
+        sequence: if profile.codec == WireCodec::Fountain {
+            fountain_symbol_id(u64::from(anchor), repair_index)
+        } else {
+            u64::from(anchor)
+        },
+        repair_index,
+        block_index: (anchor % u32::from(profile.interleave_depth)) as u8,
+        systematic: false,
+        sliding,
+    }
+    .validate()?;
+    Ok(ParsedWirePacket { meta, payload })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParsedWirePacket<'a> {
     pub meta: WirePacketMeta,
     pub payload: &'a [u8],
 }
 
+/// What the receiver did with a valid symbol. Invalid symbols and exhausted
+/// resources are [`WireError`]s; neither changes receive state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireAdmission {
+    #[default]
+    Accepted,
+    Duplicate,
+    /// The symbol belongs to a finished epoch or an expired window.
+    Stale,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WireReceiveReport {
+    pub admission: WireAdmission,
     pub systematic: bool,
     pub source_payload_bytes: usize,
     pub wire_bytes: usize,
@@ -368,8 +502,7 @@ impl WireReceiveReport {
             source_payload_bytes: payload_bytes,
             wire_bytes: payload_bytes,
             decoded_packets: 1,
-            recovered_packets: 0,
-            recovered_payload_bytes: 0,
+            ..Self::default()
         }
     }
 }
@@ -427,7 +560,7 @@ pub fn is_repair_ack(datagram: &[u8]) -> bool {
         && datagram[3] & FLAG_REPAIR_ACK != 0
 }
 
-pub fn write_symbol(
+fn write_symbol(
     meta: WirePacketMeta,
     payload: &[u8],
     output: &mut [u8],
@@ -470,7 +603,7 @@ pub fn write_packet(
     Ok(MAGIC.len() + symbol_len)
 }
 
-pub fn parse_symbol(datagram: &[u8]) -> Result<ParsedWirePacket<'_>, WireError> {
+fn parse_symbol(datagram: &[u8]) -> Result<ParsedWirePacket<'_>, WireError> {
     if datagram.len() < SYMBOL_HEADER_LEN {
         return Err(WireError::BufferTooShort);
     }
@@ -778,26 +911,64 @@ mod tests {
     }
 
     #[test]
-    fn symbol_round_trip_matches_wrapped_packet_without_magic() {
-        let meta = WirePacketMeta {
+    fn source_tag_round_trip_rebuilds_the_systematic_metadata() {
+        let tag = SourceTag { profile: profile(WireCodec::Gf8), sequence: 64 * 9 + 7 };
+        assert_eq!(
+            SourceTag::decode(&tag.encode()),
+            Ok(WirePacketMeta {
+                profile: tag.profile,
+                window: 9,
+                sequence: u64::from(tag.sequence),
+                repair_index: SYSTEMATIC_REPAIR_INDEX,
+                block_index: 3,
+                systematic: true,
+                sliding: false,
+            })
+        );
+
+        let mut zero_sources = tag.encode();
+        zero_sources[5..7].fill(0);
+        assert_eq!(SourceTag::decode(&zero_sources), Err(WireError::InvalidSourceCount));
+        let mut reserved_bit = tag.encode();
+        reserved_bit[0] |= 0x80;
+        assert_eq!(
+            SourceTag::decode(&reserved_bit),
+            Err(WireError::UnsupportedFlags(reserved_bit[0]))
+        );
+    }
+
+    #[test]
+    fn repair_header_round_trip_covers_block_sliding_and_fountain() {
+        let block = WirePacketMeta {
             profile: profile(WireCodec::Gf8),
-            window: 0,
-            sequence: 3,
-            repair_index: SYSTEMATIC_REPAIR_INDEX,
-            block_index: 3,
-            systematic: true,
+            window: 2,
+            sequence: 128 + 62,
+            repair_index: 3,
+            block_index: 2,
+            systematic: false,
             sliding: false,
         };
-        let payload = [9u8, 8, 7, 6];
-        let mut wrapped = [0u8; HEADER_LEN + 4];
-        let mut symbol = [0u8; SYMBOL_HEADER_LEN + 4];
-        let wrapped_len = write_packet(meta, &payload, &mut wrapped).expect("wrapped");
-        let symbol_len = write_symbol(meta, &payload, &mut symbol).expect("symbol");
-        assert_eq!(&wrapped[..MAGIC.len()], &MAGIC);
-        assert_eq!(&wrapped[MAGIC.len()..wrapped_len], &symbol[..symbol_len]);
-        assert!(!symbol.starts_with(&MAGIC));
-        let parsed = parse_symbol(&symbol[..symbol_len]).expect("parse symbol");
-        assert_eq!(parsed.meta, meta);
-        assert_eq!(parsed.payload, &payload);
+        let sliding = WirePacketMeta {
+            profile: profile(WireCodec::StreamingGf8),
+            sequence: 128 + 5,
+            block_index: 1,
+            sliding: true,
+            ..block
+        };
+        let fountain = WirePacketMeta {
+            profile: WireProfile { interleave_depth: 1, ..profile(WireCodec::Fountain) },
+            sequence: fountain_symbol_id(191, 3),
+            block_index: 0,
+            ..block
+        };
+        for meta in [block, sliding, fountain] {
+            let mut frame = encode_repair_header(meta).expect("repair header").to_vec();
+            frame.extend_from_slice(&[7, 8, 9]);
+            assert_eq!(parse_repair(&frame), Ok(ParsedWirePacket { meta, payload: &[7, 8, 9] }));
+            assert_eq!(
+                parse_repair(&frame[..REPAIR_HEADER_LEN - 1]),
+                Err(WireError::BufferTooShort)
+            );
+        }
     }
 }

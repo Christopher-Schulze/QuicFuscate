@@ -314,6 +314,10 @@ pub struct Metrics {
     /// Connections that completed the authenticated private packet-protection
     /// upgrade (low-cardinality TODO-885 telemetry; no keys or transcripts).
     pub private_upgrade_activated: AtomicU64,
+    /// Connections closed because of an error of their own.
+    pub connection_failures: AtomicU64,
+    /// Datagrams the socket refused for one peer.
+    pub datagram_send_failures: AtomicU64,
 
     // Stealth metrics
     pub stealth_http3_active: AtomicU64,
@@ -462,6 +466,8 @@ impl Metrics {
             client_fanout_dropped: AtomicU64::new(0),
             shard_forward_dropped: AtomicU64::new(0),
             private_upgrade_activated: AtomicU64::new(0),
+            connection_failures: AtomicU64::new(0),
+            datagram_send_failures: AtomicU64::new(0),
             stealth_http3_active: AtomicU64::new(0),
             stealth_tls13_active: AtomicU64::new(0),
             fec_packets_encoded: FecProcessCounter::new(FecProcessCounterKind::Emitted),
@@ -693,6 +699,14 @@ impl Metrics {
 
     pub fn record_shard_forward_drop(&self) {
         self.shard_forward_dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_connection_failure(&self) {
+        self.connection_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_datagram_send_failure(&self) {
+        self.datagram_send_failures.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_private_upgrade_activated(&self) {

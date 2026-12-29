@@ -10,19 +10,13 @@ use crate::policy::FecRuntimePolicy;
 use crate::target::{
     fec_backend_family, low_cost_block_uses_gf4, target_from_mode, FecBackendFamily,
 };
-use crate::wire::WireCodec;
+use crate::wire::{fountain_symbol_id, WireCodec};
 use crate::{ZeroDecoder, ZeroEncoder};
 use qf_memory_pool::{MemoryPool, PooledBlock};
 use qf_telemetry as telemetry;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
-
-static REPAIR_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn next_repair_id() -> u64 {
-    REPAIR_ID_COUNTER.fetch_add(1, Ordering::Relaxed)
-}
 
 fn copy_to_pooled_block(pool: &Arc<MemoryPool>, data: &[u8]) -> Option<PooledBlock> {
     if data.len() > pool.block_size() {
@@ -106,7 +100,9 @@ impl EncoderVariant {
             Self::Fountain(encoder) => {
                 // Zero-copy: retain the pooled payload by reference.
                 if let Some(buf) = packet.data.clone() {
-                    let _ = encoder.add_source_symbol_shared(buf, packet.data_len);
+                    if encoder.add_source_symbol_shared(buf, packet.data_len) {
+                        encoder.set_window_anchor(packet.id);
+                    }
                 }
             }
         }
@@ -124,7 +120,8 @@ impl EncoderVariant {
             Self::GF16(encoder) => encoder.generate_repair_packet(index, pool),
             Self::GF4(encoder) => encoder.generate_repair_packet(index, pool),
             Self::Fountain(encoder) => {
-                let symbol_id = next_repair_id();
+                let symbol_id =
+                    fountain_symbol_id(encoder.window_anchor(), u16::try_from(index).ok()?);
                 // Encode directly into the pooled wire block (same convention
                 // as the GF8/GF16 encoders) instead of scratch + copy.
                 let mut data_block = PooledBlock::new(Arc::clone(pool));

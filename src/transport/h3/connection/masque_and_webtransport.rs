@@ -664,6 +664,16 @@ impl Connection {
         conn: &mut super::super::super::Connection,
         stream_id: u64,
     ) -> Result<bool, Error> {
+        self.accept_masque_connect_with_headers(conn, stream_id, &[])
+    }
+
+    /// [`Self::accept_masque_connect`] with additional response headers.
+    pub fn accept_masque_connect_with_headers(
+        &mut self,
+        conn: &mut super::super::super::Connection,
+        stream_id: u64,
+        extra_headers: &[Header],
+    ) -> Result<bool, Error> {
         if self.masque_established(stream_id) {
             return Ok(false);
         }
@@ -672,7 +682,9 @@ impl Connection {
         }
 
         self.enable_masque_datagram(conn, stream_id)?;
-        let headers = [Header::new(b":status", b"200"), Header::new(b"capsule-protocol", b"?1")];
+        let mut headers =
+            vec![Header::new(b":status", b"200"), Header::new(b"capsule-protocol", b"?1")];
+        headers.extend_from_slice(extra_headers);
         self.send_response(conn, stream_id, &headers, false)?;
         let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
         stream._stream_type = StreamType::Masque;

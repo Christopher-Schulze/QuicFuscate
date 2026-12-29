@@ -1,6 +1,7 @@
 //! Outbound packet scheduling, FEC framing, and pacing for a core connection.
 
 use super::*;
+use crate::transport::FecRole;
 
 /// Outcome of one transport-datagram materialization into the outgoing
 /// queue (TODO-1016 batch produce loop).
@@ -147,7 +148,8 @@ impl QuicFuscateConnection {
     /// redistribution gain. No-op when stealth timing is disabled, the
     /// packet is not bulk-only, or the drain phase is active.
     pub(crate) fn reorder_window_tick(&self, send_info: &crate::transport::SendInfo, now: Instant) {
-        if !send_info.bulk_only {
+        // In-QUIC sources are the counterpart of framed wrapper sources (TODO-1022).
+        if !send_info.bulk_only && !matches!(send_info.fec, FecRole::Source { .. }) {
             return;
         }
         self.reorder_window_apply(now);
@@ -284,15 +286,9 @@ impl QuicFuscateConnection {
             // TODO-1052: repair-class spend gates before the datagram is
             // queued. A denied report stays unsent - it is best-effort by
             // design, and the next recovery burst covers the loss.
-            if self.conn.try_spend_wire_repair(len as u64) {
-                self.conn
-                    .dgram_send_parts(&[wire::QUIC_REPAIR_DISCRIMINATOR], &block[..len])
-                    .map_err(|error| crate::error::ConnectionError::Transport(error.to_string()))?;
-            } else {
-                crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
-                return Ok(());
+            if self.queue_budgeted_fec_frame(&[], &block[..len]) {
+                crate::telemetry::FEC_REPAIR_ACK_ENTRIES_SENT.inc_by(count as u64);
             }
-            crate::telemetry::FEC_REPAIR_ACK_ENTRIES_SENT.inc_by(count as u64);
             return Ok(());
         }
         // TODO-1052: same ledger gate on the raw-wire path — the report
@@ -328,6 +324,7 @@ impl QuicFuscateConnection {
                 congestion_controlled: false,
                 path_control: false,
                 bulk_only: false,
+                fec: FecRole::None,
             },
             congestion_controlled: false,
             paired: false,
@@ -380,7 +377,8 @@ impl QuicFuscateConnection {
         self.outgoing_fec_packets
             .retain(|packet| packet.wire_meta.is_none_or(|meta| meta.systematic));
         let queued_sources_preserved = self.outgoing_fec_packets.len();
-        let queued_repairs_discarded = queued_before.saturating_sub(queued_sources_preserved);
+        let queued_repairs_discarded = queued_before.saturating_sub(queued_sources_preserved)
+            + self.conn.discard_queued_fec_frames();
 
         self.fec_send_scratch.clear();
         self.fec_receive_scratch.clear();
@@ -390,6 +388,7 @@ impl QuicFuscateConnection {
             wire_receiver.set_fountain_seed(seed);
         }
         self.fec_wire_receiver = wire_receiver;
+        self.fec_capture_budget = 0;
         self.fec_tx_profile = None;
         self.fec_tx_sequence = 0;
         self.fec_tx_active = false;
@@ -401,9 +400,21 @@ impl QuicFuscateConnection {
         }
     }
 
+    /// Highest source sequence of one epoch. In-QUIC tags carry 32 bits; the
+    /// margin covers the packets that one send call seals together.
+    const LAST_EPOCH_SEQUENCE: u64 = u32::MAX as u64 - Self::PRODUCE_BATCH_MAX as u64;
+
+    /// Commit the codec shape and epoch for the next packets. The result is the
+    /// outer wrapper profile; in-QUIC framing has none and tags its packets
+    /// through [`Self::next_source_tag`] instead.
     fn prepare_fec_wire_profile(
         &mut self,
     ) -> Result<Option<WireProfile>, crate::error::ConnectionError> {
+        let in_quic = self.fec_framing() == crate::engine::FecFraming::QuicFrame;
+        if in_quic && self.fec_peer != FecPeerSupport::Ready {
+            self.fec_tx_active = false;
+            return Ok(None);
+        }
         if self.fec_tx_seed.is_none() {
             if let Some(seed) = self.conn.fec_send_fountain_seed() {
                 self.fec.set_fountain_seed(seed);
@@ -417,25 +428,138 @@ impl QuicFuscateConnection {
                 return Ok(None);
             }
             Err(error) => {
-                return Err(crate::error::ConnectionError::Transport(error.to_string()));
+                self.abandon_fec_window(&error);
+                return Ok(None);
             }
         };
-        let shape_changed = self.fec_tx_profile.is_some_and(|previous| {
-            previous.codec != candidate.codec
-                || previous.source_count != candidate.source_count
-                || previous.total_count != candidate.total_count
-                || previous.interleave_depth != candidate.interleave_depth
-        });
-        let window_space_exhausted =
-            self.fec_tx_sequence / candidate.source_count as u64 > u32::MAX as u64;
-        if !self.fec_tx_active || shape_changed || window_space_exhausted {
+        // Comparing shapes is not enough: the encoder can leave a shape and
+        // return to it between two packets, and its window is empty then while
+        // the sequence still points into the old one.
+        let encoder_replaced = self.fec.encoder_generation() != self.fec_tx_generation;
+        let sequence_exhausted = self.fec_tx_sequence > Self::LAST_EPOCH_SEQUENCE;
+        if !self.fec_tx_active || encoder_replaced || sequence_exhausted {
             self.fec_tx_epoch = self.fec_tx_epoch.wrapping_add(1).max(1);
             self.fec_tx_sequence = 0;
+            self.fec.restart_send_window();
+            self.fec_tx_generation = self.fec.encoder_generation();
+        }
+        if in_quic && !self.fec_tx_active {
+            // The peer copies packets only while FEC is active, so tell it
+            // before the first source leaves. A lost announcement costs that
+            // one source, because its tag announces FEC as well.
+            self.queue_budgeted_fec_frame(&[], &[]);
         }
         self.fec_tx_active = true;
         let profile = WireProfile { epoch: self.fec_tx_epoch, ..candidate };
         self.fec_tx_profile = Some(profile);
-        Ok(Some(profile))
+        Ok((!in_quic).then_some(profile))
+    }
+
+    /// Tag for the next in-QUIC source, or `None` while this connection does
+    /// not code its packets that way.
+    fn next_source_tag(&self) -> Option<SourceTag> {
+        if !self.fec_tx_active || self.fec_framing() != crate::engine::FecFraming::QuicFrame {
+            return None;
+        }
+        let sequence = u32::try_from(self.fec_tx_sequence).ok()?;
+        self.fec_tx_profile.map(|profile| SourceTag { profile, sequence })
+    }
+
+    /// Pay for one FEC frame from the shared wire budget and queue it. A frame
+    /// that the budget or the queue bound denies is dropped.
+    fn queue_budgeted_fec_frame(&mut self, header: &[u8], body: &[u8]) -> bool {
+        // First byte, packet number and AEAD tag, then frame type and length.
+        const PACKET_OVERHEAD: usize = 1 + 4 + 16 + 2 + 2;
+        let connection_id_len = self.conn.destination_id().as_ref().len();
+        let wire_len = PACKET_OVERHEAD + connection_id_len + header.len() + body.len();
+        let queued = self.conn.try_spend_wire_repair(wire_len as u64)
+            && self.conn.queue_fec_frame(header, body);
+        if !queued {
+            crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
+        }
+        queued
+    }
+
+    fn count_fec_coding_failure(&mut self, error: &dyn std::fmt::Display) {
+        self.fec_coding_failures = self.fec_coding_failures.saturating_add(1);
+        telemetry::FEC_CODING_FAILURES.inc();
+        debug!("FEC coding failed: {error}");
+    }
+
+    /// Give up the current window after an internal FEC error. Protection is
+    /// optional, data is not: sources keep flowing and the next send call
+    /// starts a new epoch with an empty encoder.
+    fn abandon_fec_window(&mut self, error: &dyn std::fmt::Display) {
+        self.count_fec_coding_failure(error);
+        self.fec_tx_active = false;
+    }
+
+    /// Code one sealed packet that carries a source tag and queue the repairs
+    /// it completes.
+    fn protect_quic_packet(&mut self, packet: &[u8], role: FecRole) {
+        let (FecRole::Source { sequence }, Some(profile), true) =
+            (role, self.fec_tx_profile, self.fec_tx_active)
+        else {
+            return;
+        };
+        let sequence = u64::from(sequence);
+        self.fec_tx_sequence = sequence + 1;
+        let pool = self.optimization_manager.memory_pool();
+        let connection_id_len = self.conn.destination_id().as_ref().len();
+        let source = quic_source_symbol(pool.clone(), packet, connection_id_len)
+            .ok_or_else(|| "packet exceeds one pool block".to_string())
+            .and_then(|(symbol, len)| {
+                FecPacket::from_pooled_blocks(sequence, Some(symbol), len, true, None, 0, pool)
+            });
+        let mut source = match source {
+            Ok(source) => source,
+            Err(error) => return self.abandon_fec_window(&error),
+        };
+        source.seq = sequence;
+        let mut coded = std::mem::take(&mut self.fec_send_scratch);
+        self.fec.encode_into(source, &mut coded);
+        for repair in coded.drain(..).filter(|packet| !packet.is_systematic) {
+            let header =
+                Self::repair_meta(profile, sequence, &repair).and_then(wire::encode_repair_header);
+            match header {
+                Ok(header) => {
+                    self.queue_budgeted_fec_frame(
+                        &header,
+                        repair.payload_slice().unwrap_or_default(),
+                    );
+                }
+                Err(error) => {
+                    self.abandon_fec_window(&error);
+                    break;
+                }
+            }
+        }
+        self.fec_send_scratch = coded;
+    }
+
+    /// Wire identity of a repair that the encoder emitted for `source_sequence`.
+    fn repair_meta(
+        profile: WireProfile,
+        source_sequence: u64,
+        repair: &FecPacket,
+    ) -> Result<WirePacketMeta, wire::WireError> {
+        // A repair belongs to the window of its anchor; a lane anchor may sit
+        // one window behind the newest source. Fountain repairs have symbol ids
+        // instead of an anchor and always close the window of that source.
+        let anchor =
+            if profile.codec == wire::WireCodec::Fountain { source_sequence } else { repair.id };
+        WirePacketMeta {
+            profile,
+            window: (anchor / u64::from(profile.source_count)) as u32,
+            sequence: repair.id,
+            repair_index: u16::try_from(repair.seq >> 4)
+                .map_err(|_| wire::WireError::InvalidRepairMetadata)?,
+            block_index: (repair.seq & 0x0F) as u8,
+            systematic: false,
+            // Streaming equations slide over window borders (TODO-1018).
+            sliding: profile.codec == wire::WireCodec::StreamingGf8,
+        }
+        .validate()
     }
 
     /// Strips the FEC framing headroom for a packet that must go on the wire
@@ -458,6 +582,45 @@ impl QuicFuscateConnection {
             .ok_or_else(buffer_too_short)?;
         send_buffer.copy_within(quic_offset..quic_end, 0);
         Ok(None)
+    }
+
+    /// Queue one opaque datagram. `valid: false` makes its send fail like an
+    /// internal transport error.
+    #[cfg(test)]
+    pub(crate) fn queue_wire_datagram_for_test(&mut self, datagram: &[u8], valid: bool) {
+        let profile = WireProfile {
+            epoch: 1,
+            codec: wire::WireCodec::Gf8,
+            source_count: 4,
+            total_count: 6,
+            interleave_depth: 1,
+        };
+        let outside_window = WirePacketMeta {
+            profile,
+            window: 9,
+            sequence: 3,
+            repair_index: 0,
+            block_index: 0,
+            systematic: false,
+            sliding: false,
+        };
+        let pool = self.optimization_manager.memory_pool();
+        let packet = FecPacket::from_block(0, datagram, pool).expect("test datagram");
+        self.outgoing_fec_packets.push_back(OutgoingFecPacket {
+            packet,
+            wire_meta: (!valid).then_some(outside_window),
+            send_info: crate::transport::SendInfo {
+                from: self.local_addr,
+                to: self.peer_addr,
+                at: self.clock.now(),
+                congestion_controlled: false,
+                path_control: false,
+                bulk_only: false,
+                fec: FecRole::None,
+            },
+            congestion_controlled: false,
+            paired: false,
+        });
     }
 
     /// Prepares one wire datagram and discards its address metadata.
@@ -516,7 +679,9 @@ impl QuicFuscateConnection {
         // while production stalls). Reports ride the normal emission path
         // - no extra socket writes, no FEC sequence slot consumed.
         if established && self.fec_wire_receiver.has_pending_recovered() {
-            self.enqueue_repair_ack_report()?;
+            if let Err(error) = self.enqueue_repair_ack_report() {
+                self.count_fec_coding_failure(&error);
+            }
         }
 
         // --- REALITY FALLBACK RESPONSE POLLING ---
@@ -535,6 +700,7 @@ impl QuicFuscateConnection {
                     congestion_controlled: false,
                     path_control: false,
                     bulk_only: false,
+                    fec: FecRole::None,
                 },
             ));
         }
@@ -580,6 +746,7 @@ impl QuicFuscateConnection {
                         congestion_controlled: false,
                         path_control: false,
                         bulk_only: false,
+                        fec: FecRole::None,
                     },
                 );
             }
@@ -608,6 +775,7 @@ impl QuicFuscateConnection {
                     congestion_controlled: false,
                     path_control: false,
                     bulk_only: false,
+                    fec: FecRole::None,
                 },
             ));
         }
@@ -638,6 +806,7 @@ impl QuicFuscateConnection {
                         congestion_controlled: false,
                         path_control: false,
                         bulk_only: false,
+                        fec: FecRole::None,
                     },
                 );
             };
@@ -724,6 +893,7 @@ impl QuicFuscateConnection {
                         congestion_controlled: false,
                         path_control: false,
                         bulk_only: false,
+                        fec: FecRole::None,
                     },
                 ));
             };
@@ -738,6 +908,7 @@ impl QuicFuscateConnection {
                     congestion_controlled: false,
                     path_control: false,
                     bulk_only: false,
+                    fec: FecRole::None,
                 },
             ))
         }
@@ -978,7 +1149,8 @@ impl QuicFuscateConnection {
         let produced = {
             let mut refs: Vec<&mut [u8]> =
                 blocks.iter_mut().map(|block| &mut block[head..]).collect();
-            self.conn.send_admitted_batch(&mut refs, overhead).map_err(|error| {
+            let source_tag = self.next_source_tag();
+            self.conn.send_admitted_batch(&mut refs, overhead, source_tag).map_err(|error| {
                 if matches!(error, crate::error::ConnectionError::BufferTooShort) {
                     error
                 } else if matches!(error, crate::error::ConnectionError::Done) {
@@ -1019,7 +1191,7 @@ impl QuicFuscateConnection {
                 wire::MAX_DATAGRAM_OVERHEAD,
             )
         } else {
-            self.conn.send(&mut send_buffer)
+            self.conn.send_packet(&mut send_buffer, 0, self.next_source_tag())
         };
         let (write, send_info) = match send_result {
             Ok(v) => v,
@@ -1100,9 +1272,7 @@ impl QuicFuscateConnection {
             )
         };
 
-        let quic_frame = self.fec_framing() == crate::engine::FecFraming::QuicFrame;
-        let raw_quic =
-            if quic_frame { Some(send_buffer[quic_range.clone()].to_vec()) } else { None };
+        self.protect_quic_packet(&send_buffer[quic_range], send_info.fec);
 
         let (packet_id, fec_data_len) = if wire_profile.is_some() {
             let quic_len =
@@ -1126,7 +1296,8 @@ impl QuicFuscateConnection {
             packet_id,
             Some(send_buffer),
             fec_data_len,
-            true,
+            // FEC-only packets count as repair bytes in the wire telemetry.
+            send_info.fec != FecRole::Repair,
             None,
             0,
             // Use the same pool the buffer was allocated from to avoid cross-pool leaks
@@ -1145,102 +1316,38 @@ impl QuicFuscateConnection {
             // forced non-bulk and never retick this window.
             self.reorder_window_tick_framed_source(&send_info, now);
             let source_sequence = self.fec_tx_sequence;
-            let window = (source_sequence / profile.source_count as u64) as u32;
-            self.fec.on_send_into(fec_packet, &mut self.fec_send_scratch);
             let mut drained = std::mem::take(&mut self.fec_send_scratch);
+            if self.fec_tx_active {
+                self.fec.encode_into(fec_packet, &mut drained);
+            } else {
+                // The window was abandoned inside this batch.
+                drained.push(fec_packet);
+            }
             for packet in drained.drain(..) {
                 let is_systematic = packet.is_systematic;
-                let (sequence, repair_index, block_index) = if is_systematic {
-                    (
-                        source_sequence,
-                        wire::SYSTEMATIC_REPAIR_INDEX,
-                        (source_sequence % profile.interleave_depth as u64) as u8,
-                    )
+                let wire_meta = if is_systematic {
+                    WirePacketMeta {
+                        profile,
+                        window: (source_sequence / profile.source_count as u64) as u32,
+                        sequence: source_sequence,
+                        repair_index: wire::SYSTEMATIC_REPAIR_INDEX,
+                        block_index: (source_sequence % profile.interleave_depth as u64) as u8,
+                        systematic: true,
+                        sliding: false,
+                    }
                 } else {
-                    (
-                        packet.id,
-                        u16::try_from(packet.seq >> 4).map_err(|_| {
-                            crate::error::ConnectionError::Transport(
-                                "FEC repair ordinal exceeds wire range".to_string(),
-                            )
-                        })?,
-                        (packet.seq & 0x0F) as u8,
-                    )
-                };
-                // Repairs carry the sliding flag under the streaming codec
-                // (TODO-1018) and are tagged by their *anchor's* window -
-                // a lane anchor may legitimately sit one aligned window
-                // behind the newest source when lanes lag.
-                let repair_window = if is_systematic {
-                    window
-                } else {
-                    (sequence / profile.source_count as u64) as u32
+                    match Self::repair_meta(profile, source_sequence, &packet) {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            self.abandon_fec_window(&error);
+                            break;
+                        }
+                    }
                 };
                 let packet_send_info = if is_systematic {
                     send_info
                 } else {
                     crate::transport::SendInfo { bulk_only: false, ..send_info }
-                };
-                if quic_frame && !is_systematic {
-                    let meta = WirePacketMeta {
-                        profile,
-                        window: repair_window,
-                        sequence,
-                        repair_index,
-                        block_index,
-                        systematic: false,
-                        sliding: profile.codec == wire::WireCodec::StreamingGf8,
-                    };
-                    let Some(symbol) = packet.payload_slice() else {
-                        return Err(crate::error::ConnectionError::Transport(
-                            "repair symbol missing".to_string(),
-                        ));
-                    };
-                    let mut body = vec![0u8; wire::SYMBOL_HEADER_LEN + symbol.len()];
-                    let written = wire::write_symbol(meta, symbol, &mut body).map_err(|error| {
-                        crate::error::ConnectionError::Transport(error.to_string())
-                    })?;
-                    body.truncate(written);
-                    // TODO-1052: the shared wire ledger pays for the repair
-                    // datagram before it is queued. A denied repair is
-                    // dropped here - fewer repairs inside the cap is the
-                    // specified behavior; the loss is recorded, not
-                    // papered over with unbudgeted bytes.
-                    if !self.conn.try_spend_wire_repair(body.len() as u64) {
-                        crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
-                        continue;
-                    }
-                    self.conn.dgram_send_parts(&[wire::QUIC_REPAIR_DISCRIMINATOR], &body).map_err(
-                        |error| crate::error::ConnectionError::Transport(error.to_string()),
-                    )?;
-                    if let Some(raw) = raw_quic.as_ref() {
-                        self.conn.set_short_header_pad_target(raw.len());
-                    }
-                    continue;
-                }
-                let packet = if quic_frame && is_systematic {
-                    let raw = raw_quic.as_ref().ok_or_else(|| {
-                        crate::error::ConnectionError::Transport(
-                            "systematic quic image missing".into(),
-                        )
-                    })?;
-                    FecPacket::from_block(sequence, raw, self.optimization_manager.memory_pool())
-                        .map_err(crate::error::ConnectionError::Transport)?
-                } else {
-                    packet
-                };
-                let wire_meta = if quic_frame && is_systematic {
-                    None
-                } else {
-                    Some(WirePacketMeta {
-                        profile,
-                        window: repair_window,
-                        sequence,
-                        repair_index,
-                        block_index,
-                        systematic: is_systematic,
-                        sliding: !is_systematic && profile.codec == wire::WireCodec::StreamingGf8,
-                    })
                 };
                 // TODO-1052: raw-mode repairs are repair-class spend too.
                 // The debit happens at production — before any later
@@ -1260,7 +1367,7 @@ impl QuicFuscateConnection {
                     }
                 }
                 self.outgoing_fec_packets.push_back(OutgoingFecPacket {
-                    wire_meta,
+                    wire_meta: Some(wire_meta),
                     packet,
                     send_info: packet_send_info,
                     congestion_controlled: packet_send_info.congestion_controlled,
@@ -1390,6 +1497,7 @@ impl QuicFuscateConnection {
             congestion_controlled: false,
             path_control: false,
             bulk_only: false,
+            fec: FecRole::None,
         };
         // An open deferral window gathers the transport backlog: producing
         // now would only queue a packet that has to sit held, inflating
@@ -1407,7 +1515,8 @@ impl QuicFuscateConnection {
             self.send_yield_counts[5].set(self.send_yield_counts[5].get() + 1);
             return Ok((0, zero_send_info(now)));
         }
-        let (write, mut send_info) = match self.conn.send(buf) {
+        let source_tag = self.next_source_tag();
+        let (write, mut send_info) = match self.conn.send_packet(buf, 0, source_tag) {
             Ok(v) => v,
             Err(crate::error::ConnectionError::Done) => {
                 // `Done` also covers congestion gating while datagrams are
@@ -1442,6 +1551,7 @@ impl QuicFuscateConnection {
             self.stealth_manager
                 .process_outgoing_packet(&mut buf[..write], !send_info.congestion_controlled)
         };
+        self.protect_quic_packet(&buf[..write], send_info.fec);
 
         let packet_id = self.packet_id_counter;
         self.packet_id_counter = self.packet_id_counter.wrapping_add(1);
@@ -1474,7 +1584,7 @@ impl QuicFuscateConnection {
                     packet_id,
                     Some(send_buffer),
                     write,
-                    true,
+                    send_info.fec != FecRole::Repair,
                     None,
                     0,
                     send_pool,
@@ -1504,7 +1614,8 @@ impl QuicFuscateConnection {
             self.outgoing_fec_packets.len()
         );
         if self.fec.telemetry_enabled() {
-            self.fec.observe_wire_send(true, write, write);
+            let is_source = send_info.fec != FecRole::Repair;
+            self.fec.observe_wire_send(is_source, if is_source { write } else { 0 }, write);
         }
         if let Some(runtime) = self.maybenot.as_mut() {
             runtime.note_wire_emit(now);

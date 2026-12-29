@@ -1,6 +1,6 @@
 use super::state::{AdmittedShortHeader, StagedApplicationAck, StagedControls, StagedStreamFrame};
 use super::*;
-use crate::transport::DatagramClass;
+use crate::transport::{DatagramClass, FecRole};
 
 impl Connection {
     /// `BufferTooShort` carries no site context, so each raise reports its
@@ -700,6 +700,11 @@ impl Connection {
                             self.stats.dgram_recv += 1;
                             self.enqueue_received_datagram(data);
                         }
+                        Frame::FecSource { tag } => self.received_fec_tag = Some(tag),
+                        Frame::Fec { data } => {
+                            ack_eliciting = true;
+                            self.enqueue_received_fec_frame(&data);
+                        }
                         Frame::Ack { ranges, ack_delay, .. } => {
                             // Decode ack_delay using the configured ack_delay_exponent
                             // (RFC 9000 sec. 19.3: ack_delay is in microseconds = value << exponent)
@@ -1208,17 +1213,57 @@ impl Connection {
 
     #[inline(always)]
     pub(super) fn pending_datagram_frame_reserve(&self) -> Option<usize> {
+        let entry = self.dgram_send_queue.get(self.admitted_batch_dgram_skip)?;
         #[cfg(not(feature = "zero_copy_dgram"))]
-        let payload_len = self.dgram_send_queue.get(self.admitted_batch_dgram_skip)?.data.len();
+        let payload_len = entry.data.len();
         #[cfg(feature = "zero_copy_dgram")]
-        let payload_len = self.dgram_send_queue.get(self.admitted_batch_dgram_skip)?.len;
+        let payload_len = entry.len;
         let payload_len_u64 = u64::try_from(payload_len).ok()?;
+        // FEC frames have a two-byte frame type.
         1usize
+            .checked_add(usize::from(entry.class == DatagramClass::Fec))?
             .checked_add(crate::transport::varint::varint_len(payload_len_u64))?
             .checked_add(payload_len)
     }
 
-    /// Stages one DATAGRAM frame without transferring queue ownership.
+    /// Drop the next entries that do not fit an otherwise empty packet of
+    /// `packet_limit` bytes, the most the current path takes. DATAGRAMs are never
+    /// fragmented, so an entry built for a larger path MTU would hold back
+    /// everything queued behind it (TODO-886). New tunnel packets are sized, or
+    /// answered with Packet Too Big, on admission.
+    pub(super) fn drop_datagrams_beyond_path(&mut self, packet_limit: usize) {
+        while let Some(need) = self.pending_datagram_frame_reserve() {
+            let packet_len = 1 + self.dcid.as_ref().len() + 4 + need + self.tag_reserve_1rtt();
+            if packet_len <= packet_limit {
+                return;
+            }
+            self.remove_next_datagram();
+            crate::telemetry::DATAGRAM_PATH_MTU_DROPS.inc();
+            log::debug!(
+                "dropped DATAGRAM: packet of {packet_len} bytes, path takes {packet_limit}"
+            );
+        }
+    }
+
+    fn remove_next_datagram(&mut self) {
+        let Some(entry) = self.dgram_send_queue.remove(self.admitted_batch_dgram_skip) else {
+            return;
+        };
+        if entry.class == DatagramClass::Fec {
+            self.queued_fec_frames = self.queued_fec_frames.saturating_sub(1);
+        }
+        #[cfg(not(feature = "zero_copy_dgram"))]
+        Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
+    }
+
+    /// Whether the next queued entry is an FEC frame.
+    pub(super) fn next_entry_is_fec(&self) -> bool {
+        self.dgram_send_queue
+            .get(self.admitted_batch_dgram_skip)
+            .is_some_and(|entry| entry.class == DatagramClass::Fec)
+    }
+
+    /// Stages one DATAGRAM or FEC frame without transferring queue ownership.
     ///
     /// The caller must commit the front item only after the complete packet has
     /// passed padding, header protection, and AEAD sealing. DATAGRAM frames are
@@ -1231,66 +1276,24 @@ impl Connection {
         out: &mut [u8],
         mut off: usize,
     ) -> Result<(usize, Option<DatagramClass>), crate::error::ConnectionError> {
-        // Drop entries that can never be emitted on this connection: the frame
-        // plus short header and AEAD tag must fit the negotiated UDP payload
-        // bound regardless of the currently confirmed PMTU. A permanently
-        // unemittable entry would wedge the FIFO queue head-of-line and starve
-        // every datagram behind it (TODO-886).
-        while let Some(need) = self.pending_datagram_frame_reserve() {
-            let never_fits = 1usize
-                .saturating_add(self.dcid.as_ref().len())
-                .saturating_add(4)
-                .saturating_add(need)
-                .saturating_add(self.tag_reserve_1rtt())
-                > self.dgram_send_max_size;
-            if !never_fits {
-                break;
-            }
-            #[cfg(not(feature = "zero_copy_dgram"))]
-            if let Some(entry) = self.dgram_send_queue.remove(self.admitted_batch_dgram_skip) {
-                Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
-            }
-            #[cfg(feature = "zero_copy_dgram")]
-            {
-                self.dgram_send_queue.remove(self.admitted_batch_dgram_skip);
-            }
-            static DATAGRAM_DROP_LOG_ONCE: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
-            if !DATAGRAM_DROP_LOG_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!(
-                    "dropped unemittable datagram exceeding negotiated payload bound: need={} max_udp_payload={}",
-                    need,
-                    self.dgram_send_max_size
-                );
-            }
-        }
         if let Some(need) = self.pending_datagram_frame_reserve() {
             let tag_reserve = self.tag_reserve_1rtt();
             log::trace!("maybe_flush_one_datagram_frame: off={} need={} tag_reserve={} out_len={} queue_len={}",
                 off, need, tag_reserve, out.len(), self.dgram_send_queue.len());
-            if off + need + tag_reserve > out.len() {
-                static DATAGRAM_STALL_LOG_ONCE: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                if !DATAGRAM_STALL_LOG_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    log::info!(
-                        "datagram queue head does not fit packet budget: need={} off={} tag_reserve={} out_len={} queue_len={} (head-of-line stall)",
-                        need,
-                        off,
-                        tag_reserve,
-                        out.len(),
-                        self.dgram_send_queue.len()
-                    );
-                }
-            }
             if off + need + tag_reserve <= out.len() {
                 let Some(front) = self.dgram_send_queue.get(self.admitted_batch_dgram_skip) else {
                     return Ok((off, None));
                 };
                 #[cfg(not(feature = "zero_copy_dgram"))]
-                let frame = Frame::Datagram { data: Cow::Borrowed(front.data.as_slice()) };
+                let data = Cow::Borrowed(front.data.as_slice());
                 #[cfg(feature = "zero_copy_dgram")]
-                let frame = Frame::Datagram { data: Cow::Borrowed(&front.data[..front.len]) };
+                let data = Cow::Borrowed(&front.data[..front.len]);
                 let class = front.class;
+                let frame = if class == DatagramClass::Fec {
+                    Frame::Fec { data }
+                } else {
+                    Frame::Datagram { data }
+                };
                 log::trace!("maybe_flush_one_datagram_frame: attempting to write frame, frame_wire_len={:?}", frames::wire_len(&frame));
                 let written = frames::to_bytes(&frame, &mut out[off..])?;
                 log::trace!("maybe_flush_one_datagram_frame: wrote {} bytes", written);
@@ -1306,19 +1309,14 @@ impl Connection {
     pub(super) fn commit_staged_datagram_frame(
         &mut self,
     ) -> Result<(), crate::error::ConnectionError> {
+        let Some(entry) = self.dgram_send_queue.pop_front() else {
+            return Err(crate::error::ConnectionError::InvalidState);
+        };
+        if entry.class == DatagramClass::Fec {
+            self.queued_fec_frames = self.queued_fec_frames.saturating_sub(1);
+        }
         #[cfg(not(feature = "zero_copy_dgram"))]
-        {
-            let Some(dgram) = self.dgram_send_queue.pop_front() else {
-                return Err(crate::error::ConnectionError::InvalidState);
-            };
-            Self::return_dgram_freelist(&mut self.dgram_send_freelist, dgram.data);
-        }
-        #[cfg(feature = "zero_copy_dgram")]
-        {
-            if self.dgram_send_queue.pop_front().is_none() {
-                return Err(crate::error::ConnectionError::InvalidState);
-            }
-        }
+        Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
         self.stats.dgram_sent = self.stats.dgram_sent.saturating_add(1);
         Ok(())
     }
@@ -1733,6 +1731,7 @@ impl Connection {
             congestion_controlled: true,
             path_control: true,
             bulk_only: false,
+            fec: FecRole::None,
         };
         self.mark_unvalidated_path_send(send_local, send_peer, off);
         self.stats.sent += 1;

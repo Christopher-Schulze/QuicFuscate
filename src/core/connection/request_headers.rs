@@ -50,11 +50,25 @@ impl QuicFuscateConnection {
         headers.push(crate::transport::h3::Header::new(b"x-qf-hop-budget", hop_budget.as_bytes()));
     }
 
+    /// Offer or confirm that this endpoint receives in-QUIC FEC frames.
+    pub(super) fn fec_support_header() -> crate::transport::h3::Header {
+        crate::transport::h3::Header::new(b"x-qf-fec", b"1")
+    }
+
+    pub(super) fn has_fec_support_header(headers: &[crate::transport::h3::Header]) -> bool {
+        let expected = Self::fec_support_header();
+        headers.iter().any(|header| {
+            header.name().eq_ignore_ascii_case(expected.name())
+                && header.value() == expected.value()
+        })
+    }
+
     pub(super) fn build_masque_request_headers(&self) -> Vec<crate::transport::h3::Header> {
         let mut headers = Vec::new();
         Self::inject_qkey_auth_header(self.qkey_auth_token_hex.as_deref(), &mut headers);
         Self::inject_connection_generation_header(self.client_connection_generation, &mut headers);
         Self::inject_circuit_headers(self.circuit_id, self.circuit_hop_budget, &mut headers);
+        headers.push(Self::fec_support_header());
         headers
     }
 }

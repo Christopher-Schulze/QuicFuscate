@@ -51,6 +51,12 @@ pub struct Connection {
     pub(super) stats: Stats,
     pub(super) dgram_recv_queue: DatagramQueue,
     pub(super) dgram_send_queue: DatagramSendQueue,
+    /// FEC frames at the head of `dgram_send_queue`.
+    pub(super) queued_fec_frames: usize,
+    /// Received FEC frames the core has not consumed yet.
+    pub(super) fec_recv_queue: VecDeque<Vec<u8>>,
+    /// Source tag of the packet received last.
+    pub(super) received_fec_tag: Option<[u8; crate::transport::FEC_SOURCE_TAG_LEN]>,
     #[cfg(not(feature = "zero_copy_dgram"))]
     /// Bounded free-list of drained queue buffers; enqueue reuses them instead
     /// of a fresh `Vec` allocation per DATAGRAM.
@@ -236,6 +242,7 @@ pub(crate) struct AdmittedShortHeader {
     pub(super) pmtu_probe_size: Option<usize>,
     pub(super) pmtu_probe_bypassed_congestion: bool,
     pub(super) staged_bulk: bool,
+    pub(super) fec: crate::transport::FecRole,
     pub(super) datagram_overhead: usize,
     pub(super) now: std::time::Instant,
 }

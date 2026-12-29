@@ -401,6 +401,7 @@ fn connection_local_wire_metrics_have_positive_and_negative_controls() {
     fec.observe_wire_send(false, 0, 132);
     fec.observe_wire_receive(WireReceiveReport::raw_source(100));
     fec.observe_wire_receive(WireReceiveReport {
+        admission: Default::default(),
         systematic: false,
         source_payload_bytes: 0,
         wire_bytes: 132,

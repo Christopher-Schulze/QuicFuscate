@@ -337,6 +337,24 @@ pub fn export_telemetry_text() -> String {
         );
         let _ = writeln!(
             out,
+            "quicfuscate_fec_symbol_duplicates_total {}",
+            FEC_SYMBOL_DUPLICATES.get()
+        );
+        let _ = writeln!(out, "quicfuscate_fec_symbol_invalid_total {}", FEC_SYMBOL_INVALID.get());
+        let _ =
+            writeln!(out, "quicfuscate_fec_coding_failures_total {}", FEC_CODING_FAILURES.get());
+        let _ = writeln!(
+            out,
+            "quicfuscate_datagram_path_mtu_drops_total {}",
+            DATAGRAM_PATH_MTU_DROPS.get()
+        );
+        let _ = writeln!(
+            out,
+            "quicfuscate_fec_symbol_resource_limited_total {}",
+            FEC_SYMBOL_RESOURCE_LIMITED.get()
+        );
+        let _ = writeln!(
+            out,
             "quicfuscate_fec_repairs_budget_dropped_total {}",
             FEC_REPAIRS_BUDGET_DROPPED.get()
         );

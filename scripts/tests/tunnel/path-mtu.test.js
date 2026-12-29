@@ -53,7 +53,7 @@ test("reports oversized and expired packets to their senders", () => withNetwork
   /** @param {string} outcome */
   const counted = async (outcome) => (await vpn.metrics()).get(`quicfuscate_routing_packets_total{outcome="${outcome}"}`) ?? 0;
 
-  // The client's own device lets these packets pass, so only the server can object.
+  // The client's own device lets these packets pass and each still fits one datagram, so only the server can object.
   await client.run(["ip", "link", "set", "dev", TUN, "mtu", "1500"]);
   await client.run(["ip", "route", "add", `${INTERNET.v4}.0/24`, "dev", TUN]);
   await client.run(["ip", "-6", "route", "add", `${INTERNET.v6}:/64`, "dev", TUN]);
@@ -62,7 +62,7 @@ test("reports oversized and expired packets to their senders", () => withNetwork
   // Separate destinations, because the first answer makes the kernel fragment later packets to the same one.
   await oversized(client, `${INTERNET.v4}.11`, 1300, "-M", "do");
   await oversized(client, `${INTERNET.v4}.12`, 1300, "-M", "dont");
-  await oversized(client, `${INTERNET.v6}:11`, 1320);
+  await oversized(client, `${INTERNET.v6}:11`, 1280);
   await atClient.until("size errors for the client", (packets) => answered(packets, `${TUNNEL.v4}.2`, 2) && answered(packets, `${TUNNEL.v6}:2`, 1));
   expect(await counted("packet_too_big")).toBeGreaterThanOrEqual(before + 3);
   expect(await counted("icmpv6")).toBeGreaterThan(0);

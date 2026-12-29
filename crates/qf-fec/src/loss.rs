@@ -9,6 +9,43 @@ const FOUNTAIN_MIN_RECENT_OBSERVATIONS: u64 = 32;
 /// engage. A single lossy batch (e.g. in-flight packets declared lost after a
 /// settle gap) must not escalate on its own.
 const FOUNTAIN_SUSTAINED_REPORTS: u32 = 3;
+/// Packets per block of the sustained loss measurement.
+const SUSTAINED_LOSS_BLOCK: u64 = 512;
+/// Fewest measured packets that can confirm the rescue tier.
+const SUSTAINED_LOSS_MIN_PACKETS: u64 = 64;
+/// Standard deviations by which measured loss must exceed the threshold.
+const SUSTAINED_LOSS_CONFIDENCE: f64 = 2.5;
+
+/// Measured loss over at most the last two blocks of packets. The burst window is
+/// too short to confirm the rescue tier: with 16 slots, random 20% loss reads as
+/// 25% or more in four of ten windows.
+#[derive(Default)]
+struct SustainedLoss {
+    current: (u64, u64),
+    previous: (u64, u64),
+}
+
+impl SustainedLoss {
+    fn record(&mut self, acknowledged: usize, lost: usize) {
+        self.current.0 = self.current.0.saturating_add(acknowledged as u64 + lost as u64);
+        self.current.1 = self.current.1.saturating_add(lost as u64);
+        if self.current.0 >= SUSTAINED_LOSS_BLOCK {
+            self.previous = std::mem::take(&mut self.current);
+        }
+    }
+
+    /// Whether the loss exceeds `threshold` by more than chance explains. Heavy
+    /// loss proves itself within few packets, loss near the threshold never does.
+    fn exceeds(&self, threshold: f32) -> bool {
+        let seen = self.previous.0 + self.current.0;
+        let lost = self.previous.1 + self.current.1;
+        let threshold = f64::from(threshold);
+        let expected = seen as f64 * threshold;
+        let deviation = (expected * (1.0 - threshold)).sqrt();
+        seen >= SUSTAINED_LOSS_MIN_PACKETS
+            && lost as f64 >= expected + SUSTAINED_LOSS_CONFIDENCE * deviation
+    }
+}
 
 /// Bounded EMA, burst-window, Kalman, and change-point loss estimator.
 #[doc(hidden)]
@@ -32,6 +69,7 @@ pub struct LossEstimator {
     clean_streak: u32,
     fountain_streak: u32,
     projected_carry: f32,
+    sustained: SustainedLoss,
 }
 
 impl LossEstimator {
@@ -71,6 +109,7 @@ impl LossEstimator {
             clean_streak: 0,
             fountain_streak: 0,
             projected_carry: 0.0,
+            sustained: SustainedLoss::default(),
         }
     }
 
@@ -88,6 +127,7 @@ impl LossEstimator {
     /// Report actual ACK/loss evidence, preserving clean-link proof semantics.
     #[doc(hidden)]
     pub fn report_actual_observation(&mut self, acknowledged: usize, lost: usize) {
+        self.sustained.record(acknowledged, lost);
         if lost > 0 {
             self.clean_streak = 0;
         } else if acknowledged > 0 {
@@ -95,6 +135,7 @@ impl LossEstimator {
                 self.clean_streak.saturating_add(acknowledged.min(u32::MAX as usize) as u32);
             if self.clean_streak >= 32 {
                 self.burst_window.clear();
+                self.sustained = SustainedLoss::default();
             }
         }
     }
@@ -196,9 +237,10 @@ impl LossEstimator {
     /// Whether the estimator has enough sustained evidence for fountain recovery.
     ///
     /// Requires the qualification condition (EMA and recent loss at or above the
-    /// fountain threshold) to hold across several consecutive reports and the
-    /// recent window to be saturated — a single lossy batch must never engage
-    /// the rescue tier.
+    /// fountain threshold) to hold across several consecutive reports, the
+    /// recent window to be saturated and the measured loss to exceed the
+    /// threshold beyond chance. Neither a single lossy batch nor a random streak
+    /// may engage the rescue tier, which quintuples the traffic.
     #[doc(hidden)]
     pub fn fountain_ready(&self) -> bool {
         self.fountain_streak >= FOUNTAIN_SUSTAINED_REPORTS
@@ -206,6 +248,7 @@ impl LossEstimator {
             && self.burst_window.len() >= self.burst_capacity
             && self.ema_loss_rate >= FOUNTAIN_LOSS_THRESHOLD
             && self.recent_loss_rate() >= FOUNTAIN_LOSS_THRESHOLD
+            && self.sustained.exceeds(FOUNTAIN_LOSS_THRESHOLD)
     }
 
     /// Whether a significant change or burst was detected recently.
@@ -308,6 +351,43 @@ mod tests {
             }
         }
         assert!(armed, "sustained 40% loss must arm the fountain tier");
+    }
+
+    /// Feed independent random losses in reports of four packets and return how
+    /// many packets it took to arm the rescue tier.
+    fn packets_until_armed(seed: u64, loss_percent: u64, packets: usize) -> Option<usize> {
+        let mut est = prod_estimator();
+        let mut state = seed;
+        for report in 1..=packets / 4 {
+            let lost = (0..4)
+                .filter(|_| {
+                    // SplitMix64
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut value = state;
+                    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    (value ^ (value >> 31)) % 100 < loss_percent
+                })
+                .count();
+            est.report_actual_observation(4 - lost, lost);
+            est.report_smoothed_rate(lost as f32 / 4.0, 4);
+            if est.fountain_ready() {
+                return Some(report * 4);
+            }
+        }
+        None
+    }
+
+    /// The rescue tier separates 20% from 35% random loss and reacts in time.
+    #[test]
+    fn random_moderate_loss_does_not_arm_fountain() {
+        let false_alarms =
+            (0..100).filter(|&seed| packets_until_armed(seed, 20, 3_000).is_some()).count();
+        assert!(false_alarms <= 1, "{false_alarms} of 100 paths with 20% loss armed the rescue");
+        for seed in 0..100 {
+            let armed = packets_until_armed(seed, 35, 3_000);
+            assert!(armed.is_some_and(|packets| packets <= 1_024), "seed {seed}: {armed:?}");
+        }
     }
 
     /// A long stable era starves Kalman process noise to its floor; once the

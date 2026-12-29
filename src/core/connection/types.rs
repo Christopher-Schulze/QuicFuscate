@@ -9,6 +9,16 @@ pub(crate) const MAX_H3_TUNNEL_PENDING_LEN: usize =
 pub(crate) const IPV6_MINIMUM_LINK_MTU: usize = 1280;
 pub(crate) const MAX_BOUND_MASQUE_FLOWS: usize = qf_engine_types::MAX_CIRCUIT_HOPS as usize + 2;
 
+/// Peer support for in-QUIC FEC frames, negotiated in the headers of the
+/// authenticated MASQUE request. FEC stays off towards any other peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FecPeerSupport {
+    Unknown,
+    /// Offered by a client whose flow the server has not accepted yet.
+    Offered,
+    Ready,
+}
+
 #[derive(Default)]
 pub(crate) struct H3TunnelFrameDecoder {
     pub(crate) pending: Vec<u8>,

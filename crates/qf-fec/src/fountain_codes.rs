@@ -79,7 +79,11 @@ fn deterministic_source_indices_into(
     if symbol_count == 0 {
         return;
     }
-    let mut rng_state = rng_seed.wrapping_add(symbol_id.wrapping_mul(SPLITMIX64_GAMMA));
+    // Hash the id first: ids that differ by one would otherwise walk the same
+    // SplitMix sequence one step apart and share almost all their draws, which
+    // leaves sources that no repair of a window covers.
+    let mut id_state = symbol_id;
+    let mut rng_state = rng_seed ^ splitmix64_next(&mut id_state);
     let random = (splitmix64_next(&mut rng_state) as f64) / (u64::MAX as f64);
     let degree = degree_dist
         .iter()
@@ -111,6 +115,8 @@ pub struct LTEncoder {
     selected_scratch: HashSet<usize>,
     /// Reusable XOR accumulation buffer for generated repair symbols.
     encoded_scratch: Vec<u8>,
+    /// Id of the newest buffered source; repair ids derive from it.
+    window_anchor: u64,
 }
 
 impl LTEncoder {
@@ -134,6 +140,7 @@ impl LTEncoder {
             indices_scratch: Vec::new(),
             selected_scratch: HashSet::new(),
             encoded_scratch: Vec::with_capacity(symbol_size),
+            window_anchor: 0,
         }
     }
 
@@ -315,6 +322,16 @@ impl LTEncoder {
     #[doc(hidden)]
     pub fn set_seed(&mut self, rng_seed: u64) {
         self.rng_seed = rng_seed;
+    }
+
+    #[doc(hidden)]
+    pub fn set_window_anchor(&mut self, source_id: u64) {
+        self.window_anchor = source_id;
+    }
+
+    #[doc(hidden)]
+    pub fn window_anchor(&self) -> u64 {
+        self.window_anchor
     }
 }
 
@@ -676,8 +693,19 @@ impl LTDecoder {
         {
             return self.reject_symbol("invalid source-index set");
         }
-        if !self.insert_symbol(symbol_id, data) {
+        // Decoding a source reduces only the symbols retained at that moment,
+        // so a later symbol has to drop its known sources here.
+        let (known, indices): (Vec<usize>, Vec<usize>) =
+            indices.into_iter().partition(|&index| self.decoded_symbols[index].is_some());
+        if indices.is_empty() || !self.insert_symbol(symbol_id, data) {
             return false;
+        }
+        if let Some(encoded) = self.received_symbols.get_mut(&symbol_id) {
+            for source in known.iter().filter_map(|&index| self.decoded_symbols[index].as_ref()) {
+                let source = source.as_slice();
+                let len = source.len().min(encoded.len());
+                fast_xor_inplace(&source[..len], &mut encoded[..len]);
+            }
         }
         let degree_one = indices.len() == 1;
         for &index in &indices {

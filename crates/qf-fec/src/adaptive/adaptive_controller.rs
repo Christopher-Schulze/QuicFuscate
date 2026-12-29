@@ -17,6 +17,9 @@ pub struct AdaptiveFec {
     // Using InterleavedEncoder for burst loss protection (default depth=4)
     #[doc(hidden)]
     pub encoder: Arc<Mutex<internal::InterleavedEncoder>>,
+    /// Changes whenever the encoder loses its window other than by completing
+    /// it. The wire owner must then start a new epoch.
+    encoder_generation: u64,
     // Using InterleavedDecoder (wraps LazyDecoder) for burst loss recovery
     #[doc(hidden)]
     pub decoder: Arc<Mutex<internal::InterleavedDecoder>>,
@@ -178,6 +181,7 @@ impl AdaptiveFec {
                 interleave_depth,
                 &runtime_policy,
             ))),
+            encoder_generation: 0,
             active_mode: mode,
             mode_manager: Arc::new(Mutex::new(internal::ModeManager::with_runtime_policy(
                 mode,
@@ -238,8 +242,16 @@ impl AdaptiveFec {
     /// path allocation-free for the common Zero/no-repair case while preserving the exact
     /// packet emission semantics of [`AdaptiveFec::on_send`].
     pub fn on_send_into(&mut self, packet: FecPacket, output: &mut Vec<FecPacket>) {
-        output.clear();
         self.commit_pending_target_if_ready();
+        self.encode_into(packet, output);
+    }
+
+    /// [`Self::on_send_into`] without committing a pending transition. The wire
+    /// path commits in [`Self::wire_profile`] only, so every source of a sealed
+    /// batch enters the encoder that its announced profile describes.
+    #[doc(hidden)]
+    pub fn encode_into(&mut self, packet: FecPacket, output: &mut Vec<FecPacket>) {
+        output.clear();
 
         // **ZERO-CPU FAST PATH**: Ultra-optimized pass-through
         let mode = self.active_mode;
@@ -499,6 +511,31 @@ impl AdaptiveFec {
         let Some(pending) = self.pending_transition else {
             return;
         };
+        let target = pending.target;
+        let (mode, k, n, depth) =
+            Self::run_feedback_phase(diagnostics_enabled, "transition-parameters", || {
+                let current_window = self.mode_manager.lock().current_window().max(1);
+                let (mode, requested_k, requested_n) = internal::ModeManager::params_for_target(
+                    target,
+                    current_window,
+                    self.runtime_policy.auto_gf4_enabled,
+                );
+                let (k, n, depth) = wire_safe_encoder_params(
+                    mode,
+                    requested_k,
+                    requested_n,
+                    self.interleave_depth,
+                    self.runtime_policy.interleave_enabled,
+                );
+                (mode, k, n, depth)
+            });
+        let old_mode = self.active_mode;
+        let old_window = self.telemetry.effective_window;
+        if old_mode == mode && old_window == k {
+            // Nothing changes, so the current window must survive untouched.
+            self.pending_transition = None;
+            return;
+        }
         let clean_zero_transition = pending.target.family == FecBackendFamily::Zero
             && self.loss_estimator.clean_link_confirmed();
         let active_window_blocks_transition =
@@ -522,30 +559,8 @@ impl AdaptiveFec {
         if active_window_blocks_transition {
             return;
         }
-        let target = pending.target;
-        let (mode, k, n, depth) =
-            Self::run_feedback_phase(diagnostics_enabled, "transition-parameters", || {
-                let current_window = self.mode_manager.lock().current_window().max(1);
-                let (mode, requested_k, requested_n) = internal::ModeManager::params_for_target(
-                    target,
-                    current_window,
-                    self.runtime_policy.auto_gf4_enabled,
-                );
-                let (k, n, depth) = wire_safe_encoder_params(
-                    mode,
-                    requested_k,
-                    requested_n,
-                    self.interleave_depth,
-                    self.runtime_policy.interleave_enabled,
-                );
-                (mode, k, n, depth)
-            });
-        let old_mode = self.active_mode;
-        let old_window = self.telemetry.effective_window;
         self.pending_transition = None;
-        if old_mode == mode && old_window == k {
-            return;
-        }
+        self.encoder_generation = self.encoder_generation.wrapping_add(1);
         Self::run_feedback_phase(diagnostics_enabled, "transition-encoder-replace", || {
             let mut encoder = internal::InterleavedEncoder::new_with_policy(
                 mode,

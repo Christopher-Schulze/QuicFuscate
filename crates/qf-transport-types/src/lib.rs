@@ -213,6 +213,24 @@ pub enum DatagramClass {
     /// (e.g. TCP inside the tunnel), so the packet skips FEC framing and
     /// goes on the wire unframed.
     Bulk,
+    /// Fec: an in-QUIC FEC frame. It leaves in a packet of its own, is never
+    /// protected itself and is dropped when it no longer fits the path.
+    Fec,
+}
+
+/// Encoded size of an in-QUIC FEC source tag.
+pub const FEC_SOURCE_TAG_LEN: usize = 13;
+
+/// Role of one sent packet in the in-QUIC FEC stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FecRole {
+    /// Neither protected nor carrying FEC data.
+    #[default]
+    None,
+    /// Carries the source tag with this sequence.
+    Source { sequence: u32 },
+    /// Carries one FEC frame and no application data.
+    Repair,
 }
 
 /// Information about a sent datagram.
@@ -233,6 +251,8 @@ pub struct SendInfo {
     /// FEC framing: their inner protocol recovers losses itself, and repair
     /// bandwidth stays reserved for protected traffic (TODO-1011).
     pub bulk_only: bool,
+    /// Role in the in-QUIC FEC stream.
+    pub fec: FecRole,
 }
 
 /// ACK block list carried inside [`Frame::Ack`].
@@ -302,6 +322,11 @@ pub enum Frame<'a> {
     HandshakeDone,
     /// DATAGRAM frame carrying unreliable application data (RFC 9221).
     Datagram { data: Cow<'a, [u8]> },
+    /// Tag of a packet that is an in-QUIC FEC source (private frame).
+    FecSource { tag: [u8; FEC_SOURCE_TAG_LEN] },
+    /// In-QUIC FEC data (private frame): a repair symbol, a repair-ACK report,
+    /// or nothing, which announces that tagged sources follow.
+    Fec { data: Cow<'a, [u8]> },
     /// Parsed datagram header only (length known, data not yet read).
     DatagramHeader { length: usize },
 }
@@ -468,6 +493,7 @@ mod tests {
             congestion_controlled: false,
             path_control: true,
             bulk_only: false,
+            fec: FecRole::None,
         };
         assert!(!send.congestion_controlled);
         assert!(send.path_control);

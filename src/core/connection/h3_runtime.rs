@@ -172,6 +172,14 @@ impl QuicFuscateConnection {
                             );
                             }
                         }
+                        // The response to an authenticated MASQUE request confirms that
+                        // the server receives in-QUIC FEC frames.
+                        if h3.masque_established(sid)
+                            && self.masque_local_flows.contains_key(&(sid / 4))
+                            && Self::has_fec_support_header(&list)
+                        {
+                            self.fec_peer = FecPeerSupport::Ready;
+                        }
                         // Detect peer-initiated MASQUE CONNECT-UDP requests (server side:
                         // the client opens the flow). Record the stream id and provision
                         // QUIC DATAGRAM queues so downlink sends work. Inlined here
@@ -236,6 +244,11 @@ impl QuicFuscateConnection {
                                                     control_sent: false,
                                                 },
                                             );
+                                            if self.fec_peer == FecPeerSupport::Unknown
+                                                && Self::has_fec_support_header(&list)
+                                            {
+                                                self.fec_peer = FecPeerSupport::Offered;
+                                            }
                                             crate::telemetry::MASQUE_ACTIVE.store(
                                                 1,
                                                 std::sync::atomic::Ordering::Relaxed,
@@ -1409,7 +1422,14 @@ impl QuicFuscateConnection {
             return Ok(false);
         }
         let h3 = self.h3_conn.as_mut().ok_or(crate::error::ConnectionError::Done)?;
-        h3.accept_masque_connect(&mut self.conn, stream_id)?;
+        // An old client never offered FEC frames and sees an unchanged response.
+        if self.fec_peer == FecPeerSupport::Unknown {
+            h3.accept_masque_connect(&mut self.conn, stream_id)?;
+        } else {
+            let confirmation = [Self::fec_support_header()];
+            h3.accept_masque_connect_with_headers(&mut self.conn, stream_id, &confirmation)?;
+            self.fec_peer = FecPeerSupport::Ready;
+        }
         if let Some(flow) = self.masque_peer_flows.get_mut(&flow_id) {
             flow.accepted = true;
         }

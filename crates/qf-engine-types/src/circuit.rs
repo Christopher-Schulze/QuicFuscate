@@ -11,8 +11,13 @@ pub const MAX_CIRCUIT_HOPS: u8 = 8;
 pub const MAX_CIRCUIT_HOP_LABEL_CHARS: usize = 128;
 /// Minimum UDP datagram size that every inner QUIC hop must retain.
 pub const MIN_INNER_QUIC_DATAGRAM: u16 = 1200;
-/// Maximum FEC wire framing for one protected QUIC datagram.
-pub const NESTED_FEC_OVERHEAD: u16 = 36;
+/// Largest FEC cost of one protected QUIC datagram. In-QUIC framing needs more
+/// room than the wrapper because a repair travels in a QUIC packet of its own.
+pub const NESTED_FEC_OVERHEAD: u16 = {
+    let (wrapper, in_quic) =
+        (qf_fec::wire::MAX_DATAGRAM_OVERHEAD, qf_fec::wire::SOURCE_PACKET_OVERHEAD);
+    (if wrapper > in_quic { wrapper } else { in_quic }) as u16
+};
 /// Maximum QUIC short-header cost: flags, 20-byte DCID, 4-byte PN, and 16-byte tag.
 pub const NESTED_QUIC_OVERHEAD: u16 = 41;
 /// Maximum HTTP Datagram type plus quarter-stream Flow-ID varints.
@@ -544,13 +549,15 @@ mod tests {
 
     #[test]
     fn recursive_budget_uses_the_declared_worst_case_wire_components() {
-        assert_eq!(NESTED_FEC_OVERHEAD, 32 + 2 * 2);
+        // Repair growth (packet header, tag, frame header, repair header, lengths)
+        // plus the tag frame of the source itself.
+        assert_eq!(NESTED_FEC_OVERHEAD, (1 + 4 + 16 + 4 + 15 + 4) + (2 + 13));
         assert_eq!(NESTED_QUIC_OVERHEAD, 1 + 20 + 4 + 16);
         assert_eq!(NESTED_HTTP_DATAGRAM_OVERHEAD, 2 + 8);
-        assert_eq!(NESTED_MASQUE_OVERHEAD, 87);
-        assert_eq!(inner_tun_mtu(1500, false), 1413);
-        assert_eq!(inner_tun_mtu(1500, true), 1413);
-        assert_eq!(inner_tun_mtu(1280, false), 1193);
+        assert_eq!(NESTED_MASQUE_OVERHEAD, 110);
+        assert_eq!(inner_tun_mtu(1500, false), 1390);
+        assert_eq!(inner_tun_mtu(1500, true), 1390);
+        assert_eq!(inner_tun_mtu(1280, false), 1170);
         assert_eq!(inner_tun_mtu(1280, true), 1280);
         assert_eq!(inner_tun_mtu(576, false), 576);
         assert_eq!(follow_live_inner_mtu(1413, 1280, true), 1280);
@@ -568,7 +575,7 @@ mod tests {
             ],
             ..CircuitConfig::default()
         };
-        assert_eq!(circuit.effective_inner_datagram_budget(1500).unwrap(), 1413);
+        assert_eq!(circuit.effective_inner_datagram_budget(1500).unwrap(), 1390);
     }
 
     #[test]

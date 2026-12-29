@@ -392,17 +392,19 @@ impl Decoder8 {
         // Collect unknown ids from all equations
         use std::collections::BTreeSet;
         let mut unknown_set = BTreeSet::new();
-        let mut min_len = usize::MAX;
+        // Sliding equations cover different sources and so differ in length. A
+        // shorter one is zero-padded: all sources it covers end before it does.
+        let mut symbol_len = 0;
         for eq in &self.equations {
-            min_len = ::core::cmp::min(min_len, eq.len);
+            symbol_len = symbol_len.max(eq.len);
             for (_, sid) in self.unknown_ids_for(eq.base_id, &eq.coeffs) {
                 unknown_set.insert(sid);
             }
         }
-        if unknown_set.is_empty() || min_len == 0 {
+        if unknown_set.is_empty() || symbol_len == 0 {
             return false;
         }
-        if min_len > self.mem_pool.block_size() {
+        if symbol_len > self.mem_pool.block_size() {
             return false;
         }
         let unknowns: Vec<u64> = unknown_set.into_iter().collect();
@@ -434,14 +436,14 @@ impl Decoder8 {
         // operations are identical for every RHS, so batching all B columns
         // into one augmented matrix costs O(u^2 * m + B * u * m) - the
         // asymptotic optimum for dense elimination.
-        let mut yb: Vec<Vec<u8>> = vec![vec![0u8; min_len]; m];
+        let mut yb: Vec<Vec<u8>> = vec![vec![0u8; symbol_len]; m];
         for (i, eq) in self.equations.iter().enumerate() {
             let eq_len = eq.len;
             let eq_data = &eq.data;
             // rhs = eq_data, then XOR-accumulate every known coefficient's
             // contribution in one SIMD pass per non-zero coefficient -
-            // O(min_len * nnz) instead of O(min_len * k) scalar lookups.
-            let head = min_len.min(eq_len);
+            // O(symbol_len * nnz) instead of O(symbol_len * k) scalar lookups.
+            let head = symbol_len.min(eq_len);
             yb[i][..head].copy_from_slice(&eq_data[..head]);
             for (j, &cj) in eq.coeffs.iter().enumerate().take(self.k) {
                 if cj == 0 {
@@ -449,7 +451,7 @@ impl Decoder8 {
                 }
                 let sid = self.source_id_for(eq.base_id, j);
                 if let Some((ref kd, klen)) = self.known.get(&sid) {
-                    let sl = min_len.min(*klen);
+                    let sl = symbol_len.min(*klen);
                     gf_tables::gf_mul_scalar_slice(cj, &kd[..sl], &mut yb[i][..sl]);
                 }
             }
@@ -490,7 +492,7 @@ impl Decoder8 {
                 // Eliminate column in other rows (SIMD-accelerated multiply-and-XOR)
                 let pivot_row_snapshot = ab[row].clone();
                 // Split the RHS block once so the pivot row can be read while
-                // other rows are mutated - replaces a min_len-byte clone per
+                // other rows are mutated - replaces a symbol_len-byte clone per
                 // eliminated row.
                 let (yb_lo, yb_hi) = yb.split_at_mut(row);
                 let (yb_pivot, yb_hi) = yb_hi.split_at_mut(1);
@@ -527,7 +529,7 @@ impl Decoder8 {
         }
 
         // Extract solutions where pivot exists
-        let mut recon: Vec<Vec<u8>> = vec![vec![0u8; min_len]; u];
+        let mut recon: Vec<Vec<u8>> = vec![vec![0u8; symbol_len]; u];
         let mut solved_any = false;
         for (col, &r) in piv_row_for_col.iter().enumerate().take(u) {
             if r == usize::MAX {
@@ -547,13 +549,13 @@ impl Decoder8 {
                 continue;
             }
             let mut buf = PooledBlock::new(Arc::clone(&self.mem_pool));
-            buf[..min_len].copy_from_slice(&recon[col][..min_len]);
+            buf[..symbol_len].copy_from_slice(&recon[col][..symbol_len]);
             let mut buf2 = PooledBlock::new(Arc::clone(&self.mem_pool));
-            buf2[..min_len].copy_from_slice(&recon[col][..min_len]);
+            buf2[..symbol_len].copy_from_slice(&recon[col][..symbol_len]);
             let packet = match FecPacket::from_pooled_blocks(
                 *sid,
                 Some(buf2),
-                min_len,
+                symbol_len,
                 true,
                 None,
                 0,
@@ -562,7 +564,7 @@ impl Decoder8 {
                 Ok(packet) => packet,
                 Err(_) => return false,
             };
-            self.known.insert(*sid, (buf, min_len));
+            self.known.insert(*sid, (buf, symbol_len));
             self.emit_q.push_back(packet);
         }
         self.equations.clear();
@@ -575,9 +577,9 @@ impl Decoder8 {
         // Collect unknown source IDs.
         use std::collections::BTreeSet;
         let mut unknown_set = BTreeSet::new();
-        let mut min_len = usize::MAX;
+        let mut symbol_len = 0;
         for eq in &self.equations {
-            min_len = ::core::cmp::min(min_len, eq.len);
+            symbol_len = symbol_len.max(eq.len);
             for j in 0..self.k {
                 if eq.coeffs.get(j).copied().unwrap_or(0) != 0 {
                     let sid = self.source_id_for(eq.base_id, j);
@@ -618,13 +620,13 @@ impl Decoder8 {
 
         // Block Wiedemann for parallel processing
         let _block_size = 32.min(n / 4 + 1);
-        let mut solutions = vec![vec![0u8; min_len]; n];
+        let mut solutions = vec![vec![0u8; symbol_len]; n];
 
         // Parallel byte-wise solve with Rayon (without mutable capture)
         let equation_count = self.equations.len();
         let rayon_workers = rayon::current_num_threads().max(1);
-        let byte_chunk_len = min_len.div_ceil(rayon_workers).max(1);
-        let byte_indices: Vec<usize> = (0..min_len).collect();
+        let byte_chunk_len = symbol_len.div_ceil(rayon_workers).max(1);
+        let byte_indices: Vec<usize> = (0..symbol_len).collect();
         let byte_solutions: Vec<Option<Vec<u8>>> = byte_indices
             .into_par_iter()
             .chunks(byte_chunk_len)
@@ -641,21 +643,16 @@ impl Decoder8 {
                         .into_iter()
                         .map(|byte_idx| {
                             // Rebuild the matrix view for this byte in the
-                            // persistent scratch buffers - rows for equations
-                            // shorter than byte_idx stay zeroed. The solver
-                            // only reads dimensions plus the validation below,
-                            // so per-byte state is just these fills.
-                            rhs.fill(0);
+                            // persistent scratch buffers. The solver only reads
+                            // dimensions plus the validation below, so per-byte
+                            // state is just these fills. Shorter equations are
+                            // zero-padded on the right-hand side.
                             for (i, eq) in self.equations.iter().enumerate() {
-                                if byte_idx < eq.len {
-                                    rhs[i] = eq.data[byte_idx];
-                                    for (cell, entry) in
-                                        matrix[i].iter_mut().zip(eq_coeff_lookup[i].iter())
-                                    {
-                                        *cell = entry.unwrap_or(0);
-                                    }
-                                } else {
-                                    matrix[i].fill(0);
+                                rhs[i] = if byte_idx < eq.len { eq.data[byte_idx] } else { 0 };
+                                for (cell, entry) in
+                                    matrix[i].iter_mut().zip(eq_coeff_lookup[i].iter())
+                                {
+                                    *cell = entry.unwrap_or(0);
                                 }
                             }
 
@@ -686,7 +683,7 @@ impl Decoder8 {
             }
         }
 
-        if min_len > self.mem_pool.block_size() {
+        if symbol_len > self.mem_pool.block_size() {
             return false;
         }
 
@@ -696,13 +693,13 @@ impl Decoder8 {
                 continue;
             }
             let mut buf = PooledBlock::new(Arc::clone(&self.mem_pool));
-            buf[..min_len].copy_from_slice(&solutions[idx][..min_len]);
+            buf[..symbol_len].copy_from_slice(&solutions[idx][..symbol_len]);
             let mut buf2 = PooledBlock::new(Arc::clone(&self.mem_pool));
-            buf2[..min_len].copy_from_slice(&solutions[idx][..min_len]);
+            buf2[..symbol_len].copy_from_slice(&solutions[idx][..symbol_len]);
             let packet = match FecPacket::from_pooled_blocks(
                 sid,
                 Some(buf2),
-                min_len,
+                symbol_len,
                 true,
                 None,
                 0,
@@ -711,7 +708,7 @@ impl Decoder8 {
                 Ok(packet) => packet,
                 Err(_) => return false,
             };
-            self.known.insert(sid, (buf, min_len));
+            self.known.insert(sid, (buf, symbol_len));
             self.emit_q.push_back(packet);
         }
         self.equations.clear();

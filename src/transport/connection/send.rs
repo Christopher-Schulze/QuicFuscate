@@ -1,5 +1,7 @@
 use super::state::AdmittedShortHeader;
 use super::*;
+use crate::fec::wire::{SourceTag, REPAIR_PACKET_GROWTH, SOURCE_PACKET_OVERHEAD};
+use crate::transport::FecRole;
 
 /// `BufferTooShort` carries no site context and surfaces across the entire
 /// send path, so each raise reports its caller location once under debug.
@@ -103,6 +105,7 @@ impl Connection {
                 congestion_controlled: false,
                 path_control: false,
                 bulk_only: false,
+                fec: FecRole::None,
             },
         ))
     }
@@ -114,6 +117,19 @@ impl Connection {
         &mut self,
         out: &mut [u8],
         datagram_overhead: usize,
+    ) -> Result<(usize, SendInfo), crate::error::ConnectionError> {
+        self.send_packet(out, datagram_overhead, None)
+    }
+
+    /// Generates an outgoing packet. With `fec_source`, a 1-RTT packet that
+    /// carries application data or control frames worth protecting is tagged
+    /// with it and keeps room for its repair; [`SendInfo::fec`] tells whether
+    /// the tag was used.
+    pub(crate) fn send_packet(
+        &mut self,
+        out: &mut [u8],
+        datagram_overhead: usize,
+        fec_source: Option<SourceTag>,
     ) -> Result<(usize, SendInfo), crate::error::ConnectionError> {
         use crate::error::ConnectionError;
         use udpfast::unlikely;
@@ -452,6 +468,7 @@ impl Connection {
                         congestion_controlled: !ack_only,
                         path_control: false,
                         bulk_only: false,
+                        fec: FecRole::None,
                     },
                 ));
             }
@@ -548,6 +565,28 @@ impl Connection {
         let mut staged_ack = None;
         let mut staged_probe_index = None;
         let mut staged_wire_spend = 0u64;
+        let mut fec = FecRole::None;
+
+        // An FEC frame gets a packet of its own, so it can use the full path
+        // MTU and never becomes a source itself.
+        let path_limit = pmtu.min(self.dgram_send_max_size).max(MIN_CLIENT_INITIAL_LEN);
+        self.drop_datagrams_beyond_path(path_limit.saturating_sub(datagram_overhead));
+        let frame_capacity = out.len().saturating_sub(off + self.tag_reserve_1rtt());
+        let sends_fec_frame = !dedicated_pmtu_probe
+            && !congestion_bypass
+            && !self.is_closed
+            && self.next_entry_is_fec();
+        // A protected packet leaves room for its tag and its repair. A DATAGRAM
+        // queued before the path shrank may not fit that limit any more; it then
+        // leaves unprotected instead of blocking the queue.
+        let source = fec_source
+            .filter(|_| !sends_fec_frame && !dedicated_pmtu_probe && !congestion_bypass)
+            .filter(|_| {
+                frame_capacity >= SOURCE_PACKET_OVERHEAD
+                    && self
+                        .pending_datagram_frame_reserve()
+                        .is_none_or(|need| need <= frame_capacity - SOURCE_PACKET_OVERHEAD)
+            });
 
         // Post-handshake Application-level CRYPTO (e.g. NewSessionTicket) is not
         // emitted here. The early return above guarantees `handshake_incomplete`
@@ -556,7 +595,16 @@ impl Connection {
         // respects flow control and the congestion window. The previous
         // `if handshake_incomplete` block was unreachable dead code.
 
-        if !dedicated_pmtu_probe {
+        if sends_fec_frame {
+            let (end, staged_class) = self.maybe_stage_one_datagram_frame(out, off)?;
+            off = end;
+            staged_datagram = staged_class.is_some();
+            wrote_ack_eliciting = staged_datagram;
+            packet_contents.datagram = staged_datagram;
+            fec = FecRole::Repair;
+        } else if !dedicated_pmtu_probe {
+            let source_limit = out.len() - source.map_or(0, |_| SOURCE_PACKET_OVERHEAD);
+            let out = &mut out[..source_limit];
             let controls = self.stage_pending_control_frames(
                 out,
                 off,
@@ -628,6 +676,18 @@ impl Connection {
                 staged_bulk = staged_class == Some(crate::transport::DatagramClass::Bulk);
                 packet_contents.datagram |= dgram_ack_eliciting;
             }
+        }
+        let staged_only_bulk = staged_bulk && !packet_contents.control && !packet_contents.stream;
+        // PINGs and padding are timing or cover traffic: losing them costs
+        // nothing, and as sources they would only dilute the coding window.
+        let carries_data = packet_contents.stream
+            || (staged_datagram && !staged_bulk)
+            || staged_controls.iter().any(|&index| {
+                !matches!(self.pending_control[index], Frame::Ping { .. } | Frame::Padding { .. })
+            });
+        if let Some(tag) = source.filter(|_| carries_data && wrote_ack_eliciting) {
+            off += frames::to_bytes(&Frame::FecSource { tag: tag.encode() }, &mut out[off..])?;
+            fec = FecRole::Source { sequence: tag.sequence };
         }
         // DPLPMTUD probe (TODO-451): when the PMTU state machine requests a
         // probe and the current packet has no ack-eliciting payload (otherwise
@@ -718,8 +778,12 @@ impl Connection {
         }
         let prior_pad_target =
             self.admitted_batch_frames.iter().any(|frame| frame.staged_pad_target);
+        let padded_limit = match fec {
+            FecRole::Source { .. } => out.len() - REPAIR_PACKET_GROWTH,
+            FecRole::None | FecRole::Repair => out.len(),
+        };
         let (padded_end, staged_pad_target, pad_spend) = self.maybe_apply_stealth_padding(
-            out,
+            &mut out[..padded_limit],
             pn_off,
             pn_len,
             off,
@@ -747,6 +811,7 @@ impl Connection {
             pmtu_probe_size,
             pmtu_probe_bypassed_congestion,
             staged_bulk,
+            fec,
             datagram_overhead,
             now,
         };
@@ -771,7 +836,8 @@ impl Connection {
                     at: now,
                     congestion_controlled: wrote_ack_eliciting,
                     path_control: false,
-                    bulk_only: staged_bulk && !packet_contents.control && !packet_contents.stream,
+                    bulk_only: staged_only_bulk,
+                    fec,
                 },
             ));
         }
@@ -795,6 +861,7 @@ impl Connection {
         &mut self,
         outs: &mut [&mut [u8]],
         datagram_overhead: usize,
+        fec_source: Option<SourceTag>,
     ) -> Result<Vec<(usize, SendInfo)>, crate::error::ConnectionError> {
         const MAX_ADMITTED_SEAL: usize = 8;
         if self.admitted_batch_defer {
@@ -812,7 +879,14 @@ impl Connection {
         let mut build_error = None;
         for out in outs.iter_mut().take(limit) {
             let before = self.admitted_batch_frames.len();
-            match self.send_with_datagram_overhead(out, datagram_overhead) {
+            let tagged = self
+                .admitted_batch_frames
+                .iter()
+                .filter(|frame| matches!(frame.fec, FecRole::Source { .. }))
+                .count();
+            let source =
+                fec_source.map(|tag| SourceTag { sequence: tag.sequence + tagged as u32, ..tag });
+            match self.send_packet(out, datagram_overhead, source) {
                 Ok((len, info)) => {
                     if self.admitted_batch_frames.len() > before {
                         if self
@@ -1004,6 +1078,7 @@ impl Connection {
                 congestion_controlled: true,
                 path_control: false,
                 bulk_only: false,
+                fec: FecRole::None,
             },
         ))
     }
@@ -1036,6 +1111,7 @@ impl Connection {
             bulk_only: frame.staged_bulk
                 && !frame.packet_contents.control
                 && !frame.packet_contents.stream,
+            fec: frame.fec,
         };
         self.stats.sent += 1;
         self.stats.sent_bytes += total as u64;

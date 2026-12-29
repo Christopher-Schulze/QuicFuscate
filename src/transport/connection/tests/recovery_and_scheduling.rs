@@ -481,7 +481,8 @@ fn admitted_batch_emits_one_due_chaff_slot() {
     let mut second = [0u8; 1500];
     let mut outputs: [&mut [u8]; 2] = [&mut first, &mut second];
 
-    let produced = pair.client.send_admitted_batch(&mut outputs, 0).expect("one due chaff slot");
+    let produced =
+        pair.client.send_admitted_batch(&mut outputs, 0, None).expect("one due chaff slot");
     assert_eq!(produced.len(), 1);
     assert_eq!(produced[0].0, 1200);
     assert!(!pair.client.traffic_analysis.as_ref().unwrap().has_pending_chaff());

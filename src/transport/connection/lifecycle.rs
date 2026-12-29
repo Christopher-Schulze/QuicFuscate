@@ -251,6 +251,9 @@ impl Connection {
             stats: Stats::default(),
             dgram_recv_queue: VecDeque::new(),
             dgram_send_queue: VecDeque::new(),
+            queued_fec_frames: 0,
+            fec_recv_queue: VecDeque::new(),
+            received_fec_tag: None,
             #[cfg(not(feature = "zero_copy_dgram"))]
             dgram_recv_freelist: Vec::new(),
             #[cfg(not(feature = "zero_copy_dgram"))]

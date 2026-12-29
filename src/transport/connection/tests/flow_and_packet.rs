@@ -1111,6 +1111,81 @@ fn connection_emits_exact_outer_probe_with_datagram_overhead() {
     assert!(pair.client.pmtu_probe_pn.is_some());
 }
 
+fn fec_source_tag() -> crate::fec::wire::SourceTag {
+    crate::fec::wire::SourceTag {
+        profile: crate::fec::wire::WireProfile {
+            epoch: 1,
+            codec: crate::fec::wire::WireCodec::Gf8,
+            source_count: 4,
+            total_count: 6,
+            interleave_depth: 1,
+        },
+        sequence: 0,
+    }
+}
+
+#[test]
+fn pmtu_confirms_exactly_the_probed_size_while_packets_are_fec_sources() {
+    // In-QUIC FEC adds nothing around a packet, so the room it reserves in
+    // sources must not make a smaller probe confirm a larger path.
+    let mut pair = bench_paired_1rtt_connections();
+    pair.client.dgram_send_max_size = 1500;
+    pair.client.pmtu = pmtu_state(true, PmtuPolicy::default());
+    pair.client.recovery.cwnd = 64 * 1024;
+    let mut packet = [0u8; 1600];
+
+    let (probe_len, info) =
+        pair.client.send_packet(&mut packet, 0, Some(fec_source_tag())).expect("PMTU probe");
+    assert_eq!(info.fec, crate::transport::FecRole::None, "a probe is never a source");
+    assert!(pair.client.pmtu_probe_pn.is_some());
+    pair.client.pmtu.on_probe_acked(Instant::now());
+    assert_eq!(pair.client.pmtu.effective_mtu(), probe_len);
+}
+
+#[test]
+fn fec_sources_leave_room_for_tag_and_repair_growth() {
+    use crate::fec::wire::{REPAIR_PACKET_GROWTH, SOURCE_PACKET_OVERHEAD};
+    use crate::transport::{Frame, FEC_SOURCE_TAG_LEN};
+    let tag_frame = Frame::FecSource { tag: [0; FEC_SOURCE_TAG_LEN] };
+    assert_eq!(
+        frames::wire_len(&tag_frame).expect("tag frame"),
+        SOURCE_PACKET_OVERHEAD - REPAIR_PACKET_GROWTH
+    );
+
+    let mut pair = bench_paired_1rtt_connections();
+    pair.client.dgram_send_max_size = 1400;
+    pair.client.pmtu = pmtu_state(false, PmtuPolicy::default());
+    let path = pair.client.effective_path_mtu();
+    pair.client.stream_send(0, &[7; 4000], false).expect("stream data");
+    let mut packet = [0u8; 1600];
+    let (len, info) =
+        pair.client.send_packet(&mut packet, 0, Some(fec_source_tag())).expect("source packet");
+    assert_eq!(info.fec, crate::transport::FecRole::Source { sequence: 0 });
+    assert!(len <= path - REPAIR_PACKET_GROWTH);
+    assert!(len + REPAIR_PACKET_GROWTH + 8 > path, "sources use the room they have");
+}
+
+#[test]
+fn datagrams_built_for_a_larger_path_do_not_block_smaller_ones() {
+    let mut pair = bench_paired_1rtt_connections();
+    pair.client.enable_datagrams(16, 16);
+    pair.server.enable_datagrams(16, 16);
+    pair.client.dgram_send_max_size = 1500;
+    pair.client.pmtu = pmtu_state(false, PmtuPolicy::default());
+    pair.client.recovery.cwnd = 64 * 1024;
+    let path = pair.client.effective_path_mtu();
+    pair.client.dgram_send(&vec![1; path]).expect("datagram for the old path");
+    pair.client.dgram_send(&[2; 100]).expect("small datagram");
+    let dropped = crate::telemetry::DATAGRAM_PATH_MTU_DROPS.get();
+
+    let mut packet = [0u8; 1600];
+    let (len, _) = pair.client.send(&mut packet).expect("small datagram must leave");
+    pair.server.recv(&mut packet[..len], &pair.recv_info).expect("receive");
+    assert_eq!(pair.server.dgram_recv_vec().expect("datagram"), vec![2; 100]);
+    assert_eq!(pair.client.dgram_send_queue_len(), 0);
+    assert!(crate::telemetry::DATAGRAM_PATH_MTU_DROPS.get() > dropped);
+}
+
 #[test]
 fn pmtu_probe_clamps_to_negotiated_payload_instead_of_stalling() {
     // When the peer's max_udp_payload sits below the configured search
@@ -1468,7 +1543,7 @@ fn admitted_uniform_run_seals_once_and_opens_on_the_peer() {
     let mut refs: Vec<&mut [u8]> = storage.iter_mut().map(|buf| buf.as_mut_slice()).collect();
     pair.client.admitted_seal_batch_calls = 0;
     pair.client.admitted_seal_batch_packets = 0;
-    let produced = pair.client.send_admitted_batch(&mut refs, 0).expect("admitted batch");
+    let produced = pair.client.send_admitted_batch(&mut refs, 0, None).expect("admitted batch");
     assert_eq!(produced.len(), 8, "cwnd admits the whole uniform run");
     assert_eq!(pair.client.admitted_seal_batch_calls, 1, "one seal_batch for the run");
     assert_eq!(pair.client.admitted_seal_batch_packets, 8);
@@ -1533,7 +1608,7 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
     let mut outs: [&mut [u8]; 2] = [&mut first, &mut too_small];
 
     assert!(matches!(
-        pair.client.send_admitted_batch(&mut outs, 0),
+        pair.client.send_admitted_batch(&mut outs, 0, None),
         Err(ConnectionError::BufferTooShort)
     ));
     assert!(matches!(pair.client.pending_control.front(), Some(Frame::MaxData { max: 1024 })));
@@ -1561,7 +1636,8 @@ fn failed_admitted_run_preserves_control_ack_and_probe() {
 
     let mut storage = vec![vec![0u8; 2048]; 2];
     let mut refs: Vec<&mut [u8]> = storage.iter_mut().map(|buffer| buffer.as_mut_slice()).collect();
-    let produced = pair.client.send_admitted_batch(&mut refs, 0).expect("retry admitted batch");
+    let produced =
+        pair.client.send_admitted_batch(&mut refs, 0, None).expect("retry admitted batch");
     assert_eq!(produced.len(), 2);
     assert!(pair.client.pending_control.is_empty());
     assert!(!pair.client.pkt_spaces[2].has_pending_ack());
@@ -1600,7 +1676,7 @@ fn failed_partial_retransmission_preserves_fifo_and_fin() {
     let mut failed: [&mut [u8]; 2] = [&mut first, &mut too_small];
 
     assert_eq!(
-        pair.client.send_admitted_batch(&mut failed, 0).unwrap_err(),
+        pair.client.send_admitted_batch(&mut failed, 0, None).unwrap_err(),
         ConnectionError::BufferTooShort
     );
     assert_eq!(pair.client.stream_retransmit_queue, original_queue);
@@ -1614,7 +1690,8 @@ fn failed_partial_retransmission_preserves_fifo_and_fin() {
 
     let mut storage = vec![vec![0u8; 1500]; 2];
     let mut outputs: Vec<&mut [u8]> = storage.iter_mut().map(Vec::as_mut_slice).collect();
-    let produced = pair.client.send_admitted_batch(&mut outputs, 0).expect("retry split range");
+    let produced =
+        pair.client.send_admitted_batch(&mut outputs, 0, None).expect("retry split range");
     assert_eq!(produced.len(), 2);
     for (index, (length, _)) in produced.iter().enumerate() {
         pair.server.recv(&mut storage[index][..*length], &pair.recv_info).expect("open split");
@@ -1645,7 +1722,7 @@ fn failed_mixed_retransmission_new_data_and_fin_only_preserves_sources() {
     let mut failed: [&mut [u8]; 3] = [&mut first, &mut second, &mut too_small];
 
     assert_eq!(
-        pair.client.send_admitted_batch(&mut failed, 0).unwrap_err(),
+        pair.client.send_admitted_batch(&mut failed, 0, None).unwrap_err(),
         ConnectionError::BufferTooShort
     );
     assert_eq!(pair.client.stream_retransmit_queue, original_retransmit_queue);
@@ -1659,7 +1736,7 @@ fn failed_mixed_retransmission_new_data_and_fin_only_preserves_sources() {
 
     let mut storage = vec![vec![0u8; 1500]; 3];
     let mut outputs: Vec<&mut [u8]> = storage.iter_mut().map(Vec::as_mut_slice).collect();
-    let produced = pair.client.send_admitted_batch(&mut outputs, 0).expect("retry mixed run");
+    let produced = pair.client.send_admitted_batch(&mut outputs, 0, None).expect("retry mixed run");
     assert_eq!(produced.len(), 3);
     for (index, (length, _)) in produced.iter().enumerate() {
         pair.server.recv(&mut storage[index][..*length], &pair.recv_info).expect("open mixed run");
@@ -1682,7 +1759,8 @@ fn admitted_stream_run_stages_multiple_ranges_before_one_seal() {
     let mut storage = vec![vec![0u8; 1500]; 8];
     let mut outputs: Vec<&mut [u8]> = storage.iter_mut().map(Vec::as_mut_slice).collect();
     pair.client.admitted_seal_batch_calls = 0;
-    let produced = pair.client.send_admitted_batch(&mut outputs, 0).expect("stage stream run");
+    let produced =
+        pair.client.send_admitted_batch(&mut outputs, 0, None).expect("stage stream run");
     assert!(produced.len() >= 2 && produced.len() <= 8);
     assert_eq!(pair.client.admitted_seal_batch_calls, 1);
     assert_eq!(pair.client.stats.stream_sent_bytes, payload.len() as u64);
@@ -1711,7 +1789,8 @@ fn eight_stream_packets_share_one_batch_seal_and_preserve_fin() {
     let mut storage = vec![vec![0u8; 1500]; 8];
     let mut outputs: Vec<&mut [u8]> = storage.iter_mut().map(Vec::as_mut_slice).collect();
     pair.client.admitted_seal_batch_calls = 0;
-    let produced = pair.client.send_admitted_batch(&mut outputs, 0).expect("send eight streams");
+    let produced =
+        pair.client.send_admitted_batch(&mut outputs, 0, None).expect("send eight streams");
     assert_eq!(produced.len(), 8);
     assert_eq!(pair.client.admitted_seal_batch_calls, 1);
     assert_eq!(pair.client.admitted_seal_batch_packets, 8);
@@ -1853,7 +1932,7 @@ fn failed_admitted_seal_preserves_unsent_obligations() {
     let mut refs: Vec<&mut [u8]> = storage.iter_mut().map(|buffer| buffer.as_mut_slice()).collect();
 
     assert!(matches!(
-        pair.client.send_admitted_batch(&mut refs, 0),
+        pair.client.send_admitted_batch(&mut refs, 0, None),
         Err(ConnectionError::TlsError(_))
     ));
     assert!(matches!(pair.client.pending_control.front(), Some(Frame::MaxData { max: 2048 })));
@@ -1868,7 +1947,8 @@ fn failed_admitted_seal_preserves_unsent_obligations() {
     assert!(pair.client.stream_transmissions.is_empty());
 
     pair.client.sync_1rtt();
-    let produced = pair.client.send_admitted_batch(&mut refs, 0).expect("retry after seal failure");
+    let produced =
+        pair.client.send_admitted_batch(&mut refs, 0, None).expect("retry after seal failure");
     assert_eq!(produced.len(), 2);
     assert!(pair.client.pending_control.is_empty());
     assert!(!pair.client.pkt_spaces[2].has_pending_ack());
@@ -1900,7 +1980,7 @@ fn failed_admitted_run_does_not_mark_pmtu_probe_sent() {
     let mut failed: [&mut [u8]; 2] = [&mut probe, &mut too_small];
 
     assert_eq!(
-        pair.client.send_admitted_batch(&mut failed, 0).unwrap_err(),
+        pair.client.send_admitted_batch(&mut failed, 0, None).unwrap_err(),
         ConnectionError::BufferTooShort
     );
     assert!(pair.client.pmtu_probe_pn.is_none());
@@ -1909,7 +1989,8 @@ fn failed_admitted_run_does_not_mark_pmtu_probe_sent() {
 
     let mut storage = vec![vec![0u8; 1600]; 2];
     let mut outputs: Vec<&mut [u8]> = storage.iter_mut().map(Vec::as_mut_slice).collect();
-    let produced = pair.client.send_admitted_batch(&mut outputs, 0).expect("retry probe and data");
+    let produced =
+        pair.client.send_admitted_batch(&mut outputs, 0, None).expect("retry probe and data");
     assert_eq!(produced.len(), 2);
     assert_eq!(produced[0].0, 1500);
     assert!(pair.client.pmtu_probe_pn.is_some());

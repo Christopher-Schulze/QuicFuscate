@@ -51,7 +51,7 @@ FEC runs in one of two framings, chosen by stealth mode in `src/engine/config.rs
 | Stealth mode | Framing | Meaning |
 |---|---|---|
 | `off`, `performance` | `FecFraming::Wrapper` | FEC envelope around the sealed QUIC packet |
-| `stealth`, `Stealth MAX`, `manual`, `dynamic` | `FecFraming::QuicFrame` | repair symbols travel inside encrypted QUIC DATAGRAM frames |
+| `stealth`, `Stealth MAX`, `manual`, `dynamic` | `FecFraming::QuicFrame` | source tags and repairs travel in private frames inside encrypted QUIC packets, negotiated through the MASQUE request |
 
 Initial and Handshake packets are never FEC framed.
 
@@ -77,7 +77,7 @@ UDP datagram
   -> FEC wrapper parse and recovery (Wrapper mode)  src/fec/wire.rs
   -> deliver_wire_payload                           src/core/connection.rs
   -> header protection removal, AEAD open, frames   src/transport/connection/recv.rs
-  -> FEC symbols from DATAGRAM (QuicFrame mode)     src/core/connection.rs
+  -> FEC source tags and repairs (QuicFrame mode)   src/core/connection.rs
   -> H3 / MASQUE events                             src/core/connection/h3_runtime.rs
   -> TUN write, client fan-out or relay target
 ```

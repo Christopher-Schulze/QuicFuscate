@@ -411,6 +411,20 @@ impl AdaptiveFec {
         profile.validate()
     }
 
+    /// Drop the sources of an unfinished window. A new wire epoch restarts its
+    /// sequence numbers, so no equation may span the boundary.
+    #[doc(hidden)]
+    pub fn restart_send_window(&mut self) {
+        self.encoder.lock().clear_window();
+        self.stream_ctr = 0;
+        self.encoder_generation = self.encoder_generation.wrapping_add(1);
+    }
+
+    #[doc(hidden)]
+    pub fn encoder_generation(&self) -> u64 {
+        self.encoder_generation
+    }
+
     /// Returns true while a target is waiting for the current source block to complete.
     pub fn is_transitioning(&self) -> bool {
         self.pending_transition.is_some()
@@ -421,6 +435,7 @@ impl AdaptiveFec {
     #[cfg(any(test, feature = "rust-tests"))]
     pub fn force_mode_for_test(&mut self, mode: FecMode) {
         self.active_mode = mode;
+        self.encoder_generation = self.encoder_generation.wrapping_add(1);
         self.telemetry.active_mode = mode;
         self.mode_manager =
             Arc::new(Mutex::new(internal::ModeManager::with_switch_threshold(mode, 0.02)));

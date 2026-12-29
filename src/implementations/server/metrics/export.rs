@@ -459,6 +459,24 @@ impl Metrics {
             self.private_upgrade_activated.load(Ordering::Relaxed)
         );
 
+        out.push_str(
+            "# HELP quicfuscate_connection_failures_total Connections closed because of an error of their own\n",
+        );
+        out.push_str("# TYPE quicfuscate_connection_failures_total counter\n");
+        write_metric!(
+            "quicfuscate_connection_failures_total {}\n\n",
+            self.connection_failures.load(Ordering::Relaxed)
+        );
+
+        out.push_str(
+            "# HELP quicfuscate_datagram_send_failures_total Datagrams the socket refused for one peer\n",
+        );
+        out.push_str("# TYPE quicfuscate_datagram_send_failures_total counter\n");
+        write_metric!(
+            "quicfuscate_datagram_send_failures_total {}\n\n",
+            self.datagram_send_failures.load(Ordering::Relaxed)
+        );
+
         // Stealth
         out.push_str("# HELP quicfuscate_stealth_http3_active Clients using HTTP/3 stealth\n");
         out.push_str("# TYPE quicfuscate_stealth_http3_active gauge\n");

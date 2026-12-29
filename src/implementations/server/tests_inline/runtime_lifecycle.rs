@@ -15,7 +15,7 @@ fn server_assignment_mtu_follows_inner_masque_budget() {
     assert!(server_config.ipv6_server_ip.is_some());
     let runtime = ServerRuntime::new(engine_config, server_config).expect("default server runtime");
     assert_eq!(runtime.assignment_settings.mtu, qf_engine_types::inner_tun_mtu(1500, true));
-    assert_eq!(runtime.assignment_settings.mtu, 1413);
+    assert_eq!(runtime.assignment_settings.mtu, 1390);
 }
 
 #[test]
@@ -30,7 +30,7 @@ fn server_assignment_mtu_ipv4_only_still_subtracts_masque_overhead() {
     };
     let runtime =
         ServerRuntime::new(engine_config, server_config).expect("ipv4-only server runtime");
-    assert_eq!(runtime.assignment_settings.mtu, 1413);
+    assert_eq!(runtime.assignment_settings.mtu, 1390);
 }
 
 #[test]
@@ -258,6 +258,93 @@ fn test_live_state_kick_client_accepts_canonical_session_identity() {
     assert!(!live_state.clients.contains_key(&remote_addr));
     assert_eq!(live_state.domain.session_id_by_remote(remote_addr), None);
     assert_eq!(metrics.clients_active.load(Ordering::Relaxed), 0);
+}
+
+/// Two live clients; the send path of the first one is broken.
+async fn live_state_with_one_failing_client() -> (LiveServerState, UdpSocket, SocketAddr, UdpSocket)
+{
+    let mut live_state = LiveServerState::try_new(ServerConfig::default())
+        .unwrap_or_else(|error| panic!("live server state construction failed: {error}"));
+    let server_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let healthy_peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let failing_addr: SocketAddr = "127.0.0.1:54390".parse().unwrap();
+    let healthy_addr = healthy_peer.local_addr().unwrap();
+    for (addr, id, valid) in
+        [(failing_addr, b"failing-client-cid", false), (healthy_addr, b"healthy-client-cid", true)]
+    {
+        live_state.domain.accept(addr).unwrap();
+        let mut transport =
+            crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION).unwrap();
+        let mut connection = create_live_server_connection(
+            server_socket.local_addr().unwrap(),
+            addr,
+            &mut transport,
+            StealthConfig::default(),
+            FecConfig::default(),
+            OptimizeConfig::default(),
+            &crate::transport::ConnectionId::from_ref(id),
+        )
+        .expect("live server connection must be creatable");
+        connection.queue_wire_datagram_for_test(&[0x41; 100], valid);
+        live_state.clients.insert(addr, connection);
+    }
+    (live_state, server_socket, failing_addr, healthy_peer)
+}
+
+async fn assert_only_the_failing_client_closed(
+    live_state: &LiveServerState,
+    metrics: &Metrics,
+    failing_addr: SocketAddr,
+    healthy_peer: &UdpSocket,
+) {
+    let mut received = [0u8; 2048];
+    let length = tokio::time::timeout(Duration::from_secs(5), healthy_peer.recv(&mut received))
+        .await
+        .expect("the healthy client must still be served")
+        .unwrap();
+    assert_eq!(&received[..length], &[0x41; 100]);
+    assert_eq!(metrics.connection_failures.load(Ordering::Relaxed), 1);
+    assert!(live_state
+        .clients
+        .get(&failing_addr)
+        .is_none_or(|connection| connection.conn.is_closed()));
+    assert!(!live_state.clients[&healthy_peer.local_addr().unwrap()].conn.is_closed());
+}
+
+#[tokio::test]
+async fn a_failing_client_does_not_end_the_housekeeping_flush() {
+    let (mut live_state, socket, failing_addr, healthy_peer) =
+        live_state_with_one_failing_client().await;
+    let accept_loop = AcceptLoop::new(AcceptConfig::default());
+    let metrics = Metrics::new();
+    let mut out = [0u8; 1460];
+    for _ in 0..2 {
+        live_state
+            .run_housekeeping_tick(&socket, &mut out, &metrics, &accept_loop)
+            .await
+            .expect("one client's error must not become a server fault");
+    }
+    assert_only_the_failing_client_closed(&live_state, &metrics, failing_addr, &healthy_peer).await;
+    assert!(!live_state.clients.contains_key(&failing_addr), "the failed session is removed");
+}
+
+#[tokio::test]
+async fn a_failing_client_does_not_end_the_downlink_flush() {
+    let (mut live_state, socket, failing_addr, healthy_peer) =
+        live_state_with_one_failing_client().await;
+    let metrics = Metrics::new();
+    let targets = [failing_addr, healthy_peer.local_addr().unwrap()];
+    // Tokio reports a fresh socket as busy until its readiness was polled once.
+    socket.writable().await.unwrap();
+    crate::implementations::server::tun_path::flush_tun_downlink_queue(
+        &mut live_state,
+        &targets,
+        &mut [0u8; 1460],
+        &socket,
+        &metrics,
+    )
+    .expect("one client's error must not become a server fault");
+    assert_only_the_failing_client_closed(&live_state, &metrics, failing_addr, &healthy_peer).await;
 }
 
 #[cfg(feature = "rate_limiter")]

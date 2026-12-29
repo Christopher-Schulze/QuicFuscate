@@ -471,26 +471,61 @@ impl Connection {
         self.pad_short_header_to = Some(target);
     }
 
-    /// Remove received DATAGRAMs whose payload starts with `prefix`, preserving the rest.
-    pub(crate) fn drain_prefixed_datagrams(&mut self, prefix: u8) -> Vec<Vec<u8>> {
-        let mut kept = std::collections::VecDeque::new();
-        let mut taken = Vec::new();
-        while let Some(entry) = self.dgram_recv_queue.pop_front() {
-            #[cfg(not(feature = "zero_copy_dgram"))]
-            let is_match = entry.first() == Some(&prefix);
-            #[cfg(feature = "zero_copy_dgram")]
-            let is_match = entry.len > 0 && entry.data.first() == Some(&prefix);
-            if is_match {
-                #[cfg(not(feature = "zero_copy_dgram"))]
-                taken.push(entry);
-                #[cfg(feature = "zero_copy_dgram")]
-                taken.push(entry.data[..entry.len].to_vec());
-            } else {
-                kept.push_back(entry);
-            }
+    /// Bound on queued FEC frames per direction. Repairs beyond it are dropped:
+    /// they are expendable, application data is not.
+    pub(crate) const MAX_QUEUED_FEC_FRAMES: usize = 256;
+
+    /// Queue one FEC frame ahead of all application DATAGRAMs, behind earlier
+    /// FEC frames. Returns `false` when the frame was dropped.
+    pub(crate) fn queue_fec_frame(&mut self, header: &[u8], body: &[u8]) -> bool {
+        let position = self.queued_fec_frames;
+        if position >= Self::MAX_QUEUED_FEC_FRAMES {
+            return false;
         }
-        self.dgram_recv_queue = kept;
-        taken
+        #[cfg(not(feature = "zero_copy_dgram"))]
+        let entry = {
+            let mut data = Self::take_dgram_freelist(&mut self.dgram_send_freelist);
+            data.extend_from_slice(header);
+            data.extend_from_slice(body);
+            DatagramSendEntry { data, class: DatagramClass::Fec }
+        };
+        #[cfg(feature = "zero_copy_dgram")]
+        let entry = {
+            let len = header.len() + body.len();
+            if len > self.dgram_pool.block_size() {
+                return false;
+            }
+            let mut data = crate::optimize::PooledBlock::new(Arc::clone(&self.dgram_pool));
+            data[..header.len()].copy_from_slice(header);
+            data[header.len()..len].copy_from_slice(body);
+            DatagramSendEntry { data, len, class: DatagramClass::Fec }
+        };
+        self.dgram_send_queue.insert(position, entry);
+        self.queued_fec_frames += 1;
+        true
+    }
+
+    /// Drop all unsent FEC frames and return how many there were.
+    pub(crate) fn discard_queued_fec_frames(&mut self) -> usize {
+        self.dgram_send_queue.drain(..self.queued_fec_frames);
+        std::mem::take(&mut self.queued_fec_frames)
+    }
+
+    pub(super) fn enqueue_received_fec_frame(&mut self, data: &[u8]) {
+        if self.fec_recv_queue.len() < Self::MAX_QUEUED_FEC_FRAMES {
+            self.fec_recv_queue.push_back(data.to_vec());
+        }
+    }
+
+    pub(crate) fn take_received_fec_frame(&mut self) -> Option<Vec<u8>> {
+        self.fec_recv_queue.pop_front()
+    }
+
+    /// Source tag of the packet received last, if it carried one.
+    pub(crate) fn take_received_fec_tag(
+        &mut self,
+    ) -> Option<[u8; crate::transport::FEC_SOURCE_TAG_LEN]> {
+        self.received_fec_tag.take()
     }
 
     /// Enqueues a DATAGRAM frame assembled from `prefix` + `payload` without
@@ -639,7 +674,7 @@ impl Connection {
     }
     fn is_dgram_send_queue_full(&self) -> bool {
         let lim = self.config.dgram_send_max_queue_len;
-        lim > 0 && self.dgram_send_queue.len() >= lim
+        lim > 0 && self.dgram_send_queue.len() - self.queued_fec_frames >= lim
     }
     #[cfg(not(feature = "zero_copy_dgram"))]
     /// Bounded spare-buffer list size per direction; larger backlogs drain

@@ -17,11 +17,24 @@ type RepairKey = (u64, u16, u8);
 pub use crate::wire::{
     is_framed, is_repair_ack, parse_packet, parse_repair_ack, source_symbol_payload, write_packet,
     write_repair_ack, write_source_symbol, ParsedRepairAck, ParsedWirePacket, RepairAckEntry,
-    WireCodec, WireError, WirePacketMeta, WireProfile, WireReceiveReport, HEADER_LEN, MAGIC,
-    MAX_DATAGRAM_OVERHEAD, MAX_GF8_BLOCK_SOURCE_COUNT, MAX_REPAIR_ACK_ENTRIES, MAX_SOURCE_COUNT,
-    MAX_TOTAL_COUNT, REPAIR_ACK_ENTRY_LEN, SOURCE_LENGTH_LEN, SYSTEMATIC_REPAIR_INDEX, VERSION,
+    WireAdmission, WireCodec, WireError, WirePacketMeta, WireProfile, WireReceiveReport,
+    HEADER_LEN, MAGIC, MAX_DATAGRAM_OVERHEAD, MAX_GF8_BLOCK_SOURCE_COUNT, MAX_REPAIR_ACK_ENTRIES,
+    MAX_SOURCE_COUNT, MAX_TOTAL_COUNT, REPAIR_ACK_ENTRY_LEN, SOURCE_LENGTH_LEN,
+    SYSTEMATIC_REPAIR_INDEX, VERSION,
 };
-use crate::wire::{source_datagram_payload, WireMode};
+use crate::wire::{parse_repair, source_datagram_payload, WireMode};
+
+/// Count what one admitted symbol delivered.
+fn tally(mut report: WireReceiveReport, output: &[WireDelivery]) -> WireReceiveReport {
+    report.decoded_packets += output.len();
+    for delivery in output {
+        if let WireDelivery::Owned(packet) = delivery {
+            report.recovered_packets += 1;
+            report.recovered_payload_bytes += packet.data_len;
+        }
+    }
+    report
+}
 
 fn copy_to_pooled_block(pool: &Arc<MemoryPool>, data: &[u8]) -> Option<PooledBlock> {
     if data.len() > pool.block_size() {
@@ -61,6 +74,123 @@ pub fn codec_for_mode(mode: FecMode, block_source_count: usize) -> Result<WireCo
     WireCodec::for_mode(mode, block_source_count)
 }
 
+/// Epochs this far behind the current one are stale; every other epoch starts
+/// anew. Neither a wrapped counter nor a single arbitrary forward jump can
+/// therefore disable FEC for good.
+const STALE_EPOCH_SPAN: u32 = 1024;
+
+fn window_start(meta: WirePacketMeta) -> u64 {
+    u64::from(meta.window) * u64::from(meta.profile.source_count)
+}
+
+/// Coded view of one systematic wire payload.
+fn source_packet(
+    pool: &Arc<MemoryPool>,
+    meta: WirePacketMeta,
+    payload: &[u8],
+) -> Result<FecPacket, WireError> {
+    let symbol_len =
+        SOURCE_LENGTH_LEN.checked_add(payload.len()).ok_or(WireError::PayloadTooLarge)?;
+    if symbol_len > pool.block_size() {
+        return Err(WireError::ResourceExhausted);
+    }
+    let mut symbol = PooledBlock::new(Arc::clone(pool));
+    write_source_symbol(payload, &mut symbol)?;
+    source_symbol_packet(meta, symbol, symbol_len)
+}
+
+fn source_symbol_packet(
+    meta: WirePacketMeta,
+    symbol: PooledBlock,
+    symbol_len: usize,
+) -> Result<FecPacket, WireError> {
+    let internal_id = if meta.profile.codec == WireCodec::Fountain {
+        // Fountain decoders address sources relative to their window. `validate()` already
+        // binds the sequence to the window; an unchecked subtraction would still turn a
+        // broken caller into a wrapped source id.
+        meta.sequence
+            .checked_sub(window_start(meta))
+            .filter(|offset| *offset < u64::from(meta.profile.source_count))
+            .ok_or(WireError::SourceOutsideWindow)?
+    } else {
+        meta.sequence
+    };
+    let pool = symbol.pool();
+    let mut packet =
+        FecPacket::from_pooled_blocks(internal_id, Some(symbol), symbol_len, true, None, 0, pool)
+            .map_err(|_| WireError::ResourceExhausted)?;
+    packet.seq = meta.sequence;
+    Ok(packet)
+}
+
+fn repair_packet(
+    pool: &Arc<MemoryPool>,
+    meta: WirePacketMeta,
+    payload: &[u8],
+) -> Result<FecPacket, WireError> {
+    let profile = meta.profile;
+    let block_source_count = profile.block_source_count();
+    if profile.codec != WireCodec::Fountain
+        && profile.codec.coefficient_len(block_source_count)? > pool.block_size()
+    {
+        return Err(WireError::ResourceExhausted);
+    }
+    let data = copy_to_pooled_block(pool, payload).ok_or(WireError::ResourceExhausted)?;
+    let depth = u64::from(profile.interleave_depth);
+    let block_start = window_start(meta).saturating_add(u64::from(meta.block_index));
+    let (coefficients, coefficient_len) = if profile.codec == WireCodec::Fountain {
+        (None, 0)
+    } else {
+        let mut coefficients = PooledBlock::new(Arc::clone(pool));
+        let coefficient_len = profile.codec.write_repair_coefficients(
+            block_source_count,
+            meta.repair_index,
+            &mut coefficients,
+        )?;
+        if profile.codec == WireCodec::StreamingGf8 {
+            // Lane sources from `start` to the anchor, both included.
+            let lane_span = |start: u64| {
+                (meta.sequence.saturating_sub(start) / depth)
+                    .saturating_add(1)
+                    .min(u64::from(block_source_count)) as usize
+            };
+            if meta.sliding {
+                // Sliding-window equation (TODO-1018): anchored at `meta.sequence`, it covers
+                // the trailing lane sources ending there, including those of the previous
+                // aligned window. Positions below the lane's first source are zeroed.
+                let prefix = coefficient_len.saturating_sub(lane_span(u64::from(meta.block_index)));
+                coefficients[..prefix].fill(0);
+            } else {
+                let span = lane_span(block_start);
+                if span > coefficient_len {
+                    return Err(WireError::ResourceExhausted);
+                }
+                coefficients[span..coefficient_len].fill(0);
+            }
+        }
+        (Some(coefficients), coefficient_len)
+    };
+    // An aligned streaming equation is stored at its block end; every other equation is already
+    // anchored where the decoder expects it.
+    let decoder_anchor = if profile.codec == WireCodec::StreamingGf8 && !meta.sliding {
+        block_start.saturating_add(u64::from(block_source_count).saturating_sub(1) * depth)
+    } else {
+        meta.sequence
+    };
+    let mut packet = FecPacket::from_pooled_blocks(
+        decoder_anchor,
+        Some(data),
+        payload.len(),
+        false,
+        coefficients,
+        coefficient_len,
+        Arc::clone(pool),
+    )
+    .map_err(|_| WireError::ResourceExhausted)?;
+    packet.seq = (u64::from(meta.repair_index) << 4) | u64::from(meta.block_index);
+    Ok(packet)
+}
+
 struct ReceiveWindow {
     profile: WireProfile,
     window: u32,
@@ -72,37 +202,6 @@ struct ReceiveWindow {
     fountain_repair_ids: Vec<Option<u64>>,
     fountain_symbol_ids: HashSet<u64>,
     mem_pool: Arc<MemoryPool>,
-}
-
-/// Receiver-global state shared by all retained receive windows
-/// (TODO-1018 sliding-window equations straddle aligned windows).
-///
-/// `delivered_global` dedups emissions across windows: a sliding repair
-/// can recover a source whose aligned home is a different retained
-/// window, so a per-window `delivered` set alone would double-emit.
-#[doc(hidden)]
-#[derive(Default)]
-pub struct ReceiveShared {
-    delivered_global: HashSet<u64>,
-    /// Highest pruned sequence-space horizon; `advance_horizon` skips
-    /// the retain pass unless the frontier actually moved.
-    horizon: u64,
-}
-
-impl ReceiveShared {
-    /// Prune dedup state once the newest observed aligned window moves
-    /// forward. Sliding coverage reaches back at most one aligned
-    /// window; entries behind the oldest retained window
-    /// (`RECEIVE_WINDOW_LIMIT - 1`) can never be emitted or referenced
-    /// again.
-    fn advance_horizon(&mut self, window: u32, source_count: u16) {
-        let horizon = window.saturating_sub(RECEIVE_WINDOW_LIMIT as u32 - 1) as u64
-            * u64::from(source_count.max(1));
-        if horizon > self.horizon {
-            self.delivered_global.retain(|&seq| seq >= horizon);
-            self.horizon = horizon;
-        }
-    }
 }
 
 impl ReceiveWindow {
@@ -170,164 +269,58 @@ impl ReceiveWindow {
         true
     }
 
-    fn window_start(&self) -> u64 {
-        self.window as u64 * self.profile.source_count as u64
-    }
-
-    fn block_anchor(&self, block_index: u8) -> u64 {
-        self.window_start().saturating_add(block_index as u64).saturating_add(
-            (self.profile.block_source_count() as u64)
-                .saturating_sub(1)
-                .saturating_mul(self.profile.interleave_depth as u64),
-        )
-    }
-
-    fn source_packet(&self, meta: WirePacketMeta, payload: &[u8]) -> Result<FecPacket, WireError> {
-        let symbol_len =
-            SOURCE_LENGTH_LEN.checked_add(payload.len()).ok_or(WireError::PayloadTooLarge)?;
-        if symbol_len > self.mem_pool.block_size() {
-            return Err(WireError::ResourceExhausted);
+    /// Whether the symbol cannot add anything: a known source or repair, or a
+    /// streaming equation whose sources were all delivered.
+    fn is_duplicate(&self, meta: WirePacketMeta, delivered_global: &HashSet<u64>) -> bool {
+        if meta.systematic {
+            return self.delivered.contains(&meta.sequence);
         }
-        let mut symbol = PooledBlock::new(Arc::clone(&self.mem_pool));
-        write_source_symbol(payload, &mut symbol)?;
-        let internal_id = if meta.profile.codec == WireCodec::Fountain {
-            // Fountain keeps the global sequence on the wire and needs a window-relative internal
-            // id. `WirePacketMeta::validate()` already binds systematic sequences to the window,
-            // but this conversion must not depend on a caller invariant: an unchecked subtraction
-            // would panic in debug and mint a wrapped internal source id in release.
-            let offset = meta
-                .sequence
-                .checked_sub(self.window_start())
-                .ok_or(WireError::SourceOutsideWindow)?;
-            if offset >= meta.profile.source_count as u64 {
-                return Err(WireError::SourceOutsideWindow);
+        if meta.profile.codec == WireCodec::Fountain {
+            let seen = self.fountain_repair_seen(meta);
+            if seen {
+                telemetry::FEC_FOUNTAIN_DECODER_ADMISSION_REJECTIONS.inc();
             }
-            offset
-        } else {
-            meta.sequence
-        };
-        let mut packet = FecPacket::from_pooled_blocks(
-            internal_id,
-            Some(symbol),
-            symbol_len,
-            true,
-            None,
-            0,
-            Arc::clone(&self.mem_pool),
-        )
-        .map_err(|_| WireError::ResourceExhausted)?;
-        packet.seq = meta.sequence;
-        Ok(packet)
+            return seen;
+        }
+        self.seen_repairs.contains(&repair_key(meta))
+            || (meta.profile.codec == WireCodec::StreamingGf8
+                && !self.streaming_repair_has_missing_source(meta, delivered_global))
     }
 
-    fn repair_packet(&self, meta: WirePacketMeta, payload: &[u8]) -> Result<FecPacket, WireError> {
-        if payload.len() > self.mem_pool.block_size() {
-            return Err(WireError::ResourceExhausted);
-        }
-        if meta.profile.codec != WireCodec::Fountain
-            && meta.profile.codec.coefficient_len(meta.profile.block_source_count())?
-                > self.mem_pool.block_size()
-        {
-            return Err(WireError::ResourceExhausted);
-        }
-        let data =
-            copy_to_pooled_block(&self.mem_pool, payload).ok_or(WireError::ResourceExhausted)?;
-        let (coefficients, coefficient_len) = if meta.profile.codec == WireCodec::Fountain {
-            (None, 0)
-        } else {
-            let mut coefficients = PooledBlock::new(Arc::clone(&self.mem_pool));
-            let coefficient_len = meta.profile.codec.write_repair_coefficients(
-                meta.profile.block_source_count(),
-                meta.repair_index,
-                &mut coefficients,
-            )?;
-            if meta.profile.codec == WireCodec::StreamingGf8 {
-                if meta.sliding {
-                    // Sliding-window equation (TODO-1018): anchored at
-                    // `meta.sequence`, it covers the trailing `covered`
-                    // lane sources ending there - including sources from
-                    // the previous aligned window. Positions that would
-                    // map below the lane's first source are zeroed.
-                    let depth = meta.profile.interleave_depth as u64;
-                    let lane_sources = meta
-                        .sequence
-                        .saturating_sub(meta.block_index as u64)
-                        .checked_div(depth)
-                        .unwrap_or(0)
-                        .saturating_add(1);
-                    let covered =
-                        lane_sources.min(meta.profile.block_source_count() as u64) as usize;
-                    let prefix = coefficient_len.saturating_sub(covered);
-                    coefficients[..prefix].fill(0);
-                } else {
-                    let block_start = self.window_start().saturating_add(meta.block_index as u64);
-                    let span = meta
-                        .sequence
-                        .saturating_sub(block_start)
-                        .checked_div(meta.profile.interleave_depth as u64)
-                        .unwrap_or(0)
-                        .saturating_add(1)
-                        .min(meta.profile.block_source_count() as u64)
-                        as usize;
-                    if span > coefficient_len {
-                        return Err(WireError::ResourceExhausted);
-                    }
-                    coefficients[span..coefficient_len].fill(0);
-                }
-            }
-            (Some(coefficients), coefficient_len)
-        };
-        let decoder_anchor = if meta.profile.codec == WireCodec::StreamingGf8 {
-            if meta.sliding {
-                // Sliding equation anchors at the newest covered source
-                // (the repair's own sequence), not the aligned block end.
-                meta.sequence
-            } else {
-                self.block_anchor(meta.block_index)
-            }
-        } else {
-            meta.sequence
-        };
-        let mut packet = FecPacket::from_pooled_blocks(
-            decoder_anchor,
-            Some(data),
-            payload.len(),
-            false,
-            coefficients,
-            coefficient_len,
-            Arc::clone(&self.mem_pool),
-        )
-        .map_err(|_| WireError::ResourceExhausted)?;
-        packet.seq = ((meta.repair_index as u64) << 4) | meta.block_index as u64;
-        Ok(packet)
-    }
-
+    /// Emit one recovered source, unless it was delivered before or the
+    /// reconstruction does not hold a well-formed source.
     fn emit_recovered(
         &mut self,
         packet: FecPacket,
         output: &mut Vec<WireDelivery>,
         pending: &mut VecDeque<RepairAckEntry>,
-        shared: &mut ReceiveShared,
-    ) -> Result<Option<usize>, WireError> {
+        delivered_global: &mut HashSet<u64>,
+    ) {
         let global_id = if self.profile.codec == WireCodec::Fountain {
-            self.window_start().saturating_add(packet.id)
+            u64::from(self.window) * u64::from(self.profile.source_count) + packet.id
         } else {
             packet.id
         };
-        let symbol = packet.payload_slice().ok_or(WireError::InvalidSourceSymbolLength)?;
-        let protected_payload = source_symbol_payload(symbol)?;
-        let payload = source_datagram_payload(protected_payload)?;
+        let Some(payload) = packet
+            .payload_slice()
+            .and_then(|symbol| source_symbol_payload(symbol).ok())
+            .and_then(|protected| source_datagram_payload(protected).ok())
+        else {
+            return;
+        };
         // Sliding repairs can recover sources whose aligned home is a
         // sibling window; dedup against the receiver-global set so each
         // source is emitted exactly once regardless of which window's
         // equation recovered it (TODO-1018).
         self.delivered.insert(global_id);
-        if !shared.delivered_global.insert(global_id) {
-            return Ok(None);
+        if !delivered_global.insert(global_id) {
+            return;
         }
-        let payload_len = payload.len();
-        let mut recovered = FecPacket::from_block(global_id, payload, Arc::clone(&self.mem_pool))
-            .map_err(|_| WireError::PayloadTooLarge)?;
+        let Ok(mut recovered) =
+            FecPacket::from_block(global_id, payload, Arc::clone(&self.mem_pool))
+        else {
+            return;
+        };
         recovered.seq = global_id;
         output.push(WireDelivery::Owned(recovered));
         if pending.len() >= RECOVERED_REPORT_CAP {
@@ -335,9 +328,8 @@ impl ReceiveWindow {
         }
         pending.push_back(RepairAckEntry {
             id: global_id,
-            payload_len: payload_len.min(u16::MAX as usize) as u16,
+            payload_len: payload.len().min(u16::MAX as usize) as u16,
         });
-        Ok(Some(payload_len))
     }
 
     /// Borrow a known source symbol by id for cross-window seeding of
@@ -354,181 +346,106 @@ impl ReceiveWindow {
     }
 
     /// Drain any recovered sources currently queued in the decoder and
-    /// emit them through the shared dedup path (TODO-1018). Used after
-    /// cross-window seeding, where a completed equation would otherwise
-    /// wait for the window's next datagram.
+    /// emit them through the shared dedup path.
     fn drain_decoder_recoveries(
         &mut self,
         output: &mut Vec<WireDelivery>,
         pending: &mut VecDeque<RepairAckEntry>,
-        shared: &mut ReceiveShared,
-    ) -> Result<(), WireError> {
+        delivered_global: &mut HashSet<u64>,
+    ) {
         let mut recovered = if self.decoder.full_recovery_needed() {
             self.decoder.get_result().unwrap_or_default()
         } else {
             self.decoder.get_partial_result()
         };
+        // Some backends (Fountain, GF16) may have partial progress even when a full
+        // recovery attempt returns no new packets. Drain the partial queue too, so
+        // any recovered sources are not lost when the window advances.
         if recovered.is_empty() {
             recovered = self.decoder.get_partial_result();
         }
         for packet in recovered {
-            let _ = self.emit_recovered(packet, output, pending, shared)?;
+            self.emit_recovered(packet, output, pending, delivered_global);
         }
-        Ok(())
     }
 
     fn streaming_repair_has_missing_source(
         &self,
         meta: WirePacketMeta,
-        shared: &ReceiveShared,
+        delivered_global: &HashSet<u64>,
     ) -> bool {
-        let depth = self.profile.interleave_depth as u64;
-        let mut sequence = if meta.sliding {
-            // Sliding equation (TODO-1018): the covered set is the
-            // trailing `covered` lane sources ending at the anchor, which
-            // may begin before the current aligned window.
-            let lane_sources = meta
-                .sequence
-                .saturating_sub(meta.block_index as u64)
-                .checked_div(depth)
-                .unwrap_or(0)
-                .saturating_add(1);
-            let covered = lane_sources.min(self.profile.block_source_count() as u64);
-            meta.sequence.saturating_sub(covered.saturating_sub(1).saturating_mul(depth))
+        // Sliding coverage may start before this window's aligned range; the
+        // receiver-global set tracks deliveries across all retained windows.
+        let start = if meta.sliding {
+            meta.sliding_cover_start()
         } else {
-            self.window_start().saturating_add(meta.block_index as u64)
+            window_start(meta).saturating_add(u64::from(meta.block_index))
         };
-        while sequence <= meta.sequence {
-            // Sliding coverage may start before this window's aligned
-            // range; the receiver-global set tracks deliveries across
-            // all retained windows.
-            if !shared.delivered_global.contains(&sequence) && !self.delivered.contains(&sequence) {
-                return true;
-            }
-            let next = sequence.saturating_add(depth);
-            if next == sequence {
-                break;
-            }
-            sequence = next;
-        }
-        false
+        (start..=meta.sequence)
+            .step_by(usize::from(self.profile.interleave_depth.max(1)))
+            .any(|seq| !delivered_global.contains(&seq) && !self.delivered.contains(&seq))
     }
 
-    /// `payload` is the wire datagram's coded-symbol region; `payload_off` is
-    /// its byte offset inside the original datagram so systematic deliveries
-    /// can borrow instead of copy.
+    /// Feed one admitted symbol. `source` is the delivery of a systematic
+    /// symbol; it is `None` when QUIC already received the packet itself.
     fn receive(
         &mut self,
         meta: WirePacketMeta,
-        payload: &[u8],
-        payload_off: usize,
+        packet: FecPacket,
+        source: Option<WireDelivery>,
         output: &mut Vec<WireDelivery>,
         pending: &mut VecDeque<RepairAckEntry>,
-        shared: &mut ReceiveShared,
-    ) -> Result<WireReceiveReport, WireError> {
-        let systematic_payload =
-            if meta.systematic { Some(source_datagram_payload(payload)?) } else { None };
-        let mut report = WireReceiveReport {
-            systematic: meta.systematic,
-            source_payload_bytes: systematic_payload.map_or(0, <[u8]>::len),
-            wire_bytes: HEADER_LEN + payload.len(),
-            ..WireReceiveReport::default()
-        };
-        let systematic = meta.systematic;
-        if systematic && self.delivered.contains(&meta.sequence) {
-            return Ok(report);
-        }
-        if !systematic
-            && meta.profile.codec == WireCodec::StreamingGf8
-            && !self.streaming_repair_has_missing_source(meta, shared)
-        {
-            return Ok(report);
-        }
-        let repair_key = (meta.sequence, meta.repair_index, meta.block_index);
-        if !systematic && self.seen_repairs.contains(&repair_key) {
-            return Ok(report);
-        }
-        if !systematic
-            && meta.profile.codec == WireCodec::Fountain
-            && self.fountain_repair_seen(meta)
-        {
-            telemetry::FEC_FOUNTAIN_DECODER_ADMISSION_REJECTIONS.inc();
-            return Ok(report);
-        }
-        let packet = if systematic {
-            self.source_packet(meta, payload)?
+        delivered_global: &mut HashSet<u64>,
+    ) {
+        if meta.systematic {
+            if self.delivered.insert(meta.sequence) && delivered_global.insert(meta.sequence) {
+                output.extend(source);
+            }
         } else {
-            self.repair_packet(meta, payload)?
-        };
-        if !systematic {
             let admitted = if meta.profile.codec == WireCodec::Fountain {
                 self.remember_fountain_repair(meta)
             } else {
-                self.remember_repair(repair_key)
+                self.remember_repair(repair_key(meta))
             };
             if !admitted {
-                return Ok(report);
+                return;
             }
         }
-
         self.decoder.take_packet(packet);
-        if systematic
-            && self.delivered.insert(meta.sequence)
-            && shared.delivered_global.insert(meta.sequence)
-        {
-            let payload = systematic_payload.ok_or(WireError::InvalidSourceDatagramLength)?;
-            // `payload` is `datagram[payload_off + SOURCE_LENGTH_LEN..end]`;
-            // `source_datagram_payload` validated the exact trailing length.
-            let start = payload_off + SOURCE_LENGTH_LEN;
-            output.push(WireDelivery::Borrowed { seq: meta.sequence, start, len: payload.len() });
-            report.decoded_packets += 1;
-        }
-
         if self.decoder.recovery_needed() {
-            let mut recovered = if self.decoder.full_recovery_needed() {
-                self.decoder.get_result().unwrap_or_default()
-            } else {
-                self.decoder.get_partial_result()
-            };
-            // Some backends (Fountain, GF16) may have partial progress even when a full
-            // recovery attempt returns no new packets. Drain the partial queue too, so
-            // any recovered sources are not lost when the window advances.
-            if recovered.is_empty() {
-                recovered = self.decoder.get_partial_result();
-            }
-            for packet in recovered {
-                if let Some(payload_len) = self.emit_recovered(packet, output, pending, shared)? {
-                    report.decoded_packets += 1;
-                    report.recovered_packets += 1;
-                    report.recovered_payload_bytes += payload_len;
-                }
-            }
+            self.drain_decoder_recoveries(output, pending, delivered_global);
         }
-        Ok(report)
     }
 }
 
+fn repair_key(meta: WirePacketMeta) -> RepairKey {
+    (meta.sequence, meta.repair_index, meta.block_index)
+}
+
+/// Receive state of the current epoch. A symbol changes it only after the
+/// symbol itself and every buffer it needs were validated.
 pub struct WireFecReceiver {
+    /// Profile of the current epoch; `None` until the first admitted symbol.
+    profile: Option<WireProfile>,
+    /// Retained windows, all from the current epoch and at most
+    /// `RECEIVE_WINDOW_LIMIT` behind `newest_window`.
     windows: VecDeque<ReceiveWindow>,
+    newest_window: u32,
+    /// Sequences delivered in the retained windows. A sliding repair can
+    /// recover a source whose aligned home is a sibling window, so per-window
+    /// dedup alone would emit it twice (TODO-1018).
+    delivered_global: HashSet<u64>,
     mem_pool: Arc<MemoryPool>,
     policy: FecRuntimePolicy,
     fountain_seed: u64,
     /// Scratch reused by the owned `receive` wrapper so the compat path does
     /// not allocate a delivery vector per datagram.
     delivery_scratch: Vec<WireDelivery>,
-    /// TODO-1006 repair-ACK backlog: global ids the decoder recovered,
+    /// TODO-1006 repair-ACK backlog: ids the decoder recovered in this epoch,
     /// waiting for the connection layer to report them back to the
     /// sender. Bounded FIFO - reports are best-effort feedback, so the
     /// oldest entries drop first under sustained recovery bursts.
     pending_recovered: VecDeque<RepairAckEntry>,
-    /// Wire epoch of the most recent framed datagram. Stamped onto
-    /// emitted repair-ACK reports so the peer can drop reports that
-    /// refer to a rotated sequence space.
-    last_rx_epoch: Option<u32>,
-    /// Cross-window dedup state for sliding-window equations
-    /// (TODO-1018): repairs anchored in one aligned window can cover -
-    /// and recover - sources belonging to a retained sibling window.
-    shared: ReceiveShared,
 }
 
 /// Upper bound on queued repair-ACK entries (TODO-1006). Larger than any
@@ -540,14 +457,15 @@ impl WireFecReceiver {
     pub fn new(mem_pool: Arc<MemoryPool>) -> Self {
         crate::gf_tables::init_tables();
         Self {
+            profile: None,
             windows: VecDeque::with_capacity(RECEIVE_WINDOW_LIMIT),
+            newest_window: 0,
+            delivered_global: HashSet::new(),
             mem_pool,
             policy: FecRuntimePolicy::detect(),
             fountain_seed: DEFAULT_FOUNTAIN_SEED,
             delivery_scratch: Vec::new(),
             pending_recovered: VecDeque::new(),
-            last_rx_epoch: None,
-            shared: ReceiveShared::default(),
         }
     }
 
@@ -576,10 +494,10 @@ impl WireFecReceiver {
         count
     }
 
-    /// Wire epoch observed on the most recent framed datagram, stamped
-    /// onto emitted repair-ACK reports.
+    /// Current wire epoch, stamped onto emitted repair-ACK reports so the
+    /// peer can drop reports that refer to a rotated sequence space.
     pub fn last_rx_epoch(&self) -> Option<u32> {
-        self.last_rx_epoch
+        self.profile.map(|profile| profile.epoch)
     }
 
     /// Borrowed-delivery receive: systematic datagrams are reported as ranges
@@ -592,89 +510,179 @@ impl WireFecReceiver {
         output: &mut Vec<WireDelivery>,
     ) -> Result<WireReceiveReport, WireError> {
         output.clear();
-        let parsed = parse_packet(datagram)?;
-        if self.windows.iter().any(|window| {
-            window.profile.epoch == parsed.meta.profile.epoch
-                && window.profile != parsed.meta.profile
-        }) {
+        let ParsedWirePacket { meta, payload } = parse_packet(datagram)?;
+        let source_len = if meta.systematic { source_datagram_payload(payload)?.len() } else { 0 };
+        let report = WireReceiveReport {
+            systematic: meta.systematic,
+            source_payload_bytes: source_len,
+            wire_bytes: datagram.len(),
+            ..WireReceiveReport::default()
+        };
+        let source = meta.systematic.then_some(WireDelivery::Borrowed {
+            seq: meta.sequence,
+            start: HEADER_LEN + SOURCE_LENGTH_LEN,
+            len: source_len,
+        });
+        let build = |pool: &Arc<MemoryPool>| {
+            if meta.systematic {
+                source_packet(pool, meta, payload)
+            } else {
+                repair_packet(pool, meta, payload)
+            }
+        };
+        self.admit(meta, report, source, build, output)
+    }
+
+    /// Learn one packet that QUIC already accepted as a source. `symbol` holds
+    /// the source symbol exactly as the sender coded it; `recovered` receives
+    /// only other sources that this one completes.
+    pub fn receive_source_symbol(
+        &mut self,
+        meta: WirePacketMeta,
+        symbol: PooledBlock,
+        symbol_len: usize,
+        recovered: &mut Vec<WireDelivery>,
+    ) -> Result<WireReceiveReport, WireError> {
+        recovered.clear();
+        let source = source_symbol_payload(symbol.get(..symbol_len).unwrap_or_default())
+            .and_then(source_datagram_payload)?;
+        let report = WireReceiveReport {
+            systematic: true,
+            source_payload_bytes: source.len(),
+            wire_bytes: source.len(),
+            decoded_packets: 1,
+            ..WireReceiveReport::default()
+        };
+        let build = |_: &Arc<MemoryPool>| source_symbol_packet(meta, symbol, symbol_len);
+        self.admit(meta, report, None, build, recovered)
+    }
+
+    /// Receive the content of one in-QUIC repair frame.
+    pub fn receive_repair_symbol(
+        &mut self,
+        frame: &[u8],
+        recovered: &mut Vec<WireDelivery>,
+    ) -> Result<WireReceiveReport, WireError> {
+        recovered.clear();
+        let ParsedWirePacket { meta, payload } = parse_repair(frame)?;
+        let report = WireReceiveReport { wire_bytes: frame.len(), ..WireReceiveReport::default() };
+        self.admit(meta, report, None, |pool| repair_packet(pool, meta, payload), recovered)
+    }
+
+    fn admit(
+        &mut self,
+        meta: WirePacketMeta,
+        mut report: WireReceiveReport,
+        source: Option<WireDelivery>,
+        build: impl FnOnce(&Arc<MemoryPool>) -> Result<FecPacket, WireError>,
+        output: &mut Vec<WireDelivery>,
+    ) -> Result<WireReceiveReport, WireError> {
+        let current = self.profile.filter(|profile| profile.epoch == meta.profile.epoch);
+        if current.is_some_and(|profile| profile != meta.profile) {
             return Err(WireError::EpochProfileMismatch);
         }
-        let key = (parsed.meta.profile, parsed.meta.window);
-        let window_index = self
-            .windows
-            .iter()
-            .position(|window| (window.profile, window.window) == key)
-            .unwrap_or_else(|| {
-                if self.windows.len() == RECEIVE_WINDOW_LIMIT {
-                    self.windows.pop_front();
-                }
-                self.windows.push_back(ReceiveWindow::new(
-                    parsed.meta.profile,
-                    parsed.meta.window,
-                    Arc::clone(&self.mem_pool),
-                    &self.policy,
-                    self.fountain_seed,
-                ));
-                self.windows.len() - 1
-            });
-        self.shared.advance_horizon(parsed.meta.window, parsed.meta.profile.source_count);
-        // `parsed.payload` is a sub-slice of `datagram` by construction
-        // (`parse_packet` slices `datagram[HEADER_LEN..]`).
-        let payload_off = parsed.payload.as_ptr() as usize - datagram.as_ptr() as usize;
-        self.last_rx_epoch = Some(parsed.meta.profile.epoch);
-        if parsed.meta.sliding {
-            self.seed_sliding_sources(parsed.meta, window_index, output);
+        if self.is_stale(meta) {
+            // A late source is still valid QUIC data; only its coding context is gone.
+            report.admission = WireAdmission::Stale;
+            output.extend(source);
+            return Ok(tally(report, output));
         }
-        let report = self.windows[window_index].receive(
-            parsed.meta,
-            parsed.payload,
-            payload_off,
+        let retained = current
+            .and_then(|_| self.windows.iter().position(|window| window.window == meta.window));
+        if retained
+            .is_some_and(|index| self.windows[index].is_duplicate(meta, &self.delivered_global))
+        {
+            report.admission = WireAdmission::Duplicate;
+            return Ok(report);
+        }
+        let packet = build(&self.mem_pool)?;
+
+        // Only an admitted symbol reaches this point and changes state.
+        if current.is_none() {
+            self.begin_epoch(meta.profile);
+        }
+        let index = retained.unwrap_or_else(|| self.open_window(meta));
+        if meta.sliding {
+            self.seed_sliding_sources(meta, index, output);
+        }
+        let sibling =
+            self.next_window_waiting_for(meta).map(|sibling_index| (sibling_index, packet.clone()));
+        self.windows[index].receive(
+            meta,
+            packet,
+            source,
             output,
             &mut self.pending_recovered,
-            &mut self.shared,
+            &mut self.delivered_global,
         );
-        if parsed.meta.systematic {
-            self.propagate_source_to_next_window(parsed.meta, parsed.payload, output);
+        if let Some((sibling_index, seed)) = sibling {
+            let window = &mut self.windows[sibling_index];
+            window.decoder.seed_known_source(seed);
+            // The seed can complete a retained equation; drain it now so the
+            // recovered source is not stranded until the sibling window sees
+            // its next datagram.
+            window.drain_decoder_recoveries(
+                output,
+                &mut self.pending_recovered,
+                &mut self.delivered_global,
+            );
         }
-        report
+        Ok(tally(report, output))
+    }
+
+    fn is_stale(&self, meta: WirePacketMeta) -> bool {
+        let Some(current) = self.profile else {
+            return false;
+        };
+        match current.epoch.wrapping_sub(meta.profile.epoch) {
+            0 => self.newest_window.saturating_sub(meta.window) as usize >= RECEIVE_WINDOW_LIMIT,
+            behind => behind <= STALE_EPOCH_SPAN,
+        }
+    }
+
+    /// Sequence numbers restart with every epoch, so no window, delivery mark
+    /// or unsent report may outlive it.
+    fn begin_epoch(&mut self, profile: WireProfile) {
+        self.profile = Some(profile);
+        self.windows.clear();
+        self.newest_window = 0;
+        self.delivered_global.clear();
+        self.pending_recovered.clear();
+    }
+
+    fn open_window(&mut self, meta: WirePacketMeta) -> usize {
+        if meta.window > self.newest_window {
+            self.newest_window = meta.window;
+            // Sliding coverage reaches back at most one aligned window, so
+            // nothing older than the retained windows can be referenced again.
+            let oldest = meta.window.saturating_sub(RECEIVE_WINDOW_LIMIT as u32 - 1);
+            let horizon = u64::from(oldest) * u64::from(meta.profile.source_count);
+            self.windows.retain(|window| window.window >= oldest);
+            self.delivered_global.retain(|&seq| seq >= horizon);
+        }
+        self.windows.push_back(ReceiveWindow::new(
+            meta.profile,
+            meta.window,
+            Arc::clone(&self.mem_pool),
+            &self.policy,
+            self.fountain_seed,
+        ));
+        self.windows.len() - 1
     }
 
     /// TODO-1018: a sliding equation anchored in window `w + 1` can
     /// cover sources of window `w`. When such a source arrives late
-    /// (after the repair), forward it into that sibling window's decoder
-    /// so its retained equation can still solve. Sliding coverage
-    /// reaches back at most one aligned window, so `w + 1` is the only
-    /// possible consumer.
-    fn propagate_source_to_next_window(
-        &mut self,
-        meta: WirePacketMeta,
-        payload: &[u8],
-        output: &mut Vec<WireDelivery>,
-    ) {
-        let next = meta.window.wrapping_add(1);
-        let Some(next_index) = self
-            .windows
-            .iter()
-            .position(|window| window.profile == meta.profile && window.window == next)
-        else {
-            return;
-        };
-        if !self.windows[next_index].pending_covers(meta.sequence) {
-            return;
+    /// (after the repair), that sibling window's decoder needs it so its
+    /// retained equation can still solve. Sliding coverage reaches back at
+    /// most one aligned window, so `w + 1` is the only possible consumer.
+    fn next_window_waiting_for(&self, meta: WirePacketMeta) -> Option<usize> {
+        if !meta.systematic {
+            return None;
         }
-        let Ok(mut seed) = self.windows[next_index].source_packet(meta, payload) else {
-            return;
-        };
-        seed.seq = meta.sequence;
-        self.windows[next_index].decoder.seed_known_source(seed);
-        // The seed can complete a retained equation; drain it now so the
-        // recovered source is not stranded until the sibling window sees
-        // its next datagram.
-        let _ = self.windows[next_index].drain_decoder_recoveries(
-            output,
-            &mut self.pending_recovered,
-            &mut self.shared,
-        );
+        let next = meta.window.wrapping_add(1);
+        self.windows
+            .iter()
+            .position(|window| window.window == next && window.pending_covers(meta.sequence))
     }
 
     /// TODO-1018: a sliding equation anchored in this window can cover
@@ -690,13 +698,15 @@ impl WireFecReceiver {
         output: &mut Vec<WireDelivery>,
     ) {
         let cover_start = meta.sliding_cover_start();
-        let window_start = meta.window as u64 * meta.profile.source_count as u64;
+        let window_start = window_start(meta);
         if cover_start >= window_start {
             return;
         }
-        let depth = u64::from(meta.profile.interleave_depth.max(1));
-        let mut seq = cover_start;
-        while seq < window_start {
+        let depth = usize::from(meta.profile.interleave_depth.max(1));
+        for seq in (cover_start..window_start).step_by(depth) {
+            if self.windows[window_index].known_source(seq).is_some() {
+                continue;
+            }
             // Borrowed lookup first (immutable scan over sibling
             // windows), then an owned pooled copy so the seed does not
             // alias decoder state.
@@ -709,33 +719,29 @@ impl WireFecReceiver {
                 .and_then(|bytes| {
                     copy_to_pooled_block(&self.mem_pool, bytes).map(|block| (block, bytes.len()))
                 });
-            if let Some((block, data_len)) = seed_block {
-                if let Ok(mut seed) = FecPacket::from_pooled_blocks(
-                    seq,
-                    Some(block),
-                    data_len,
-                    true,
-                    None,
-                    0,
-                    Arc::clone(&self.mem_pool),
-                ) {
-                    seed.seq = seq;
-                    self.windows[window_index].decoder.seed_known_source(seed);
-                }
+            let Some((block, data_len)) = seed_block else {
+                continue;
+            };
+            if let Ok(mut seed) = FecPacket::from_pooled_blocks(
+                seq,
+                Some(block),
+                data_len,
+                true,
+                None,
+                0,
+                Arc::clone(&self.mem_pool),
+            ) {
+                seed.seq = seq;
+                self.windows[window_index].decoder.seed_known_source(seed);
             }
-            let next = seq.saturating_add(depth);
-            if next == seq {
-                break;
-            }
-            seq = next;
         }
         // Seeded sources can complete equations already retained in this
         // window's decoder (e.g. a duplicate sliding repair was
         // suppressed earlier); drain so recoveries are not stranded.
-        let _ = self.windows[window_index].drain_decoder_recoveries(
+        self.windows[window_index].drain_decoder_recoveries(
             output,
             &mut self.pending_recovered,
-            &mut self.shared,
+            &mut self.delivered_global,
         );
     }
 
@@ -1355,6 +1361,7 @@ mod tests {
         assert_eq!(
             first,
             WireReceiveReport {
+                admission: WireAdmission::Accepted,
                 systematic: true,
                 source_payload_bytes: payload.len(),
                 wire_bytes: written,
@@ -1743,6 +1750,57 @@ mod tests {
     }
 
     #[test]
+    fn fountain_recovers_every_single_loss_of_a_window() {
+        let pool = test_pool();
+        let profile = WireProfile {
+            epoch: 1,
+            codec: WireCodec::Fountain,
+            source_count: 8,
+            total_count: 44,
+            interleave_depth: 1,
+        };
+        let sources: Vec<Vec<u8>> =
+            (0..8u8).map(|i| vec![i + 1; 700 - usize::from(i % 5)]).collect();
+        for lost in 0..8u64 {
+            let mut encoder = crate::EncoderVariant::new(FecMode::Fountain, 8, 40);
+            let mut receiver = WireFecReceiver::new(Arc::clone(&pool));
+            let mut wire = vec![0u8; 2048];
+            let mut decoded = Vec::new();
+            for (id, source) in sources.iter().enumerate() {
+                let protected = protected_datagram(source);
+                encoder.take_packet(source_packet(id as u64, &protected, &pool));
+                if id as u64 != lost {
+                    let meta = wire_source_meta(profile, id as u64, 0);
+                    deliver_source(&mut receiver, meta, &protected, &mut wire, &mut decoded);
+                }
+            }
+            for repair_index in 0..32u16 {
+                let repair = encoder
+                    .generate_repair_packet(usize::from(repair_index), &pool)
+                    .expect("repair");
+                let meta = WirePacketMeta {
+                    sequence: repair.id,
+                    repair_index,
+                    systematic: false,
+                    ..wire_source_meta(profile, 0, 0)
+                };
+                let written =
+                    write_packet(meta, repair.payload_slice().expect("payload"), &mut wire)
+                        .expect("repair wire");
+                let mut out = Vec::new();
+                receiver.receive(&wire[..written], &mut out).expect("repair receive");
+                decoded.append(&mut out);
+            }
+            let recovered = decoded.iter().find(|packet| packet.id == lost);
+            assert_eq!(
+                recovered.and_then(FecPacket::payload_slice),
+                Some(&sources[lost as usize][..]),
+                "source {lost}"
+            );
+        }
+    }
+
+    #[test]
     fn borrowed_systematic_delivery_slices_wire_datagram_in_place() {
         let pool = test_pool();
         let mut receiver = WireFecReceiver::new(pool);
@@ -1945,6 +2003,246 @@ mod tests {
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].id, 2);
         assert_eq!(decoded[0].payload_slice(), Some(&payload[..]));
+    }
+
+    #[test]
+    fn new_epoch_delivers_sources_that_reuse_old_sequence_numbers() {
+        let mut receiver = WireFecReceiver::new(test_pool());
+        let first = WireProfile {
+            epoch: 5,
+            codec: WireCodec::Gf8,
+            source_count: 4,
+            total_count: 6,
+            interleave_depth: 1,
+        };
+        let mut wire = [0u8; 64];
+        for (profile, byte) in [(first, 1u8), (WireProfile { epoch: 6, ..first }, 2)] {
+            let mut decoded = Vec::new();
+            let source = protected_datagram(&[byte]);
+            deliver_source(
+                &mut receiver,
+                wire_source_meta(profile, 0, 0),
+                &source,
+                &mut wire,
+                &mut decoded,
+            );
+            assert_eq!(decoded.len(), 1, "epoch {} source 0 must be delivered", profile.epoch);
+            assert_eq!(decoded[0].payload_slice(), Some(&[byte][..]));
+        }
+    }
+
+    /// Everything a rejected symbol must leave untouched.
+    fn receive_state(
+        receiver: &WireFecReceiver,
+    ) -> (Option<WireProfile>, Vec<u32>, u32, Vec<u64>, usize) {
+        let mut delivered: Vec<u64> = receiver.delivered_global.iter().copied().collect();
+        delivered.sort_unstable();
+        (
+            receiver.profile,
+            receiver.windows.iter().map(|window| window.window).collect(),
+            receiver.newest_window,
+            delivered,
+            receiver.pending_recovered.len(),
+        )
+    }
+
+    fn epoch_profile(epoch: u32) -> WireProfile {
+        WireProfile {
+            epoch,
+            codec: WireCodec::Gf8,
+            source_count: 4,
+            total_count: 6,
+            interleave_depth: 1,
+        }
+    }
+
+    fn receive_source_byte(
+        receiver: &mut WireFecReceiver,
+        profile: WireProfile,
+        sequence: u64,
+        byte: u8,
+    ) -> (WireAdmission, usize) {
+        let mut wire = [0u8; 64];
+        let window = (sequence / u64::from(profile.source_count)) as u32;
+        let meta = wire_source_meta(profile, sequence, window);
+        let written = write_packet(meta, &protected_datagram(&[byte]), &mut wire).expect("source");
+        let mut decoded = Vec::new();
+        let report = receiver.receive(&wire[..written], &mut decoded).expect("valid source");
+        (report.admission, decoded.len())
+    }
+
+    #[test]
+    fn rejected_symbols_change_no_receive_state() {
+        let pool = Arc::new(MemoryPool::new(8, 2048));
+        let mut receiver = WireFecReceiver::new(Arc::clone(&pool));
+        let current = epoch_profile(7);
+        assert_eq!(receive_source_byte(&mut receiver, current, 0, 1), (WireAdmission::Accepted, 1));
+        let before = receive_state(&receiver);
+        let blocks = pool.accounting_snapshot();
+
+        let next = epoch_profile(8);
+        let mut wire = vec![0u8; 8192];
+        let mut decoded = Vec::new();
+        // New epoch, valid header, wrong inner length.
+        let written = write_packet(wire_source_meta(next, 0, 0), &[0, 5, 0x40], &mut wire)
+            .expect("malformed source wire");
+        assert_eq!(
+            receiver.receive(&wire[..written], &mut decoded),
+            Err(WireError::InvalidSourceDatagramLength)
+        );
+        // Current epoch with another profile.
+        let mismatch = WireProfile { total_count: 7, ..current };
+        let written =
+            write_packet(wire_source_meta(mismatch, 1, 0), &protected_datagram(&[2]), &mut wire)
+                .expect("mismatched source wire");
+        assert_eq!(
+            receiver.receive(&wire[..written], &mut decoded),
+            Err(WireError::EpochProfileMismatch)
+        );
+        // New epoch and new window, but no pool block can hold the symbol.
+        let oversized = WirePacketMeta {
+            sequence: 7,
+            window: 1,
+            repair_index: 0,
+            systematic: false,
+            ..wire_source_meta(next, 0, 0)
+        };
+        let written = write_packet(oversized, &vec![1; pool.block_size() + 1], &mut wire)
+            .expect("oversized repair wire");
+        assert_eq!(
+            receiver.receive(&wire[..written], &mut decoded),
+            Err(WireError::ResourceExhausted)
+        );
+
+        assert_eq!(receive_state(&receiver), before);
+        assert_eq!(pool.accounting_snapshot(), blocks);
+        assert_eq!(receive_source_byte(&mut receiver, current, 1, 2), (WireAdmission::Accepted, 1));
+        assert_eq!(receive_source_byte(&mut receiver, next, 0, 3), (WireAdmission::Accepted, 1));
+        assert_eq!(receiver.last_rx_epoch(), Some(8));
+    }
+
+    #[test]
+    fn stale_symbols_keep_the_epoch_but_late_sources_reach_quic() {
+        let mut receiver = WireFecReceiver::new(test_pool());
+        assert_eq!(
+            receive_source_byte(&mut receiver, epoch_profile(4), 0, 1),
+            (WireAdmission::Accepted, 1)
+        );
+        assert_eq!(
+            receive_source_byte(&mut receiver, epoch_profile(5), 0, 2),
+            (WireAdmission::Accepted, 1)
+        );
+        let before = receive_state(&receiver);
+        assert_eq!(
+            receive_source_byte(&mut receiver, epoch_profile(4), 1, 3),
+            (WireAdmission::Stale, 1)
+        );
+        assert_eq!(receive_state(&receiver), before);
+        assert_eq!(
+            receive_source_byte(&mut receiver, epoch_profile(5), 0, 2),
+            (WireAdmission::Duplicate, 0)
+        );
+    }
+
+    #[test]
+    fn epoch_wrap_and_forward_jumps_never_disable_the_receiver() {
+        let mut receiver = WireFecReceiver::new(test_pool());
+        // The sender wraps from the maximum to epoch 1.
+        for epoch in [u32::MAX - 1, u32::MAX, 1, 2, 2 + 900_000_000, 3, 4] {
+            assert_eq!(
+                receive_source_byte(&mut receiver, epoch_profile(epoch), 0, 9),
+                (WireAdmission::Accepted, 1),
+                "epoch {epoch}"
+            );
+            assert_eq!(receiver.last_rx_epoch(), Some(epoch));
+        }
+        for epoch in [3, 1, u32::MAX] {
+            assert_eq!(
+                receive_source_byte(&mut receiver, epoch_profile(epoch), 0, 9).0,
+                WireAdmission::Stale
+            );
+        }
+    }
+
+    #[test]
+    fn expired_windows_are_ignored_and_state_stays_bounded() {
+        let mut receiver = WireFecReceiver::new(test_pool());
+        let profile = epoch_profile(3);
+        // A forward jump must not let the older sequences pile up behind it.
+        receive_source_byte(&mut receiver, profile, 4_000_000, 1);
+        for sequence in 0..64 {
+            assert_eq!(
+                receive_source_byte(&mut receiver, profile, sequence, 2),
+                (WireAdmission::Stale, 1)
+            );
+        }
+        assert_eq!(receiver.retained_windows(), 1);
+        assert_eq!(receiver.delivered_global.len(), 1);
+        for sequence in 4_000_001..4_000_100 {
+            receive_source_byte(&mut receiver, profile, sequence, 3);
+        }
+        assert_eq!(receiver.retained_windows(), RECEIVE_WINDOW_LIMIT);
+        assert!(receiver.delivered_global.len() <= RECEIVE_WINDOW_LIMIT * 4);
+    }
+
+    #[test]
+    fn in_quic_symbols_recover_without_delivering_known_sources() {
+        let pool = test_pool();
+        let profile = epoch_profile(2);
+        let sources: Vec<Vec<u8>> =
+            (0..4u8).map(|byte| vec![byte + 1; 40 + byte as usize]).collect();
+        let mut encoder = crate::Encoder8::new(4, 6);
+        let symbol = |source: &[u8]| {
+            let mut block = PooledBlock::new(Arc::clone(&pool));
+            let len = write_source_symbol(&protected_datagram(source), &mut block).expect("symbol");
+            (block, len)
+        };
+        for (id, source) in sources.iter().enumerate() {
+            encoder.take_packet(source_packet(id as u64, &protected_datagram(source), &pool));
+        }
+        let repair = encoder.generate_repair_packet(0, &pool).expect("repair");
+        let mut frame = crate::wire::encode_repair_header(WirePacketMeta {
+            sequence: repair.id,
+            repair_index: 0,
+            systematic: false,
+            ..wire_source_meta(profile, 0, 0)
+        })
+        .expect("repair header")
+        .to_vec();
+        frame.extend_from_slice(repair.payload_slice().expect("repair payload"));
+
+        let mut receiver = WireFecReceiver::new(Arc::clone(&pool));
+        let mut recovered = Vec::new();
+        for sequence in [0u64, 3] {
+            let (block, len) = symbol(&sources[sequence as usize]);
+            receiver
+                .receive_source_symbol(
+                    wire_source_meta(profile, sequence, 0),
+                    block,
+                    len,
+                    &mut recovered,
+                )
+                .expect("known source");
+            assert!(recovered.is_empty(), "QUIC already delivered this packet");
+        }
+        // Two sources are missing, so the repair alone cannot help yet.
+        receiver.receive_repair_symbol(&frame, &mut recovered).expect("repair");
+        assert!(recovered.is_empty());
+        let (block, len) = symbol(&sources[1]);
+        let report = receiver
+            .receive_source_symbol(wire_source_meta(profile, 1, 0), block, len, &mut recovered)
+            .expect("late source");
+        assert_eq!(report.recovered_packets, 1);
+        match recovered.as_slice() {
+            [WireDelivery::Owned(packet)] => {
+                assert_eq!((packet.id, packet.payload_slice()), (2, Some(&sources[2][..])));
+            }
+            _ => panic!("exactly the missing source must be recovered"),
+        }
+        assert_eq!(
+            receiver.receive_repair_symbol(&frame, &mut recovered).map(|report| report.admission),
+            Ok(WireAdmission::Duplicate)
+        );
     }
 
     // ---- TODO-1018: sliding-window (convolutional) FEC ----
@@ -2186,6 +2484,48 @@ mod tests {
             let matches: Vec<_> = decoded.iter().filter(|p| p.id == id).collect();
             assert_eq!(matches.len(), 1, "seq {id} must be delivered exactly once");
             assert_eq!(matches[0].payload_slice(), Some(&sources[id as usize][..]));
+        }
+    }
+
+    #[test]
+    fn sliding_code_recovers_a_pair_at_every_position_and_repair_phase() {
+        let pool = test_pool();
+        let profile = WireProfile { source_count: 8, total_count: 24, ..sliding_profile(1) };
+        // Very different lengths: a recovered source must never be cut to the
+        // length of a shorter equation.
+        let sources: Vec<Vec<u8>> =
+            (0..32usize).map(|i| vec![i as u8 + 1; 20 + (i * 37) % 200]).collect();
+        for (phase, first_lost) in
+            (0..2).flat_map(|phase| (0..24u64).map(move |lost| (phase, lost)))
+        {
+            let mut encoder = sliding_encoder(8, 16, 1);
+            let mut receiver = WireFecReceiver::new(Arc::clone(&pool));
+            let mut wire = vec![0u8; 512];
+            let mut decoded = Vec::new();
+            for (id, source) in sources.iter().enumerate() {
+                let protected = protected_datagram(source);
+                encoder.take_packet(source_packet(id as u64, &protected, &pool));
+                if !(first_lost..first_lost + 2).contains(&(id as u64)) {
+                    let meta = wire_source_meta(profile, id as u64, (id / 8) as u32);
+                    deliver_source(&mut receiver, meta, &protected, &mut wire, &mut decoded);
+                }
+                if id % 2 == phase {
+                    let repair = encoder.generate_repair_packet(id / 2, &pool).expect("repair");
+                    deliver_sliding_repair(
+                        &mut receiver,
+                        profile,
+                        &repair,
+                        &mut wire,
+                        &mut decoded,
+                    );
+                }
+            }
+            decoded.sort_by_key(|packet| packet.id);
+            let received: Vec<_> = decoded.iter().map(|p| (p.id, p.payload_slice())).collect();
+            let expected: Vec<_> =
+                sources.iter().enumerate().map(|(id, s)| (id as u64, Some(&s[..]))).collect();
+            assert_eq!(received.len(), 32, "phase {phase}, loss at {first_lost}");
+            assert_eq!(received, expected, "phase {phase}, loss at {first_lost}");
         }
     }
 

@@ -337,11 +337,10 @@ pub(super) fn drain_pending_tun_downlinks(
                 metrics.record_tun_downlink_backpressure_drop(
                     TunDownlinkBackpressureDrop::TerminalTransportError,
                 );
-                log::warn!("pending TUN downlink for {} failed: {:?}", target, error);
-                return Err(DataPlaneFault::TransportSend {
-                    component: format!("server pending TUN downlink to {target}"),
-                    error: error.to_string(),
-                });
+                if let Some(connection) = live_state.clients.get_mut(&target) {
+                    close_failed_connection(connection, target, &error, metrics);
+                    queued.push(target);
+                }
             }
         }
     }
@@ -443,7 +442,7 @@ pub(super) fn flush_tun_downlink_queue(
     queued: &[SocketAddr],
     out: &mut [u8],
     socket: &UdpSocket,
-    _metrics: &Metrics,
+    metrics: &Metrics,
 ) -> Result<(), DataPlaneFault> {
     // Linux: drain all targets into the persistent flat staging, then emit the
     // burst through sendmmsg with per-packet addresses - GSO runs coalesce
@@ -500,15 +499,9 @@ pub(super) fn flush_tun_downlink_queue(
                         ti += 1;
                     }
                     Err(error) => {
-                        log::warn!(
-                            "TUN to socket send to {}: connection.send failed: {:?}",
-                            target,
-                            error
-                        );
-                        return Err(DataPlaneFault::TransportSend {
-                            component: format!("server TUN downlink connection to {target}"),
-                            error: error.to_string(),
-                        });
+                        if !close_failed_connection(connection, target, &error, metrics) {
+                            ti += 1;
+                        }
                     }
                 }
             }
@@ -622,11 +615,7 @@ pub(super) fn flush_tun_downlink_queue(
                     continue;
                 }
                 if let Err(error) = socket.try_send_to(&flat[off..off + len], target) {
-                    log::warn!("TUN to socket send to {} failed: {:?}", target, error);
-                    return Err(DataPlaneFault::TransportSend {
-                        component: format!("server UDP downlink to {target}"),
-                        error: error.to_string(),
-                    });
+                    contain_datagram_error(target, &error, metrics)?;
                 }
             }
         }
@@ -650,23 +639,14 @@ pub(super) fn flush_tun_downlink_queue(
                     break;
                 }
                 Err(error) => {
-                    log::warn!(
-                        "TUN to socket send to {}: connection.send failed: {:?}",
-                        target,
-                        error
-                    );
-                    return Err(DataPlaneFault::TransportSend {
-                        component: format!("server TUN downlink connection to {target}"),
-                        error: error.to_string(),
-                    });
+                    if close_failed_connection(connection, *target, &error, metrics) {
+                        continue;
+                    }
+                    break;
                 }
             };
             if let Err(error) = socket.try_send_to(&out[..written], *target) {
-                log::warn!("TUN to socket send to {} failed: {:?}", target, error);
-                return Err(DataPlaneFault::TransportSend {
-                    component: format!("server UDP downlink to {target}"),
-                    error: error.to_string(),
-                });
+                contain_datagram_error(*target, &error, metrics)?;
             }
             log::debug!("TUN to socket send to {}: sent {}B", target, written);
         }
@@ -708,7 +688,7 @@ pub(super) struct ServerTunContext {
 /// Admit downlink frames against the opened inner TUN MTU.
 ///
 /// `effective_tunnel_mtu()` floors at 1280 until DPLPMTUD confirms the path.
-/// The server TUN is already opened at `inner_tun_mtu(path)` (1413 on a 1500
+/// The server TUN is already opened at `inner_tun_mtu(path)` (1390 on a 1500
 /// path). Re-clamping to the pre-confirm floor rejects the kernel's MSS-sized
 /// segments and blackholes TCP downlink.
 pub(super) fn tun_downlink_admit_mtu(tun_mtu: Option<u16>, connection_effective: usize) -> usize {
@@ -876,11 +856,10 @@ fn deliver_tun_downlink_target(
                         metrics.record_tun_downlink_backpressure_drop(
                             TunDownlinkBackpressureDrop::TerminalTransportError,
                         );
-                        log::warn!("TUN downlink for {} failed: {:?}", target, error);
-                        return Err(DataPlaneFault::TransportSend {
-                            component: format!("server TUN downlink to {target}"),
-                            error: error.to_string(),
-                        });
+                        if let Some(connection) = live_state.clients.get_mut(&target) {
+                            close_failed_connection(connection, target, &error, metrics);
+                        }
+                        return Ok(false);
                     }
                     None => return Ok(false),
                 }

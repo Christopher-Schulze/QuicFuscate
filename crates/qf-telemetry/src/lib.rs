@@ -492,9 +492,19 @@ pub static FEC_REPAIR_ACK_STALE: Counter = Counter::new();
 /// (stealth/manual): the wrapper prefix is not emitted or accepted there
 /// (TODO-1046).
 pub static FEC_WRAPPER_DROPS: Counter = Counter::new();
-/// In-QUIC repair symbols dropped because their wire epoch predates the
-/// newest epoch already admitted on the connection (TODO-1046).
+/// FEC symbols ignored because they belong to a finished epoch or an expired
+/// window (TODO-1046).
 pub static FEC_SYMBOL_EPOCH_REJECTS: Counter = Counter::new();
+/// Queued DATAGRAMs dropped because the path MTU shrank below their size.
+pub static DATAGRAM_PATH_MTU_DROPS: Counter = Counter::new();
+/// Internal FEC errors that cost protection of one window, never data.
+pub static FEC_CODING_FAILURES: Counter = Counter::new();
+/// FEC symbols that added nothing to the current epoch.
+pub static FEC_SYMBOL_DUPLICATES: Counter = Counter::new();
+/// FEC symbols rejected as malformed or inconsistent with their epoch.
+pub static FEC_SYMBOL_INVALID: Counter = Counter::new();
+/// FEC symbols rejected because no pool block can hold them.
+pub static FEC_SYMBOL_RESOURCE_LIMITED: Counter = Counter::new();
 /// Repair datagrams dropped because the shared wire byte budget was
 /// exhausted at production time - repairs are never sent over the cap
 /// (TODO-1052). Losing mimicry under heavy loss is recorded, not hidden.

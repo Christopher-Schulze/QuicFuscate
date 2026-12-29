@@ -1,6 +1,13 @@
 use qf_error::ConnectionError;
-use qf_transport_types::{AckRanges, EcnCounts, Frame, PacketType, MAX_CONN_ID_LEN};
+use qf_transport_types::{
+    AckRanges, EcnCounts, Frame, PacketType, FEC_SOURCE_TAG_LEN, MAX_CONN_ID_LEN,
+};
 use std::borrow::Cow;
+
+/// Private 1-RTT frames of the in-QUIC FEC stream. A peer sends them only
+/// after the other side offered to receive them.
+const FEC_SOURCE_TYPE: u64 = 0x2fec;
+const FEC_TYPE: u64 = 0x2fed;
 
 const MAX_FRAME_DATA_LEN: usize = 64 * 1024;
 const MAX_ACK_BLOCKS: usize = MAX_FRAME_DATA_LEN / 2;
@@ -271,6 +278,11 @@ pub fn wire_len_with<V: VarIntCodec, A: FrameAcceleration>(
             let data_len = checked_frame_data_len(data.len())?;
             checked_len_sum(&[1, V::varint_len(data_len), data.len()])
         }
+        F::FecSource { tag } => checked_len_sum(&[V::varint_len(FEC_SOURCE_TYPE), tag.len()]),
+        F::Fec { data } => {
+            let data_len = checked_frame_data_len(data.len())?;
+            checked_len_sum(&[V::varint_len(FEC_TYPE), V::varint_len(data_len), data.len()])
+        }
         F::DatagramHeader { length } => {
             let length = checked_frame_data_len(*length)?;
             checked_len_sum(&[1, V::varint_len(length)])
@@ -450,6 +462,15 @@ pub fn to_bytes_with<V: VarIntCodec, A: FrameAcceleration>(
         }
         F::Datagram { data } => {
             write_varint_at::<V>(0x31, out, &mut off)?;
+            write_varint_at::<V>(checked_frame_data_len(data.len())?, out, &mut off)?;
+            write_bytes_at(data, out, &mut off)?;
+        }
+        F::FecSource { tag } => {
+            write_varint_at::<V>(FEC_SOURCE_TYPE, out, &mut off)?;
+            write_bytes_at(tag, out, &mut off)?;
+        }
+        F::Fec { data } => {
+            write_varint_at::<V>(FEC_TYPE, out, &mut off)?;
             write_varint_at::<V>(checked_frame_data_len(data.len())?, out, &mut off)?;
             write_bytes_at(data, out, &mut off)?;
         }
@@ -633,7 +654,7 @@ fn frame_type_allowed(ty: u64, pkt: PacketType) -> bool {
             // sender separately requires explicit replay-safe stream admission.
             stream_frame_type(ty) || matches!(ty, 0x00 | 0x01 | 0x04 | 0x05 | 0x10..=0x17 | 0x1d)
         }
-        PT::Short => matches!(ty, 0x00..=0x1e | 0x30 | 0x31),
+        PT::Short => matches!(ty, 0x00..=0x1e | 0x30 | 0x31 | FEC_SOURCE_TYPE | FEC_TYPE),
         PT::Retry | PT::VersionNegotiation => false,
     }
 }
@@ -860,6 +881,18 @@ pub fn from_bytes_with<'a, V: VarIntCodec, A: FrameAcceleration>(
             check_frame_len(len, c.remaining())?;
             let data = Cow::Borrowed(c.get_bytes(len)?);
             F::Datagram { data }
+        }
+        FEC_SOURCE_TYPE => {
+            let tag = c
+                .get_bytes(FEC_SOURCE_TAG_LEN)?
+                .try_into()
+                .map_err(|_| ConnectionError::InvalidFrame)?;
+            F::FecSource { tag }
+        }
+        FEC_TYPE => {
+            let len = checked_varint_usize(c.get_varint::<V>()?)?;
+            check_frame_len(len, c.remaining())?;
+            F::Fec { data: Cow::Borrowed(c.get_bytes(len)?) }
         }
         _ => return Err(ConnectionError::InvalidFrame),
     };
@@ -1118,6 +1151,31 @@ mod tests {
             .expect("length-delimited DATAGRAM must decode");
         assert_eq!(consumed, 4);
         assert!(matches!(decoded, Frame::Datagram { data } if data.as_ref() == [0xA1, 0xB2]));
+    }
+
+    #[test]
+    fn fec_frames_round_trip_only_in_one_rtt_packets() {
+        let frames = [
+            Frame::FecSource { tag: [7; FEC_SOURCE_TAG_LEN] },
+            Frame::Fec { data: Cow::Borrowed(&[1, 2, 3]) },
+            Frame::Fec { data: Cow::Borrowed(&[]) },
+        ];
+        for frame in frames {
+            let mut wire = [0u8; 32];
+            let written = to_bytes(&frame, &mut wire).expect("FEC frame");
+            assert_eq!(written, wire_len(&frame).expect("FEC frame length"));
+            assert_eq!(
+                from_bytes(&wire[..written], PacketType::Short).expect("1-RTT FEC frame"),
+                (frame, written)
+            );
+            for space in [PacketType::Initial, PacketType::Handshake, PacketType::ZeroRTT] {
+                assert_eq!(from_bytes(&wire[..written], space), Err(ConnectionError::InvalidFrame));
+            }
+            assert_eq!(
+                from_bytes(&wire[..written - 1], PacketType::Short),
+                Err(ConnectionError::BufferTooShort)
+            );
+        }
     }
 
     #[test]
