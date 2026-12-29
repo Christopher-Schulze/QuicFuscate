@@ -55,6 +55,16 @@ pub fn export_telemetry_text() -> String {
     // TLS provider
     let _ = writeln!(
         out,
+        "quicfuscate_quic_key_updates_started_total {}",
+        QUIC_KEY_UPDATES_STARTED.get()
+    );
+    let _ = writeln!(
+        out,
+        "quicfuscate_quic_key_limit_exceeded_total {}",
+        QUIC_KEY_LIMIT_EXCEEDED.get()
+    );
+    let _ = writeln!(
+        out,
         "quicfuscate_quic_packet_key_installs_total{{level=\"handshake\",owner=\"rustls-standard\",suite=\"tls-aes-128-gcm-sha256\"}} {}",
         QUIC_HANDSHAKE_AES128_KEY_INSTALLS.get()
     );

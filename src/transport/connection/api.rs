@@ -104,7 +104,56 @@ impl Connection {
         }
 
         self.key_phase = !self.key_phase;
+        self.write_key.start = self.next_send_pn_by_space[2];
+        self.write_key.over_limit = false;
         self.refresh_short_header_tag_reserve();
+        Ok(())
+    }
+
+    /// The peer runs a release that follows key updates. The confirmation of FEC
+    /// support proves it: no release up to 0.6.1 sends that.
+    pub(crate) fn allow_key_updates(&mut self) {
+        self.write_key.peer_follows_updates = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key_updates_allowed(&self) -> bool {
+        self.write_key.peer_follows_updates
+    }
+
+    /// Start using the next write key when the current one has protected enough
+    /// packets (RFC 9001 section 6.6). `acknowledged` are the ranges of a fresh
+    /// ACK: they prove that the peer already opened a packet of the current key,
+    /// and no packet is half built while an ACK is processed.
+    pub(super) fn update_write_key_when_due(
+        &mut self,
+        acknowledged: &[(u64, u64)],
+    ) -> Result<(), crate::error::ConnectionError> {
+        let used = self.next_send_pn_by_space[2].saturating_sub(self.write_key.start);
+        if used < self.write_key.update_after {
+            return Ok(());
+        }
+        if !self.write_key.peer_follows_updates {
+            if used >= super::state::KEY_PACKET_LIMIT && !self.write_key.over_limit {
+                self.write_key.over_limit = true;
+                crate::telemetry::QUIC_KEY_LIMIT_EXCEEDED.inc();
+                log::warn!(
+                    "the peer is too old for key updates; one key protects over 2^23 packets"
+                );
+            }
+            return Ok(());
+        }
+        let peer_uses_current_key =
+            acknowledged.iter().any(|&(_, newest)| newest >= self.write_key.start);
+        let peer_answered = {
+            let crypto = self.crypto.read();
+            crypto.read_generation_1rtt >= crypto.write_generation_1rtt
+        };
+        if peer_uses_current_key && peer_answered {
+            self.key_update()?;
+            self.sync_1rtt();
+            crate::telemetry::QUIC_KEY_UPDATES_STARTED.inc();
+        }
         Ok(())
     }
 

@@ -55,6 +55,11 @@ pub static QUIC_HANDSHAKE_AES256_KEY_INSTALLS: Counter = Counter::new();
 pub static QUIC_ONE_RTT_AES128_KEY_INSTALLS: Counter = Counter::new();
 /// rustls 1-RTT key installs negotiated as TLS_AES_256_GCM_SHA384.
 pub static QUIC_ONE_RTT_AES256_KEY_INSTALLS: Counter = Counter::new();
+/// Key updates that this side started because a key was used often enough.
+pub static QUIC_KEY_UPDATES_STARTED: Counter = Counter::new();
+/// Keys that protected more packets than AES-GCM allows, because the peer is too old
+/// for key updates.
+pub static QUIC_KEY_LIMIT_EXCEEDED: Counter = Counter::new();
 /// rustls 0-RTT key installs negotiated as TLS_AES_128_GCM_SHA256.
 pub static QUIC_ZERO_RTT_AES128_KEY_INSTALLS: Counter = Counter::new();
 /// rustls 0-RTT key installs negotiated as TLS_AES_256_GCM_SHA384.

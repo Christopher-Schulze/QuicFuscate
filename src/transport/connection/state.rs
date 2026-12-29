@@ -84,6 +84,7 @@ pub struct Connection {
     pub(super) next_send_pn_by_space: [u64; 3],
     // Current key phase (short-header KEY_PHASE bit); key updates keep packet numbers.
     pub(super) key_phase: bool,
+    pub(super) write_key: WriteKeyUse,
     pub(super) readable_streams: VecDeque<u64>,
     pub(super) readable_stream_ids: HashSet<u64>,
     pub(super) reset_streams: VecDeque<(u64, u64)>,
@@ -212,6 +213,32 @@ pub struct Connection {
     pub(crate) admitted_seal_batch_calls: u64,
     #[cfg(test)]
     pub(crate) admitted_seal_batch_packets: u64,
+}
+
+/// Packets that one AES-GCM key may protect (RFC 9001 section 6.6).
+pub(super) const KEY_PACKET_LIMIT: u64 = 1 << 23;
+
+/// How long the current 1-RTT write key has been in use.
+pub(super) struct WriteKeyUse {
+    /// First packet number that this key protects.
+    pub(super) start: u64,
+    /// Packets after which the next key is due.
+    pub(super) update_after: u64,
+    /// Releases up to 0.6.1 lose the connection when their peer updates its key.
+    pub(super) peer_follows_updates: bool,
+    /// The key reached [`KEY_PACKET_LIMIT`], and that was counted.
+    pub(super) over_limit: bool,
+}
+
+impl Default for WriteKeyUse {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            update_after: KEY_PACKET_LIMIT / 2,
+            peer_follows_updates: false,
+            over_limit: false,
+        }
+    }
 }
 
 /// One framed 1-RTT short header waiting for the admitted-run seal.

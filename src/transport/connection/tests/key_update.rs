@@ -86,3 +86,53 @@ fn packets_that_cross_a_key_update_still_open() {
         assert_eq!(open(&mut pair.server, packet, &info).as_deref(), Some(payload));
     }
 }
+
+/// Every third packet is lost and the rest arrives in pairs of swapped order.
+#[test]
+fn keys_are_replaced_in_time_under_loss_and_reordering() {
+    const UPDATE_AFTER: u64 = 40;
+    let mut pair = datagram_pair();
+    for endpoint in [&mut pair.client, &mut pair.server] {
+        endpoint.allow_key_updates();
+        endpoint.write_key.update_after = UPDATE_AFTER;
+    }
+    let (to_server, to_client) = (pair.recv_info, to_client(&pair));
+    let mut opened = 0;
+    for round in 0..200u64 {
+        for from_client in [true, false] {
+            let (sender, receiver, info) = if from_client {
+                (&mut pair.client, &mut pair.server, to_server)
+            } else {
+                (&mut pair.server, &mut pair.client, to_client)
+            };
+            let [first, second, _lost] =
+                [0u64, 1, 2].map(|index| seal(sender, &(round * 4 + index).to_be_bytes()));
+            for (packet, index) in [(second, 1), (first, 0)] {
+                let expected = (round * 4 + index).to_be_bytes();
+                assert_eq!(open(receiver, &packet, &info).as_deref(), Some(&expected[..]));
+                opened += 1;
+            }
+            let used = sender.next_send_pn_by_space[2] - sender.write_key.start;
+            assert!(used < 2 * UPDATE_AFTER, "round {round}: {used} packets with one key");
+        }
+    }
+    assert_eq!(opened, 800);
+    for endpoint in [&pair.client, &pair.server] {
+        assert!(endpoint.crypto.read().write_generation_1rtt >= 3);
+        assert_eq!(endpoint.local_error(), None);
+    }
+}
+
+#[test]
+fn a_peer_that_cannot_follow_never_sees_an_update() {
+    let mut pair = datagram_pair();
+    for endpoint in [&mut pair.client, &mut pair.server] {
+        endpoint.write_key.update_after = 1;
+    }
+    for round in 0..50u64 {
+        exchange(&mut pair, &round.to_be_bytes());
+    }
+    for endpoint in [&pair.client, &pair.server] {
+        assert_eq!(endpoint.crypto.read().write_generation_1rtt, 0);
+    }
+}

@@ -624,6 +624,9 @@ impl Connection {
                                 now,
                             );
                             self.apply_ack_outcome(space, outcome, now);
+                            if pkt_ty == PacketType::Short {
+                                self.update_write_key_when_due(&ranges)?;
+                            }
                         }
                         Frame::Crypto { offset, data } => {
                             let lvl = match pkt_ty {

@@ -980,7 +980,7 @@ Served by `/telemetry`.
 |---|---|---|
 | Memory pool | `quicfuscate_mem_pool_capacity`, `_in_use`, `_usage_bytes`, `_utilization_percent`, `_block_size_bytes`, `quicfuscate_mem_pool_allocations_total{source}` | always |
 | CPU dispatch | `quicfuscate_cpu_feature_mask`, `quicfuscate_congestion_*_batches` | always |
-| TLS and keys | `quicfuscate_quic_packet_key_installs_total{level,owner,suite}`, `quicfuscate_aegis_plan` (1 after an AEGIS payload key is installed) | always |
+| TLS and keys | `quicfuscate_quic_packet_key_installs_total{level,owner,suite}`, `quicfuscate_quic_key_updates_started_total`, `quicfuscate_quic_key_limit_exceeded_total`, `quicfuscate_aegis_plan` (1 after an AEGIS payload key is installed) | always |
 | MASQUE | `quicfuscate_masque_active`, `quicfuscate_masque_hint` | always |
 | Rejects | `quicfuscate_admin_csrf_reject_total`, `quicfuscate_admin_origin_reject_total`, `quicfuscate_qkey_path_rebind_total`, `quicfuscate_engine_handshake_timeout_total` | always |
 | FEC state | `quicfuscate_fec_active_connections{mode,mode_id}`, `quicfuscate_fec_active_connections_total`, `quicfuscate_fec_effective_window_source_packets_sum`, `quicfuscate_fec_mode_switches_total`, `quicfuscate_fec_switch_reason_*_total`, `quicfuscate_fec_policy_transitions_total`, `quicfuscate_fec_clean_ack_streak` | FEC |
@@ -2144,7 +2144,7 @@ ring calculates GHASH internally. The project has no own AES, GHASH, ChaCha20, P
 - The nonce is the 12-byte IV with the packet number XORed into its last 8 bytes. AEGIS-128L needs 16 bytes and gets 4 zero bytes at the end.
 - Initial, Handshake and Application data each have one send counter that only grows. Retry and key updates do not reset it. Only a new connection attempt does. This keeps every nonce unique per key.
 - A packet number above 2^62 - 1 stops sending with `AeadLimitReached`. It never wraps.
-- A key update derives a new payload key and keeps the header key. The key phase bit selects the one key that can open a packet: the current key, the previous one for late packets, or the next one, which is prepared in advance. The receiver moves to the next key only after a packet opened with it and then updates its own send key too. A forged packet therefore changes nothing and costs one failed decryption. The product does not start key updates by itself yet.
+- A key update derives a new payload key and keeps the header key. The key phase bit selects the one key that can open a packet: the current key, the previous one for late packets, or the next one, which is prepared in advance. The receiver moves to the next key only after a packet opened with it and then updates its own send key too. A forged packet therefore changes nothing and costs one failed decryption. Each side starts an update after 2^22 packets with one key, half of what AES-GCM allows, once the last update was answered. Releases up to 0.6.1 lose the connection on an update, so towards them none is started. `quicfuscate_quic_key_updates_started_total` counts updates, `quicfuscate_quic_key_limit_exceeded_total` counts keys that such a peer kept too long.
 - The AEAD functions keep no state. They do not detect a reused nonce. The connection must prevent it.
 
 Erasure: IVs, TLS exporter output, the private schedule root and QKey tokens are erased on drop. The AEGIS wrapper also erases its key. The ring wrappers erase only the IV, because ring gives no way to erase its key object. Some temporary copies during key derivation are not erased (TODO-681). Erasure of CPU registers is not claimed.

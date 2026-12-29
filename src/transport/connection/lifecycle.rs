@@ -1,4 +1,4 @@
-use super::state::StagedStreamFrame;
+use super::state::{StagedStreamFrame, WriteKeyUse};
 use super::*;
 use smallvec::SmallVec;
 
@@ -278,6 +278,7 @@ impl Connection {
             ],
             next_send_pn_by_space: [0, 0, 0],
             key_phase: false,
+            write_key: WriteKeyUse::default(),
             readable_streams: VecDeque::new(),
             readable_stream_ids: HashSet::new(),
             reset_streams: VecDeque::new(),

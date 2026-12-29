@@ -181,6 +181,7 @@ impl QuicFuscateConnection {
                             && Self::has_fec_support_header(&list)
                         {
                             self.fec_peer = FecPeerSupport::Ready;
+                            self.conn.allow_key_updates();
                         }
                         // Detect peer-initiated MASQUE CONNECT-UDP requests (server side:
                         // the client opens the flow). Record the stream id and provision
@@ -1376,6 +1377,7 @@ impl QuicFuscateConnection {
             let confirmation = [Self::fec_support_header()];
             h3.accept_masque_connect_with_headers(&mut self.conn, stream_id, &confirmation)?;
             self.fec_peer = FecPeerSupport::Ready;
+            self.conn.allow_key_updates();
         }
         if let Some(flow) = self.masque_peer_flows.get_mut(&flow_id) {
             flow.accepted = true;

@@ -299,12 +299,16 @@ fn negotiate(offer: bool) -> FecPair {
 #[test]
 fn fec_support_is_negotiated_with_the_masque_flow() {
     let pair = negotiate(true);
-    assert_eq!(pair.client.fec_peer, FecPeerSupport::Ready);
-    assert_eq!(pair.server.fec_peer, FecPeerSupport::Ready);
+    for endpoint in [&pair.client, &pair.server] {
+        assert_eq!(endpoint.fec_peer, FecPeerSupport::Ready);
+        assert!(endpoint.conn.key_updates_allowed());
+    }
 
     let old_client = negotiate(false);
-    assert_eq!(old_client.client.fec_peer, FecPeerSupport::Unknown);
-    assert_eq!(old_client.server.fec_peer, FecPeerSupport::Unknown);
+    for endpoint in [&old_client.client, &old_client.server] {
+        assert_eq!(endpoint.fec_peer, FecPeerSupport::Unknown);
+        assert!(!endpoint.conn.key_updates_allowed(), "old releases cannot follow");
+    }
 }
 
 #[test]
