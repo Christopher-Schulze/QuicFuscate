@@ -181,8 +181,12 @@ class Capture {
 export function parsePing(output, count) {
   const sent = Number(/^(\d+) packets transmitted/m.exec(output)?.[1]);
   if (!(sent >= count)) throw new Error(`unreadable ping output: ${output}`);
-  const answered = new Set([...output.matchAll(/^\d+ bytes from .*icmp_seq=(\d+) .*time=/gm)].map(([, sequence]) => Number(sequence)).filter((sequence) => sequence <= count));
-  return { sent: count, received: answered.size, loss: 1 - answered.size / count };
+  const answered = new Map([...output.matchAll(/^\d+ bytes from .*icmp_seq=(\d+) .*time=([\d.]+)/gm)]
+    .map(([, sequence, time]) => /** @type {[number, number]} */ ([Number(sequence), Number(time)])).filter(([sequence]) => sequence <= count)
+    // Of a duplicated answer the first one counts.
+    .reverse());
+  const times = [...answered.values()].sort((left, right) => left - right);
+  return { sent: count, received: answered.size, loss: 1 - answered.size / count, medianMs: times[times.length >> 1] ?? Infinity };
 }
 
 /** Share of lost packets from the counters for all and for lost ones. @param {string} rules */

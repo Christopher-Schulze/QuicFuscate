@@ -14,6 +14,9 @@ pub struct LiveServerState {
     /// QUIC DATAGRAM queue was full. Retried before new TUN packets are read.
     pub(super) pending_tun_downlinks: PendingTunDownlinks,
     pub(super) fanout_queue: ClientFanoutQueue,
+    /// Wakes the event loop that owns these clients when a background task
+    /// queued a packet for one of them. One permit covers a whole burst.
+    pub(super) egress_wake: Arc<tokio::sync::Notify>,
     pub(super) qkey_auth: std::collections::HashMap<crate::transport::ConnectionId, QKeyAuthState>,
     pub(super) domain: Arc<LiveServerDomain>,
     pub(super) auth_rate_limiter:
@@ -316,6 +319,7 @@ pub struct LiveClientRuntime<'a> {
     pub forwarding_policy: &'a Arc<ClientIsolationManager>,
     pub sessions: &'a Arc<RwLock<SessionManager>>,
     pub(super) fanout_queue: &'a ClientFanoutQueue,
+    pub(super) egress_wake: &'a Arc<tokio::sync::Notify>,
 }
 
 #[allow(
@@ -475,6 +479,16 @@ pub(super) fn reap_expired_sessions_from_domain(
     removed
 }
 
+/// Whether a background task left a DNS answer or a relay response for this client.
+pub(super) fn has_queued_egress(connection: &QuicFuscateConnection) -> bool {
+    connection
+        .masque_downlink_queue()
+        .is_some_and(|queue| queue.lock().map_or(true, |queue| !queue.is_empty()))
+        || connection
+            .masque_relay_response_queue()
+            .is_some_and(|queue| queue.lock().map_or(true, |queue| !queue.is_empty()))
+}
+
 impl LiveServerState {
     pub fn try_new(server_config: ServerConfig) -> Result<Self, String> {
         Self::try_new_with_clock(server_config, crate::time_source::ProtocolClock::default())
@@ -505,6 +519,7 @@ impl LiveServerState {
                 &clock,
             ),
             fanout_queue: new_client_fanout_queue(),
+            egress_wake: Arc::new(tokio::sync::Notify::new()),
             qkey_auth: std::collections::HashMap::new(),
             domain: Arc::new(domain),
             downlink_scheduler_rate_bytes_per_second: server_config
@@ -564,6 +579,7 @@ impl LiveServerState {
                 &self.clock,
             ),
             fanout_queue: self.fanout_queue.clone(),
+            egress_wake: Arc::new(tokio::sync::Notify::new()),
             qkey_auth: std::collections::HashMap::new(),
             domain: Arc::clone(&self.domain),
             auth_rate_limiter: Arc::clone(&self.auth_rate_limiter),
@@ -716,6 +732,7 @@ impl LiveServerState {
         let forwarding_policy = &self.domain.shared.forwarding_policy;
         let sessions = &self.domain.shared.sessions;
         let fanout_queue = &self.fanout_queue;
+        let egress_wake = &self.egress_wake;
         match self.clients.entry(addr) {
             Entry::Occupied(entry) => {
                 let connection = entry.into_mut();
@@ -735,6 +752,7 @@ impl LiveServerState {
                     forwarding_policy,
                     sessions,
                     fanout_queue,
+                    egress_wake,
                 })
             }
             Entry::Vacant(entry) => {
@@ -816,6 +834,7 @@ impl LiveServerState {
                     forwarding_policy,
                     sessions,
                     fanout_queue,
+                    egress_wake,
                 })
             }
         }
@@ -985,6 +1004,55 @@ impl LiveServerState {
         self.key_addrs_scratch = scratch;
     }
 
+    /// Move everything queued for one client onto the socket.
+    async fn flush_client_egress(
+        &mut self,
+        addr: SocketAddr,
+        socket: &tokio::net::UdpSocket,
+        out: &mut [u8],
+        metrics: &Metrics,
+    ) -> Result<(), qf_engine_types::DataPlaneFault> {
+        let client_snapshots = Arc::clone(self.domain.client_snapshots());
+        let session_stats = self.domain.session_stats_by_remote(addr);
+        let session_id = self.domain.session_id_by_remote(addr);
+        let uring_worker = self.uring_worker.clone();
+        let Some(conn) = self.get_mut(&addr) else { return Ok(()) };
+        drain_masque_downlink_responses(conn, addr, metrics);
+        if let Err(error) = conn.flush_masque_relay_responses() {
+            log::warn!("MASQUE relay response flush failed for {}: {:?}", addr, error);
+        }
+        flush_live_server_outgoing(
+            socket,
+            addr,
+            conn,
+            out,
+            metrics,
+            &client_snapshots,
+            session_stats,
+            session_id,
+            uring_worker.as_deref(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Answer an egress wakeup: serve only clients with queued packets.
+    pub(super) async fn flush_woken_clients(
+        &mut self,
+        socket: &tokio::net::UdpSocket,
+        out: &mut [u8],
+        metrics: &Metrics,
+    ) -> Result<(), qf_engine_types::DataPlaneFault> {
+        let addresses = self.take_key_addrs();
+        for &addr in &addresses {
+            if self.clients.get(&addr).is_some_and(has_queued_egress) {
+                self.flush_client_egress(addr, socket, out, metrics).await?;
+            }
+        }
+        self.restore_key_addrs(addresses);
+        Ok(())
+    }
+
     pub async fn run_housekeeping_tick(
         &mut self,
         socket: &tokio::net::UdpSocket,
@@ -1029,33 +1097,10 @@ impl LiveServerState {
             }
         }
         self.drain_client_fanout(metrics);
-        let client_snapshots = Arc::clone(self.domain.client_snapshots());
         let addresses = self.take_key_addrs();
-        let uring_worker = self.uring_worker.clone();
         for &addr in &addresses {
-            let session_stats = self.domain.session_stats_by_remote(addr);
-            let session_id = self.domain.session_id_by_remote(addr);
+            self.flush_client_egress(addr, socket, out, metrics).await?;
             let established_conn_id = if let Some(conn) = self.get_mut(&addr) {
-                drain_masque_downlink_responses(conn, addr, metrics);
-                if let Err(error) = conn.flush_masque_relay_responses() {
-                    log::warn!(
-                        "MASQUE relay response flush failed during housekeeping for {}: {:?}",
-                        addr,
-                        error
-                    );
-                }
-                flush_live_server_outgoing(
-                    socket,
-                    addr,
-                    conn,
-                    out,
-                    metrics,
-                    &client_snapshots,
-                    session_stats,
-                    session_id,
-                    uring_worker.as_deref(),
-                )
-                .await?;
                 conn.update_state();
                 // TODO-885 telemetry: count the completed authenticated private
                 // upgrade once per connection (activation fact only).

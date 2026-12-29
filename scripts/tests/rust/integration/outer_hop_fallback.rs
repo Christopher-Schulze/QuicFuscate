@@ -15,7 +15,7 @@ use quicfuscate::core::{MasqueFlowPurpose, MasqueRelayResponseQueue, QuicFuscate
 use quicfuscate::engine::EngineConfig;
 use quicfuscate::implementations::client::ClientConnection;
 use quicfuscate::implementations::server::masque_relay::{
-    MasqueRelayOwner, MasqueRelayPolicy, RelayCidr,
+    MasqueRelayOwner, MasqueRelayPolicy, RelayCidr, RelayResponseSink,
 };
 use quicfuscate::transport::packet::parse_header;
 use quicfuscate::transport::{Config, ConnectionId, PROTOCOL_VERSION};
@@ -246,7 +246,10 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
     relay_policy.allowed_ports.insert(exit_addr.port());
     let relay_owner =
         MasqueRelayOwner::start(relay_policy).map_err(|e| format!("relay owner: {e}"))?;
-    let responses = Arc::new(std::sync::Mutex::new(MasqueRelayResponseQueue::new(16, 1 << 20)));
+    let responses = RelayResponseSink {
+        queue: Arc::new(std::sync::Mutex::new(MasqueRelayResponseQueue::new(16, 1 << 20))),
+        wake: Arc::default(),
+    };
     let relay_session: u64 = 7;
 
     // The test servers act as plain QUIC+H3 endpoints: the client keeps its
@@ -337,7 +340,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
                 )
                 .map_err(|e| format!("relay server connect failed: {e}"))?;
                 srv.set_masque_relay_cb(relay_owner.handler(relay_session));
-                srv.set_masque_relay_response_queue(Arc::clone(&responses));
+                srv.set_masque_relay_response_queue(Arc::clone(&responses.queue));
                 relay_srv = Some(srv);
             }
             let srv = relay_srv.as_mut().expect("relay server");
@@ -369,7 +372,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
                         target,
                         circuit_id,
                         hop_budget,
-                        Arc::clone(&responses),
+                        responses.clone(),
                     )
                     .await
                     .map_err(|e| format!("relay admission failed: {e}"))?;

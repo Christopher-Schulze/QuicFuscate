@@ -233,6 +233,14 @@ struct RelayDatagram {
     payload: Vec<u8>,
 }
 
+/// Where the responses of one relay flow go: the queue of its client and the
+/// wakeup of the event loop that serves the client.
+#[derive(Clone, Debug)]
+pub struct RelayResponseSink {
+    pub queue: Arc<Mutex<MasqueRelayResponseQueue>>,
+    pub wake: Arc<tokio::sync::Notify>,
+}
+
 #[derive(Debug)]
 struct RelayAdmission {
     session_id: u64,
@@ -240,7 +248,7 @@ struct RelayAdmission {
     target: MasqueUdpTarget,
     circuit_id: [u8; 16],
     hop_budget: u8,
-    responses: Arc<Mutex<MasqueRelayResponseQueue>>,
+    responses: RelayResponseSink,
     result: oneshot::Sender<Result<(), String>>,
 }
 
@@ -305,7 +313,7 @@ impl MasqueRelayOwner {
         target: MasqueUdpTarget,
         circuit_id: [u8; 16],
         hop_budget: u8,
-        responses: Arc<Mutex<MasqueRelayResponseQueue>>,
+        responses: RelayResponseSink,
     ) -> Result<(), String> {
         let (result, result_receiver) = oneshot::channel();
         self.sender
@@ -381,7 +389,7 @@ struct RelayAssociationTask {
     flow_id: u64,
     socket: UdpSocket,
     outbound: mpsc::Receiver<Vec<u8>>,
-    responses: Arc<Mutex<MasqueRelayResponseQueue>>,
+    responses: RelayResponseSink,
     idle_timeout: Duration,
     max_packets_per_second: u64,
     max_bytes_per_second: u64,
@@ -593,7 +601,7 @@ async fn admit_relay_association(
         flow_id: key.1,
         socket,
         outbound: receiver,
-        responses: Arc::clone(&admission.responses),
+        responses: admission.responses.clone(),
         idle_timeout: policy.idle_timeout,
         max_packets_per_second: policy.max_packets_per_second,
         max_bytes_per_second: policy.max_bytes_per_second,
@@ -709,7 +717,7 @@ async fn run_relay_association(mut task: RelayAssociationTask) {
                     break RelayExitReason::RateQuota;
                 }
                 let payload_len = received;
-                let result = match task.responses.lock() {
+                let result = match task.responses.queue.lock() {
                     Ok(mut queue) => {
                         queue.enqueue_slice(task.flow_id, &receive_buffer[..received])
                     }
@@ -717,6 +725,9 @@ async fn run_relay_association(mut task: RelayAssociationTask) {
                         .into_inner()
                         .enqueue_slice(task.flow_id, &receive_buffer[..received]),
                 };
+                if result.is_ok() {
+                    task.responses.wake.notify_one();
+                }
                 match result {
                     Ok(()) if masque_trace_enabled() => log::info!(
                         "queued MASQUE relay response flow={} bytes={}",
@@ -845,9 +856,12 @@ mod tests {
         policy.allowed_ports.insert(echo_address.port());
         let owner = MasqueRelayOwner::start(policy).expect("start relay owner");
         let target = MasqueUdpTarget::parse_authority(&echo_address.to_string()).expect("target");
-        let responses = Arc::new(Mutex::new(MasqueRelayResponseQueue::new(4, 256)));
+        let responses = RelayResponseSink {
+            queue: Arc::new(Mutex::new(MasqueRelayResponseQueue::new(4, 256))),
+            wake: Arc::new(tokio::sync::Notify::new()),
+        };
         owner
-            .authorize_flow(11, 7, target.clone(), [3; 16], 1, Arc::clone(&responses))
+            .authorize_flow(11, 7, target.clone(), [3; 16], 1, responses.clone())
             .await
             .expect("authenticated admission");
         let different_port = if echo_address.port() == u16::MAX {
@@ -859,12 +873,12 @@ mod tests {
             MasqueUdpTarget::parse_authority(&format!("127.0.0.1:{different_port}"))
                 .expect("different target");
         let rebind_error = owner
-            .authorize_flow(11, 7, different_target, [4; 16], 1, Arc::clone(&responses))
+            .authorize_flow(11, 7, different_target, [4; 16], 1, responses.clone())
             .await
             .expect_err("one flow cannot be rebound to another target");
         assert_eq!(rebind_error, "MASQUE flow is already bound to a different target");
         let loop_error = owner
-            .authorize_flow(11, 8, target.clone(), [3; 16], 1, Arc::clone(&responses))
+            .authorize_flow(11, 8, target.clone(), [3; 16], 1, responses.clone())
             .await
             .expect_err("same circuit cannot revisit one relay");
         assert_eq!(loop_error, "MASQUE circuit loop detected at this relay");
@@ -875,23 +889,18 @@ mod tests {
             (handler)(7, &target, b"opaque-inner-quic");
         }
 
-        let response = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if let Some(response) = responses.lock().expect("response lock").pop_front() {
-                    break response;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("relay response deadline");
+        tokio::time::timeout(Duration::from_secs(1), responses.wake.notified())
+            .await
+            .expect("a relay response must wake the owning event loop");
+        let response =
+            responses.queue.lock().expect("response lock").pop_front().expect("queued response");
         assert_eq!(response.flow_id, 7);
         assert_eq!(response.payload, b"opaque-inner-quic");
         echo_task.await.expect("echo task");
 
         drop(handler);
         let still_owned = owner
-            .authorize_flow(11, 8, target.clone(), [3; 16], 1, Arc::clone(&responses))
+            .authorize_flow(11, 8, target.clone(), [3; 16], 1, responses.clone())
             .await
             .expect_err("replacing one relay callback must retain the session lease");
         assert_eq!(still_owned, "MASQUE circuit loop detected at this relay");
@@ -899,7 +908,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 match owner
-                    .authorize_flow(12, 9, target.clone(), [3; 16], 1, Arc::clone(&responses))
+                    .authorize_flow(12, 9, target.clone(), [3; 16], 1, responses.clone())
                     .await
                 {
                     Ok(()) => break,
@@ -930,10 +939,13 @@ mod tests {
         policy.max_packets_per_second = 1;
         let owner = MasqueRelayOwner::start(policy).expect("start relay owner");
         let target = MasqueUdpTarget::parse_authority(&sink_address.to_string()).expect("target");
-        let responses = Arc::new(Mutex::new(MasqueRelayResponseQueue::new(4, 256)));
+        let responses = RelayResponseSink {
+            queue: Arc::new(Mutex::new(MasqueRelayResponseQueue::new(4, 256))),
+            wake: Arc::new(tokio::sync::Notify::new()),
+        };
         let circuit_id = [9; 16];
         owner
-            .authorize_flow(21, 3, target.clone(), circuit_id, 1, Arc::clone(&responses))
+            .authorize_flow(21, 3, target.clone(), circuit_id, 1, responses.clone())
             .await
             .expect("initial admission");
         let handler = owner.handler(21);
@@ -946,7 +958,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 match owner
-                    .authorize_flow(21, 4, target.clone(), circuit_id, 1, Arc::clone(&responses))
+                    .authorize_flow(21, 4, target.clone(), circuit_id, 1, responses.clone())
                     .await
                 {
                     Ok(()) => break,

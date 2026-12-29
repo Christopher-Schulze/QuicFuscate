@@ -30,14 +30,16 @@ export function remoteScript(args, root) {
   return [
     "set -eu",
     `base="$HOME/${REMOTE_DIRECTORY}"`,
-    'mkdir -p "$base/source" "$base/tmp"',
+    'mkdir -p "$base/source" "$base/incoming" "$base/tmp"',
     // Two runs share this directory, so the second one waits, but never without an end.
     'exec 9>>"$base/lock"',
     'flock -w 600 9 || { echo "another remote run is still active after 600 s" >&2; exit 75; }',
+    // Replace only files whose content changed. Cargo rebuilds by modification time, so touching every file
+    // would compile the whole workspace again. The build output stays.
+    'find "$base/incoming" -mindepth 1 -delete',
+    'tar -xf - -C "$base/incoming"',
+    'rsync -rlpc --delete --exclude=/target "$base/incoming/" "$base/source/"',
     'cd "$base/source"',
-    // Keep the build output between runs, replace everything else.
-    "find . -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +",
-    "tar -xf -",
     `${root ? "sudo -n " : ""}env ${environment} nice -n 15 "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&-`,
   ].join("\n");
 }
@@ -49,7 +51,7 @@ function stagedArchive() {
   return Bun.spawn(["git", "archive", "--format=tar", tree], { cwd: REPO_ROOT, stdout: "pipe" });
 }
 
-/** The working tree with its real modification times, so Cargo rebuilds only what changed. @param {string[]} files */
+/** The working tree including unfinished work. @param {string[]} files */
 function workingTreeArchive(files) {
   return Bun.spawn(["tar", "--no-xattrs", "-cf", "-", "-T", "-"], {
     cwd: REPO_ROOT, stdin: Buffer.from(files.join("\n")), stdout: "pipe", env: { ...process.env, COPYFILE_DISABLE: "1" },

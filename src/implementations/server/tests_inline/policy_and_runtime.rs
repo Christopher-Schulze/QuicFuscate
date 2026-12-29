@@ -678,7 +678,12 @@ async fn test_dns_workers_close_before_standalone_drain_finishes() {
             while !release_worker_for_worker.load(std::sync::atomic::Ordering::Acquire) {
                 std::thread::yield_now();
             }
-            publish_dns_intercept_response(&worker_state, &worker_queue, vec![7, 8, 9])
+            publish_dns_intercept_response(
+                &worker_state,
+                &worker_queue,
+                &tokio::sync::Notify::new(),
+                vec![7, 8, 9],
+            )
         })
         .expect("standalone DNS worker must be accepted");
     while !worker_started.load(std::sync::atomic::Ordering::Acquire) {

@@ -80,7 +80,10 @@ ${circuit}`);
   await exit.serve([EXIT.v4, EXIT.v6], "192.0.2.53");
   await internet.serve([`${INTERNET.v4}.1`]);
   for (const host of [EXIT.v4, EXIT.v6]) {
-    expect((await client.ping(host)).loss).toBe(0);
+    const { loss, medianMs } = await client.ping(host, 20);
+    expect(loss).toBe(0);
+    // On idle links every hop forwards at once. Waiting for a timer took 55 to 70 ms.
+    expect(medianMs).toBeLessThan(25);
     await client.tcp(host, 300_000, 40_000);
   }
   expect((await exit.ping(`${TUNNEL.v4}.2`)).loss).toBe(0);

@@ -24,7 +24,7 @@ test("carries IPv4 and IPv6 after a server crash and leaves nothing behind", () 
   expect(await server.forwarding()).toBe("1,1");
 
   for (const [node, host] of /** @type {const} */ ([[client, 1], [server, 2]])) {
-    for (const address of [`${TUNNEL.v4}.${host}`, `${TUNNEL.v6}:${host}`]) expect(await node.ping(address)).toEqual({ sent: 5, received: 5, loss: 0 });
+    for (const address of [`${TUNNEL.v4}.${host}`, `${TUNNEL.v6}:${host}`]) expect(await node.ping(address)).toMatchObject({ sent: 5, received: 5, loss: 0 });
   }
   await server.serve([`${TUNNEL.v4}.1`, `${TUNNEL.v6}:1`]);
   expect((await client.tcp(`${TUNNEL.v4}.1`, 200_000)).peer).toBe(`${TUNNEL.v4}.2`);

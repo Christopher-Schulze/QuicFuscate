@@ -510,6 +510,7 @@ pub(super) async fn run_shard_worker(
     let mut batch: Vec<(Vec<u8>, usize, SocketAddr)> = Vec::new();
     let mut housekeeping = tokio::time::interval(Duration::from_millis(5));
     housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let egress_wake = Arc::clone(&state.egress_wake);
     let mut fatal: Option<DataPlaneFault> = None;
     let mut closing = false;
     // Hard close requested via `ShardMessage::Shutdown`: leave the loop even
@@ -603,6 +604,13 @@ pub(super) async fn run_shard_worker(
                         }
                     }
                     None => closing = true,
+                }
+            }
+            () = egress_wake.notified() => {
+                if let Err(fault) =
+                    state.flush_woken_clients(&ctx.socket, &mut out[..], &ctx.metrics).await
+                {
+                    fatal = Some(fault);
                 }
             }
             _ = housekeeping.tick() => {

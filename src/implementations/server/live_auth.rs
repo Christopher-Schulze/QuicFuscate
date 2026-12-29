@@ -1285,6 +1285,7 @@ pub(super) async fn process_live_server_client_datagram(
         forwarding_policy,
         sessions,
         fanout_queue,
+        egress_wake,
         migration_from,
         ..
     } = runtime_client;
@@ -1370,6 +1371,7 @@ pub(super) async fn process_live_server_client_datagram(
                 let masque_forwarding_policy = Arc::clone(forwarding_policy);
                 let masque_sessions = Arc::clone(sessions);
                 let masque_fanout_queue = Arc::clone(fanout_queue);
+                let dns_egress_wake = Arc::clone(egress_wake);
                 let masque_metrics = Arc::clone(metrics);
                 let dns_resolvers = Arc::clone(dns_upstream_resolvers);
                 let dns_admission = Arc::clone(dns_intercept_admission);
@@ -1438,6 +1440,7 @@ pub(super) async fn process_live_server_client_datagram(
                             payload,
                             Arc::clone(&dns_resolvers),
                             Arc::clone(&dns_downlink_queue),
+                            Arc::clone(&dns_egress_wake),
                             Arc::clone(&masque_metrics),
                             Arc::clone(&dns_admission),
                             Arc::clone(&dns_workers),
@@ -1617,7 +1620,7 @@ pub(super) async fn process_live_server_client_datagram(
                         );
                         continue;
                     };
-                    let (Some(relay_session_id), Some(target), Some(responses)) =
+                    let (Some(relay_session_id), Some(target), Some(queue)) =
                         (session_id, target, conn.masque_relay_response_queue())
                     else {
                         log::warn!("Rejecting incomplete MASQUE relay flow for {}", addr);
@@ -1630,7 +1633,10 @@ pub(super) async fn process_live_server_client_datagram(
                             target,
                             circuit_id,
                             hop_budget,
-                            responses,
+                            crate::implementations::server::masque_relay::RelayResponseSink {
+                                queue,
+                                wake: Arc::clone(egress_wake),
+                            },
                         )
                         .await
                     {

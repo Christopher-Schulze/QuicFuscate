@@ -75,6 +75,8 @@ impl ServerRuntime {
         let mut out = Box::new([0u8; LIVE_UDP_DATAGRAM_BUFFER_SIZE]);
         let mut housekeeping = tokio::time::interval(Duration::from_millis(5));
         housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut housekeeping_due = Instant::now();
+        let egress_wake = Arc::clone(&self.live().live_state.egress_wake);
 
         // Create shared 0-RTT anti-replay strike register if early data is enabled.
         if runtime_config.transport.is_early_data_enabled()
@@ -191,6 +193,15 @@ impl ServerRuntime {
         let mut next_watchdog = watchdog_interval.map(|interval| Instant::now() + interval);
 
         loop {
+            // An event can leave timed work behind while the timer still sleeps
+            // for a full idle interval. Bring it forward, never push it back.
+            if housekeeping_due > Instant::now() + SERVER_HOUSEKEEPING_ACTIVE {
+                let due = Instant::now() + standalone_housekeeping_delay(self.live());
+                if due < housekeeping_due {
+                    housekeeping.reset_at(due.into());
+                    housekeeping_due = due;
+                }
+            }
             tokio::select! {
                 Some(action) = admin_actions_rx.recv() => {
                     self.handle_admin_action_with_runtime_reload(
@@ -554,7 +565,20 @@ impl ServerRuntime {
                         .await;
                         break;
                     }
-                    housekeeping.reset_after(standalone_housekeeping_delay(self.live()));
+                    let delay = standalone_housekeeping_delay(self.live());
+                    housekeeping.reset_after(delay);
+                    housekeeping_due = Instant::now() + delay;
+                }
+                () = egress_wake.notified() => {
+                    if let Err(fault) = self
+                        .live_mut()
+                        .live_state
+                        .flush_woken_clients(&socket, &mut out[..], &metrics)
+                        .await
+                    {
+                        runtime_fault = Some(fault);
+                        break;
+                    }
                 }
                 // Uplink progress wait: fd readiness on the reactor path,
                 // reader-wave notify on the channel path; `Closed` never

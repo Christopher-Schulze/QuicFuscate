@@ -568,6 +568,7 @@ fn record_dns_intercept_worker_result(metrics: &Metrics, result: &DnsInterceptWo
 pub(super) fn publish_dns_intercept_response(
     state: &Arc<Mutex<DnsInterceptWorkerState>>,
     downlink_queue: &Arc<std::sync::Mutex<qf_transport_types::MasqueDownlinkQueue>>,
+    egress_wake: &tokio::sync::Notify,
     packet: Vec<u8>,
 ) -> DnsInterceptWorkerResult {
     let state_guard = state.lock();
@@ -579,7 +580,10 @@ pub(super) fn publish_dns_intercept_response(
         Err(poisoned) => poisoned.into_inner().enqueue(packet),
     };
     match admission {
-        Ok(()) => DnsInterceptWorkerResult::ResponseQueued,
+        Ok(()) => {
+            egress_wake.notify_one();
+            DnsInterceptWorkerResult::ResponseQueued
+        }
         Err(reason) => DnsInterceptWorkerResult::QueueRejected(reason),
     }
 }
@@ -592,6 +596,7 @@ pub(super) fn spawn_dns_intercept(
     pkt: &[u8],
     upstream_resolvers: Arc<Vec<Ipv4Addr>>,
     downlink_queue: Arc<std::sync::Mutex<qf_transport_types::MasqueDownlinkQueue>>,
+    egress_wake: Arc<tokio::sync::Notify>,
     metrics: Arc<Metrics>,
     admission: Arc<crate::dns::DnsAdmission>,
     workers: Arc<DnsInterceptWorkerOwner>,
@@ -696,7 +701,7 @@ pub(super) fn spawn_dns_intercept(
         let Some(packet) = build_response_packet(&response) else {
             return DnsInterceptWorkerResult::ResponseBuildFailed;
         };
-        publish_dns_intercept_response(&worker_state, &downlink_queue, packet)
+        publish_dns_intercept_response(&worker_state, &downlink_queue, &egress_wake, packet)
     });
     if matches!(spawn_result, Err(DnsInterceptWorkerSpawnError::Closed)) {
         metrics.record_dns_intercept_worker_event(
@@ -1298,6 +1303,29 @@ mod dns_intercept_worker_tests {
     }
 
     #[test]
+    fn published_answer_wakes_the_owning_event_loop() {
+        worker_test_runtime().block_on(async {
+            let owner = DnsInterceptWorkerOwner::new(Arc::new(Metrics::new()));
+            let queue = Arc::new(std::sync::Mutex::new(
+                qf_transport_types::MasqueDownlinkQueue::new(1, 1024),
+            ));
+            let wake = tokio::sync::Notify::new();
+            let publish = || publish_dns_intercept_response(&owner.state, &queue, &wake, vec![1]);
+
+            assert!(matches!(publish(), DnsInterceptWorkerResult::ResponseQueued));
+            tokio::time::timeout(Duration::from_secs(1), wake.notified())
+                .await
+                .expect("a queued DNS answer must wake the event loop");
+
+            assert!(matches!(publish(), DnsInterceptWorkerResult::QueueRejected(_)));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), wake.notified()).await.is_err(),
+                "a rejected answer leaves nothing to send"
+            );
+        });
+    }
+
+    #[test]
     fn worker_owner_closes_publication_before_teardown() {
         let runtime = worker_test_runtime();
         runtime.block_on(async {
@@ -1318,7 +1346,12 @@ mod dns_intercept_worker_tests {
                     while !release_worker_for_worker.load(Ordering::Acquire) {
                         std::thread::yield_now();
                     }
-                    publish_dns_intercept_response(&worker_state, &worker_queue, vec![1, 2, 3])
+                    publish_dns_intercept_response(
+                        &worker_state,
+                        &worker_queue,
+                        &tokio::sync::Notify::new(),
+                        vec![1, 2, 3],
+                    )
                 })
                 .expect("publication worker must be accepted");
 

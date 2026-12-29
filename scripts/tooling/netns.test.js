@@ -87,11 +87,11 @@ test("a truncated capture is an error unless it is still growing", () => {
 });
 
 test("reads ping and loss statistics", () => {
-  /** @param {number} sequence */
-  const answer = (sequence) => `64 bytes from 10.0.1.1: icmp_seq=${sequence} ttl=64 time=0.41 ms`;
+  /** @param {number} sequence @param {number} [time] */
+  const answer = (sequence, time = 0.41) => `64 bytes from 10.0.1.1: icmp_seq=${sequence} ttl=64 time=${time} ms`;
   // The duplicate and the request that was only sent to keep ping waiting do not count.
-  const output = [answer(1), answer(3), `${answer(3)} (DUP!)`, answer(4), "", "4 packets transmitted, 3 received, +1 duplicates, 25% packet loss, time 305ms"].join("\n");
-  expect(parsePing(output, 3)).toEqual({ sent: 3, received: 2, loss: expect.closeTo(1 / 3) });
+  const output = [answer(1, 0.2), answer(3), `${answer(3, 9)} (DUP!)`, answer(4), "", "4 packets transmitted, 3 received, +1 duplicates, 25% packet loss, time 305ms"].join("\n");
+  expect(parsePing(output, 3)).toEqual({ sent: 3, received: 2, loss: expect.closeTo(1 / 3), medianMs: 0.41 });
   expect(parsePing("From 10.0.1.2 icmp_seq=1 Destination Host Unreachable\n\n2 packets transmitted, 0 received, +1 errors, 100% packet loss", 1).loss).toBe(1);
   expect(() => parsePing("ping: connect: Network is unreachable", 1)).toThrow("unreadable");
   expect(parseLossShare("ip saddr 10.10.1.2 counter packets 110 bytes 9\n numgen inc mod 11 < 1 counter packets 10 bytes 3 drop")).toBe(10 / 110);
