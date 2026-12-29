@@ -413,56 +413,74 @@ impl IoDriver {
         Ok(())
     }
 
-    /// Emit only the physical hop's already queued terminal close. Circuit
-    /// drive and ordinary outbound queues cannot delay this last packet.
-    async fn flush_physical_close(
+    /// Send the close that a failed connection has queued, at most once per hop and
+    /// within one time limit. Returns the number of datagrams.
+    async fn flush_queued_close(
         &self,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: &Arc<UdpSocket>,
         out: &mut [u8],
-    ) -> Result<bool, EngineError> {
-        let length = {
-            let mut guard = conn.lock();
-            match guard.physical_mut().send(out) {
-                Ok(length) => length,
-                Err(crate::error::ConnectionError::Done) => return Ok(false),
-                Err(error) => {
-                    return Err(self.transport_send_error("client assignment close seal", error))
+    ) -> Result<usize, EngineError> {
+        // A close passes at most three relays, each of which may have a few datagrams
+        // waiting in front of it.
+        const MAX_DATAGRAMS: usize = 16;
+        const COMPONENT: &str = "client assignment close UDP send";
+        let sending = async {
+            for sent in 0..MAX_DATAGRAMS {
+                let length = conn.lock().send_queued_close(out).map_err(|error| {
+                    self.transport_send_error("client assignment close seal", error)
+                })?;
+                if length == 0 {
+                    return Ok(sent);
                 }
+                socket
+                    .send(&out[..length])
+                    .await
+                    .map_err(|error| self.transport_send_error(COMPONENT, error))?;
+                self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
+                let global = crate::instrumentation::global();
+                global.transport.record_bytes_out(length as u64);
+                global.transport.record_packet_out();
             }
+            Ok(MAX_DATAGRAMS)
         };
-        if length == 0 {
-            return Ok(false);
-        }
-        let sent = tokio::time::timeout(ASSIGNMENT_CLOSE_SEND_TIMEOUT, socket.send(&out[..length]))
+        tokio::time::timeout(ASSIGNMENT_CLOSE_SEND_TIMEOUT, sending)
             .await
-            .map_err(|_| {
-                self.transport_send_error("client assignment close UDP send", "send timed out")
-            })?
-            .map_err(|error| {
-                self.transport_send_error("client assignment close UDP send", error)
-            })?;
-        if sent != length {
-            return Err(self.transport_send_error(
-                "client assignment close UDP send",
-                format!("short send: {sent} of {length} bytes"),
-            ));
-        }
-        self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
-        let global = crate::instrumentation::global();
-        global.transport.record_bytes_out(length as u64);
-        global.transport.record_packet_out();
-        Ok(true)
+            .unwrap_or_else(|_| Err(self.transport_send_error(COMPONENT, "send timed out")))
     }
 
     /// Drive QUIC and H3 until the authenticated server assignment arrives.
     /// No TUN handle is needed or opened during this phase.
+    ///
+    /// Whatever ends the attempt, a close that is already queued reaches its peer.
     pub async fn negotiate_assignment(
         &self,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: &Arc<UdpSocket>,
         generation: u64,
         deadline: Instant,
+    ) -> Result<crate::control_plane::ClientAssignment, EngineError> {
+        let mut send_buf = vec![0u8; 65_535];
+        let result =
+            self.receive_assignment(conn, socket, generation, deadline, &mut send_buf).await;
+        let Err(original) = result else { return result };
+        conn.lock().mark_failed();
+        match self.flush_queued_close(conn, socket, &mut send_buf).await {
+            Ok(_) => Err(original),
+            Err(send_error) => Err(self.transport_send_error(
+                "client assignment terminal close",
+                format!("{original}; close send failed: {send_error}"),
+            )),
+        }
+    }
+
+    async fn receive_assignment(
+        &self,
+        conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
+        socket: &Arc<UdpSocket>,
+        generation: u64,
+        deadline: Instant,
+        send_buf: &mut [u8],
     ) -> Result<crate::control_plane::ClientAssignment, EngineError> {
         let reception = Arc::new(parking_lot::Mutex::new({
             let connect_ip_required = conn.lock().is_circuit();
@@ -479,16 +497,14 @@ impl IoDriver {
         }
 
         let mut recv_buf = vec![0u8; 65_535];
-        let mut send_buf = vec![0u8; 65_535];
         let mut control_started = false;
         while self.clock.now() < deadline {
-            self.flush_outbound(conn, socket, &mut send_buf).await?;
+            self.flush_outbound(conn, socket, send_buf).await?;
             let (failure, assignment) = {
                 let state = reception.lock();
                 (state.failure().cloned(), state.assignment().cloned())
             };
             if let Some(error) = failure {
-                conn.lock().mark_failed();
                 return Err(EngineError::Connection(format!(
                     "client assignment control plane rejected: {error}"
                 )));
@@ -556,7 +572,7 @@ impl IoDriver {
                 Ok(Ok(length)) if length > 0 => {
                     let mut guard = conn.lock();
                     let recv_result = guard.recv_mut(&mut recv_buf[..length]);
-                    if guard.physical().conn.is_closed() {
+                    if guard.is_closed() {
                         terminal_receive_error = recv_result.err();
                     } else {
                         match &recv_result {
@@ -590,34 +606,13 @@ impl IoDriver {
                 }
                 Err(_) => {}
             }
-            if conn.lock().physical().conn.is_closed() {
-                let original = terminal_receive_error.unwrap_or_else(|| {
-                    let cause = conn
-                        .lock()
-                        .physical()
-                        .conn
-                        .error()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| "transport closed".to_string());
+            let cause = conn.lock().close_cause();
+            if let Some(cause) = cause {
+                return Err(terminal_receive_error.unwrap_or_else(|| {
                     EngineError::Connection(format!(
-                        "client closed before server assignment: {cause}"
+                        "client closed before receiving server assignment: {cause}"
                     ))
-                });
-                let close_send = self.flush_physical_close(conn, socket, &mut send_buf).await;
-                conn.lock().mark_failed();
-                if let Err(send_error) = close_send {
-                    return Err(self.transport_send_error(
-                        "client assignment terminal close",
-                        format!("{original}; close send failed: {send_error}"),
-                    ));
-                }
-                return Err(original);
-            }
-            if conn.lock().is_closed() {
-                conn.lock().mark_failed();
-                return Err(EngineError::Connection(
-                    "client closed before receiving server assignment".to_string(),
-                ));
+                }));
             }
         }
         Err(EngineError::Connection(
@@ -1712,7 +1707,7 @@ mod assignment_close_tests {
 
         let mut out = [0u8; 65_535];
         let result = IoDriver::new(IoDriverConfig::default())
-            .flush_physical_close(&connection, &socket, &mut out)
+            .flush_queued_close(&connection, &socket, &mut out)
             .await;
         assert!(matches!(
             result,

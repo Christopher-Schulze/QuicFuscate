@@ -556,6 +556,21 @@ impl ClientDataPlane {
         }
     }
 
+    /// Next physical datagram that carries a close some hop has queued, 0 if there is
+    /// none left. A close of an inner hop travels through every hop before it. After a
+    /// failure the circuit is not driven any more, so nothing new is started here.
+    pub fn send_queued_close(&mut self, output: &mut [u8]) -> Result<usize, EngineError> {
+        if !self.is_closed() {
+            return Ok(0);
+        }
+        self.flush_inner_outbound()?;
+        match self.hops[0].send(output) {
+            Ok(written) => Ok(written),
+            Err(crate::error::ConnectionError::Done) => Ok(0),
+            Err(error) => Err(EngineError::Connection(error.to_string())),
+        }
+    }
+
     pub fn recv(&mut self, payload: &[u8]) -> Result<usize, EngineError> {
         self.recv_physical(payload)
     }
@@ -599,6 +614,14 @@ impl ClientDataPlane {
 
     pub fn error(&self) -> Option<crate::error::ConnectionError> {
         self.hops.iter().find_map(|hop| hop.conn.error().cloned())
+    }
+
+    /// Why the first closed hop ended.
+    pub(super) fn close_cause(&self) -> Option<String> {
+        let (index, hop) = self.hops.iter().enumerate().find(|(_, hop)| hop.conn.is_closed())?;
+        let cause =
+            hop.conn.error().map_or_else(|| "transport closed".to_string(), ToString::to_string);
+        Some(if self.hops.len() > 1 { format!("hop {}: {cause}", index + 1) } else { cause })
     }
 
     pub fn local_error(&self) -> Option<crate::error::ConnectionError> {

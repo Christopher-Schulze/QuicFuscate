@@ -1,6 +1,6 @@
 // A circuit over two relays: traffic of both families end to end, no hop knows more than its neighbors, no direct fallback.
 import { expect, test } from "bun:test";
-import { executable, FRONT_DOMAIN } from "../../tooling/product.js";
+import { executable, FRONT_DOMAIN, waitFor } from "../../tooling/product.js";
 import { INTERNET, PORT, qkeyParts, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 /** Links from the client to the exit. On each one the server side is host 2. */
@@ -16,37 +16,28 @@ const relayTo = (next) => ({
   QUICFUSCATE_MASQUE_RELAY_ALLOWED_PORTS: String(PORT),
 });
 
-test("a three-hop circuit carries traffic, hides both ends and fails closed", () => withNetwork(async (net) => {
-  const client = await net.addNode("client");
-  const hops = [await net.addNode("entry"), await net.addNode("relay"), await net.addNode("exit")];
-  const [entry, , exit] = hops;
-  const internet = await net.addNode("internet");
-  await net.link(internet, exit, INTERNET);
-  await net.defaultRoute(exit, INTERNET);
-  for (const [index, node] of hops.entries()) await net.link(index === 0 ? client : hops[index - 1], node, LINKS[index]);
-
-  /** @type {import("../../tooling/netns.js").TunnelServer[]} */
-  const servers = [];
-  for (const [index, node] of hops.entries()) {
-    const listen = `${LINKS[index].v4}.2:${PORT}`;
-    servers.push(await net.startServer(node, node === exit ? { listen, args: ["--vpn-dns", EXIT.v4] } : { listen, tunnel: false, env: relayTo(LINKS[index + 1]) }));
-  }
+/**
+ * Client configuration of a circuit over these servers, and the login tokens it refers to.
+ * @param {import("../../tooling/netns.js").Network} net @param {import("../../tooling/netns.js").Node} client
+ * @param {import("../../tooling/netns.js").TunnelServer[]} servers @param {string} [exitName] name that the certificate of the exit must have
+ */
+async function circuit(net, client, servers, exitName = FRONT_DOMAIN) {
   /** @type {Record<string, string>} */
   const tokens = {};
-  let circuit = "";
+  let hops = "";
   for (const [index, server] of servers.entries()) {
     const { id, token } = qkeyParts(await server.issueQKey());
     tokens[`QF_HOP_${index}`] = token;
-    circuit += `
+    hops += `
 [[circuit.hops]]
 label = "${server.node.name}"
 endpoint = "${LINKS[index].v4}.2:${PORT}"
-sni = "${FRONT_DOMAIN}"
+sni = "${server === servers.at(-1) ? exitName : FRONT_DOMAIN}"
 verify_peer = true
 ca_file = "${net.path("ca.crt")}"
 qkey_id = "${id}"
 qkey_token_ref = "env:QF_HOP_${index}"
-role = "${server.node === exit ? "exit" : "relay"}"
+role = "${server === servers.at(-1) ? "exit" : "relay"}"
 connect_timeout_ms = 30000
 `;
   }
@@ -65,10 +56,29 @@ enable_doh = false
 kill_switch = true
 
 [circuit]
-max_hops = 3
+max_hops = ${servers.length}
 max_parallel_circuits = 2
 allow_single_hop_fallback = false
-${circuit}`);
+${hops}`);
+  return { config, tokens };
+}
+
+test("a three-hop circuit carries traffic, hides both ends and fails closed", () => withNetwork(async (net) => {
+  const client = await net.addNode("client");
+  const hops = [await net.addNode("entry"), await net.addNode("relay"), await net.addNode("exit")];
+  const [entry, , exit] = hops;
+  const internet = await net.addNode("internet");
+  await net.link(internet, exit, INTERNET);
+  await net.defaultRoute(exit, INTERNET);
+  for (const [index, node] of hops.entries()) await net.link(index === 0 ? client : hops[index - 1], node, LINKS[index]);
+
+  /** @type {import("../../tooling/netns.js").TunnelServer[]} */
+  const servers = [];
+  for (const [index, node] of hops.entries()) {
+    const listen = `${LINKS[index].v4}.2:${PORT}`;
+    servers.push(await net.startServer(node, node === exit ? { listen, args: ["--vpn-dns", EXIT.v4] } : { listen, tunnel: false, env: relayTo(LINKS[index + 1]) }));
+  }
+  const { config, tokens } = await circuit(net, client, servers);
 
   const before = await client.hostState();
   // The host 2 side of a link knows its device, so every link is watched where it arrives.
@@ -117,3 +127,21 @@ ${circuit}`);
   expect(await exit.rules("quicfuscate_rt")).toBe("");
   expect(await exit.forwarding()).toBe("0,0");
 }, { faults: true }));
+
+test("the exit learns through the relay why the client gave up", () => withNetwork(async (net) => {
+  const client = await net.addNode("client");
+  const [entry, exit] = [await net.addNode("entry"), await net.addNode("exit")];
+  await net.link(client, entry, LINKS[0]);
+  await net.link(entry, exit, LINKS[1]);
+  // A server that opens a tunnel needs a way out.
+  await net.defaultRoute(exit, LINKS[1]);
+  const servers = [
+    await net.startServer(entry, { listen: `${LINKS[0].v4}.2:${PORT}`, tunnel: false, env: relayTo(LINKS[1]) }),
+    await net.startServer(exit, { listen: `${LINKS[1].v4}.2:${PORT}` }),
+  ];
+  const { config, tokens } = await circuit(net, client, servers, "other.example");
+  const owned = client.start([executable(), "client", "--remote", `${LINKS[0].v4}.2:${PORT}`, "--config", config], tokens);
+  expect(await owned.waitForExit()).not.toBe(0);
+  expect(owned.output).toMatch(/hop 2: .*certificate/i);
+  await waitFor("close at the exit", () => servers[1].process.output.includes("ended: Peer connection closed: code=256"), { timeout: 3000, needs: [servers[1].process] });
+}));

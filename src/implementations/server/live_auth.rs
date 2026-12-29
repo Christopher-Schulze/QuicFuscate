@@ -218,6 +218,10 @@ pub fn reconcile_live_clients(
     let closed_addrs: Vec<_> =
         clients.iter().filter_map(|(addr, conn)| conn.conn.is_closed().then_some(*addr)).collect();
     for addr in &closed_addrs {
+        // The peer writes the reason, so it must not be able to forge a log line.
+        if let Some(error) = clients.get(addr).and_then(|conn| conn.conn.error()) {
+            log::info!("connection of {addr} ended: {}", error.to_string().escape_debug());
+        }
         accept_loop.record_closed(*addr);
     }
     clients.retain(|_, conn| !conn.conn.is_closed());
