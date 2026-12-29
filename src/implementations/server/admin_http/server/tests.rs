@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Clone)]
 struct TestHandler {
@@ -389,12 +389,8 @@ fn panicking_test_handler() -> Arc<dyn AdminHttpHandler> {
     Arc::new(TestHandler::panicking())
 }
 
-fn test_auth_root(label: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("qf-admin-auth-{label}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&root).expect("auth test root");
-    root
+fn test_auth_root(label: &str) -> tempfile::TempDir {
+    tempfile::TempDir::with_prefix(format!("qf-admin-auth-{label}-")).expect("auth test root")
 }
 
 fn admin_auth_request(body: &str) -> HttpRequest {

@@ -8,7 +8,7 @@ use super::runtime::{
     ClientTunPacketDisposition, InitialClientPacketEvidence,
 };
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 type RuntimeProfiles = (
@@ -403,7 +403,7 @@ fn load_client_ca_file_fails_closed_for_missing_and_malformed_input() {
     assert!(missing_error.to_string().contains("failed to load CA file"));
     assert!(missing_error.to_string().contains(missing.to_string_lossy().as_ref()));
 
-    let malformed = write_temp_config("not a certificate");
+    let (_malformed_dir, malformed) = write_temp_config("not a certificate");
     let malformed_path = malformed.to_string_lossy().into_owned();
     let malformed_error = load_client_ca_file(&mut config, &malformed)
         .expect_err("malformed CA file must fail closed");
@@ -431,13 +431,13 @@ fn load_runtime_profiles_rejects_missing_explicit_fec_file() {
 
 #[test]
 fn load_runtime_profiles_rejects_malformed_and_invalid_explicit_fec_files() {
-    let malformed = write_temp_config("[adaptive_fec\ninitial_mode = \"auto\"");
+    let (_malformed_dir, malformed) = write_temp_config("[adaptive_fec\ninitial_mode = \"auto\"");
     let malformed_error = load_profiles(None, &Some(malformed.clone()))
         .expect_err("malformed explicit FEC file must fail closed");
     assert!(malformed_error.to_string().contains("explicit FEC configuration"));
     assert!(malformed_error.to_string().contains("server.toml"));
 
-    let invalid = write_temp_config(
+    let (_invalid_dir, invalid) = write_temp_config(
         r#"
 [adaptive_fec]
 lambda = 1.5
@@ -450,7 +450,7 @@ lambda = 1.5
 
 #[test]
 fn load_runtime_profiles_accepts_valid_custom_fec_file_without_defaulting() {
-    let path = write_temp_config(
+    let (_config_dir, path) = write_temp_config(
         r#"
 [adaptive_fec]
 control_policy = "auto"
@@ -470,7 +470,7 @@ stream_every = 3
 
 #[test]
 fn load_runtime_profiles_rejects_ambiguous_unified_and_standalone_fec_sources() {
-    let unified = write_temp_config("");
+    let (_unified_dir, unified) = write_temp_config("");
     let standalone = Some(unified.clone());
     let error = load_profiles(Some(&unified), &standalone)
         .expect_err("two FEC sources must not silently discard one");
@@ -601,28 +601,16 @@ fn valid_dual_stack_and_omitted_values_keep_their_current_meaning() {
     assert_eq!(untouched.ipv6_server_ip, defaults.ipv6_server_ip);
 }
 
-fn write_temp_config(contents: &str) -> std::path::PathBuf {
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!(
-        "qf-reload-test-{}-{}-{}",
-        std::process::id(),
-        id,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_else(|_| Duration::from_secs(0))
-            .as_millis()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    let path = dir.join("server.toml");
+fn write_temp_config(contents: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("create isolated config directory");
+    let path = dir.path().join("server.toml");
     std::fs::write(&path, contents).expect("write config");
-    path
+    (dir, path)
 }
 
 #[test]
 fn runtime_config_reload_updates_shared_state_and_transport_overrides() {
-    let cfg_path = write_temp_config(
+    let (_config_dir, cfg_path) = write_temp_config(
         r#"
 [fec]
 mode = "auto"
@@ -695,7 +683,7 @@ enable_pacing = false
 
 #[test]
 fn runtime_config_reload_rejects_invalid_transport_section() {
-    let cfg_path = write_temp_config(
+    let (_config_dir, cfg_path) = write_temp_config(
         r#"
 [fec]
 mode = "auto"
@@ -740,7 +728,7 @@ fn a_rejected_reload_leaves_every_domain_on_the_prior_generation() {
     // still comes from the pre-validators, so this guards the publication contract
     // rather than the ordering itself; the ordering is proven at the helper
     // boundary, where a setter rejection is actually reachable.
-    let cfg_path = write_temp_config(
+    let (_config_dir, cfg_path) = write_temp_config(
         r#"
 [fec]
 mode = "auto"
@@ -792,7 +780,7 @@ mtu = 100
 
 #[test]
 fn a_reload_with_another_pool_size_requires_a_restart_and_publishes_nothing() {
-    let cfg_path = write_temp_config(
+    let (_config_dir, cfg_path) = write_temp_config(
         r#"
 [fec]
 mode = "auto"
@@ -862,7 +850,7 @@ fn a_present_but_invalid_transport_override_file_fails_closed_at_startup() {
     // Startup used to log this and continue, so the process ran with transport
     // defaults while the operator's file said otherwise and startup reported
     // success. Absence is the only acceptable reason to keep the defaults.
-    let cfg_path = write_temp_config(
+    let (_config_dir, cfg_path) = write_temp_config(
         r#"
 [transport]
 quic_versions = ["not-a-quic-version"]
@@ -939,7 +927,8 @@ fn reload_stealth(path: &Path, flags: &StealthFlags) -> (StealthConfig, StealthS
 fn a_mode_name_alone_is_the_full_preset_at_start_and_after_reload() {
     let flags = shared_args(&[]).stealth_flags(false);
     for mode in STEALTH_MODES {
-        let path = write_temp_config(&format!("[stealth]\nmode = \"{}\"\n", mode.as_str()));
+        let (_config_dir, path) =
+            write_temp_config(&format!("[stealth]\nmode = \"{}\"\n", mode.as_str()));
         let (_, stealth, _, _, _) =
             load_runtime_profiles(Some(&path), &None, None, &flags, StealthMode::Stealth)
                 .unwrap_or_else(|error| panic!("{mode:?} must start: {error}"));
@@ -961,7 +950,7 @@ fn a_start_without_a_file_runs_the_given_mode() {
 
 #[test]
 fn flags_win_over_the_file_and_the_file_over_the_preset_at_start_and_after_reload() {
-    let path = write_temp_config(
+    let (_config_dir, path) = write_temp_config(
         r#"
 [stealth]
 mode = "stealth"
@@ -1013,7 +1002,7 @@ reality_cover_targets = ["file.example"]
 
 #[test]
 fn disable_flags_win_over_enabled_keys_and_no_utls_over_the_file() {
-    let path = write_temp_config(
+    let (_config_dir, path) = write_temp_config(
         "[stealth]\nmode = \"Stealth MAX\"\nenable_doh = true\nuse_utls = true\n",
     );
     let flags =

@@ -403,12 +403,13 @@ fn admin_http_contracts() {
     let local_addr = listener.local_addr().expect("local addr");
     drop(listener);
 
-    let web_root = std::env::temp_dir().join("qf_admin_web_root");
-    let _ = std::fs::create_dir_all(&web_root);
-    let _ = std::fs::write(web_root.join("index.html"), "<!doctype html><html>ok</html>");
-    if let Some(parent) = web_root.parent() {
-        let _ = std::fs::write(parent.join("qf_admin_http_contract_secret.txt"), "secret");
-    }
+    let fixture = tempfile::tempdir().expect("create isolated HTTP fixture");
+    let web_root = fixture.path().join("web");
+    std::fs::create_dir(&web_root).expect("create web root");
+    std::fs::write(web_root.join("index.html"), "<!doctype html><html>ok</html>")
+        .expect("write index");
+    std::fs::write(fixture.path().join("qf_admin_http_contract_secret.txt"), "secret")
+        .expect("write traversal control outside the web root");
     let handler = DummyHandler::new(local_addr.to_string());
     let expected_qkey = handler.qkey.clone();
     let expected_qkey_token = handler.qkey_token.clone();
@@ -773,7 +774,8 @@ fn admin_http_contracts() {
 
     shutdown.store(true, Ordering::Relaxed);
     let _ = TcpStream::connect(local_addr);
-    let _ = handle.join();
+    handle.join().expect("admin contract server stopped");
+    fixture.close().expect("clean HTTP fixture");
 }
 
 #[test]
@@ -783,9 +785,10 @@ fn admin_http_request_line_fuzz_corpus_rejects_malformed_inputs() {
     let local_addr = listener.local_addr().expect("local addr");
     drop(listener);
 
-    let web_root = std::env::temp_dir().join("qf_admin_web_root_fuzz_contract");
-    let _ = std::fs::create_dir_all(&web_root);
-    let _ = std::fs::write(web_root.join("index.html"), "<!doctype html><html>ok</html>");
+    let fixture = tempfile::tempdir().expect("create isolated fuzz web root");
+    let web_root = fixture.path().to_path_buf();
+    std::fs::write(web_root.join("index.html"), "<!doctype html><html>ok</html>")
+        .expect("write index");
     let handler = Arc::new(DummyHandler::new(local_addr.to_string()));
     let server = AdminHttpServer::new(local_addr, web_root, None, None, handler).expect("server");
     let shutdown = server.shutdown_signal();
@@ -825,5 +828,6 @@ fn admin_http_request_line_fuzz_corpus_rejects_malformed_inputs() {
 
     shutdown.store(true, Ordering::Relaxed);
     let _ = TcpStream::connect(local_addr);
-    let _ = handle.join();
+    handle.join().expect("admin fuzz server stopped");
+    fixture.close().expect("clean fuzz web root");
 }

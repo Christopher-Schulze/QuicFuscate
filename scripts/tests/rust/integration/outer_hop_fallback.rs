@@ -45,26 +45,14 @@ impl Drop for ScopedEnvVar {
 }
 
 struct TestTlsFiles {
-    // Kept for fixture ownership; never read — the directory outlives the
-    // process-global TLS identity installed by `install`.
-    _directory: std::path::PathBuf,
+    _directory: tempfile::TempDir,
     ca_path: std::path::PathBuf,
 }
 
 impl TestTlsFiles {
-    fn install() -> Result<Self, String> {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| format!("clock failed: {error}"))?
-            .as_nanos();
-        let directory = std::env::temp_dir()
-            .join(format!("quicfuscate-outer-hop-tls-{}-{unique}", std::process::id()));
-        std::fs::create_dir(&directory)
-            .map_err(|error| format!("TLS fixture directory failed: {error}"))?;
-
+    fn install(directory: &std::path::Path) -> Result<Vec<u8>, String> {
         let cert_path = directory.join("server.crt");
         let key_path = directory.join("server.key");
-        let ca_path = directory.join("ca.crt");
         let mut hierarchy = quicfuscate::pki::generate_hierarchy("example.com", "QuicFuscate Test")
             .map_err(|error| format!("TLS hierarchy failed: {error}"))?;
         quicfuscate::pki::write_cert_chain_pem(
@@ -75,25 +63,29 @@ impl TestTlsFiles {
         .map_err(|error| format!("TLS certificate write failed: {error}"))?;
         quicfuscate::pki::write_key_pem(&mut hierarchy.server_leaf.key_der, &key_path)
             .map_err(|error| format!("TLS key write failed: {error}"))?;
-        quicfuscate::pki::write_ca_cert_pem(&hierarchy.root_ca.cert_der, &ca_path)
-            .map_err(|error| format!("TLS CA write failed: {error}"))?;
-        quicfuscate::qftls::set_tls_cert_key_paths(
+        quicfuscate::qftls::preload_tls_server_identity(
             cert_path.to_str().ok_or("non-UTF-8 certificate path")?,
             key_path.to_str().ok_or("non-UTF-8 key path")?,
-        );
-        Ok(Self { _directory: directory, ca_path })
+            false,
+        )
+        .map_err(|error| format!("TLS identity preload failed: {error}"))?;
+        Ok(std::mem::take(&mut hierarchy.root_ca.cert_der))
     }
 }
 
-/// `set_tls_cert_key_paths` is process-global (OnceLock), so every test in this
-/// binary must share one fixture; a second install would be silently ignored
-/// and leave the later test with a CA that does not match the live identity.
-fn shared_tls() -> Result<&'static TestTlsFiles, String> {
-    static SHARED: std::sync::OnceLock<Result<TestTlsFiles, String>> = std::sync::OnceLock::new();
-    match SHARED.get_or_init(TestTlsFiles::install) {
-        Ok(tls) => Ok(tls),
-        Err(error) => Err(error.clone()),
-    }
+/// The server identity is process-global. Preload it once and keep only the public CA here.
+/// Each client owns its trust file, even when the first test has already dropped its directory.
+fn shared_tls() -> Result<TestTlsFiles, String> {
+    static CA: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
+    let directory = tempfile::tempdir().map_err(|error| format!("TLS fixture: {error}"))?;
+    let ca = CA
+        .get_or_init(|| TestTlsFiles::install(directory.path()))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let ca_path = directory.path().join("ca.crt");
+    quicfuscate::pki::write_ca_cert_pem(ca, &ca_path)
+        .map_err(|error| format!("TLS CA write failed: {error}"))?;
+    Ok(TestTlsFiles { _directory: directory, ca_path })
 }
 
 /// Sanity probe: a raw client/server handshake must complete in this exact
@@ -207,6 +199,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
     // The fallback topology the engine synthesizes after a blackholed direct
     // dial: relay first, the original target as exit.
     let ca = tls.ca_path.to_str().ok_or("non-UTF-8 CA path")?;
+    let ca = toml::Value::String(ca.to_owned());
     let config = EngineConfig::from_toml(&format!(
         "[engine]\nmode = \"client\"\n\
          [stealth]\nmode = \"stealth\"\n\
@@ -216,7 +209,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
          endpoint = \"{relay_addr}\"\n\
          sni = \"example.com\"\n\
          verify_peer = true\n\
-         ca_file = \"{ca}\"\n\
+         ca_file = {ca}\n\
          qkey_id = \"0123456789ab\"\n\
          qkey_token_ref = \"env:QF_TEST_RELAY_QKEY\"\n\
          role = \"relay\"\n\
@@ -225,7 +218,7 @@ async fn outer_hop_masque_circuit_carries_inner_quic_bytes() -> Result<(), Strin
          endpoint = \"{exit_addr}\"\n\
          sni = \"example.com\"\n\
          verify_peer = true\n\
-         ca_file = \"{ca}\"\n\
+         ca_file = {ca}\n\
          qkey_id = \"0123456789cd\"\n\
          qkey_token_ref = \"env:QF_TEST_EXIT_QKEY\"\n\
          role = \"exit\"\n",

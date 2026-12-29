@@ -147,6 +147,7 @@ qf-stealth = { path = "crates/qf-stealth", features = ["rust-tests"] }
 qf-transport-recovery = { path = "crates/qf-transport-recovery", features = ["rust-tests"] }
 qf-transport-types = { path = "crates/qf-transport-types", features = ["rust-tests"] }
 proptest = "1.6"
+tempfile = "3.26"
 enum-map = "2.7"
 criterion = { version = "0.5", features = ["html_reports"] }
 

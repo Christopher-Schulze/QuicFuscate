@@ -204,27 +204,20 @@ fn admin_auth_rate_limit_returns_429_on_6th_failed_attempt() {
     assert!(ra.parse::<u64>().unwrap_or(0) > 0);
 }
 
+fn static_web_root(html: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("create isolated web root");
+    std::fs::write(root.path().join("index.html"), html).expect("write index");
+    root
+}
+
 #[test]
 fn html_responses_include_csp_but_json_does_not() {
     let listener = StdTcpListener::bind(("127.0.0.1", 0)).expect("bind");
     let addr = listener.local_addr().expect("local_addr");
 
-    let web_root = {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "qf-admin-http-csp-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_else(|_| Duration::from_secs(0))
-                .as_millis()
-        ));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        std::fs::write(dir.join("index.html"), "<html><body>ok</body></html>")
-            .expect("write index");
-        dir
-    };
+    let web_root = static_web_root("<html><body>ok</body></html>");
     // 1 request for "/" and 1 request for "/api/status"
-    let _thr = spawn_unauth_server(listener, 2, web_root);
+    let server = spawn_unauth_server(listener, 2, web_root.path().to_path_buf());
 
     let html = send_req(addr, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert_eq!(parse_status(&html), 200);
@@ -233,6 +226,7 @@ fn html_responses_include_csp_but_json_does_not() {
     let json = send_req(addr, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert_eq!(parse_status(&json), 200);
     assert!(parse_header(&json, "Content-Security-Policy").is_none());
+    server.join().expect("CSP server stopped");
 }
 
 #[test]
@@ -531,7 +525,7 @@ fn admin_auth_initialization_rejects_hash_and_invalid_verifier_failures() {
 #[test]
 fn admin_http_server_rejects_auth_persistence_failure_before_listener_start() {
     let root = test_auth_root("startup");
-    let parent_file = root.join("parent-file");
+    let parent_file = root.path().join("parent-file");
     std::fs::write(&parent_file, b"not a directory").expect("parent fixture");
     let auth_path = parent_file.join("admin-auth.json");
     let auth =
@@ -539,14 +533,14 @@ fn admin_http_server_rejects_auth_persistence_failure_before_listener_start() {
 
     let result = AdminHttpServer::new(
         "127.0.0.1:0".parse().expect("address"),
-        root.clone(),
+        root.path().to_path_buf(),
         Some(auth),
         Some(auth_path),
         test_handler(),
     );
     let error = result.err().expect("startup must fail before listener publication");
     assert!(!error.to_string().is_empty());
-    std::fs::remove_dir_all(root).expect("cleanup");
+    root.close().expect("cleanup");
 }
 
 #[test]
@@ -555,7 +549,7 @@ fn admin_auth_failed_atomic_update_preserves_memory_and_sessions() {
     let auth = Arc::new(RwLock::new(
         AdminAuth::new("admin".to_string(), "123456".to_string(), true).expect("auth fixture"),
     ));
-    let failed_target = root.join("auth-target-directory");
+    let failed_target = root.path().join("auth-target-directory");
     std::fs::create_dir(&failed_target).expect("failure target");
     let sessions = test_sessions();
     let (session_id, _) = sessions.lock().create().expect("session capacity");
@@ -577,13 +571,13 @@ fn admin_auth_failed_atomic_update_preserves_memory_and_sessions() {
     assert!(!guard.verify("admin", "abcdef"));
     drop(guard);
     assert!(sessions.lock().is_valid(&session_id));
-    std::fs::remove_dir_all(root).expect("cleanup");
+    root.close().expect("cleanup");
 }
 
 #[test]
 fn admin_auth_success_persists_before_session_invalidation() {
     let root = test_auth_root("success");
-    let auth_path = root.join("admin-auth.json");
+    let auth_path = root.path().join("admin-auth.json");
     let initial =
         AdminAuth::new("admin".to_string(), "123456".to_string(), true).expect("auth fixture");
     persist_auth_file(&auth_path, &initial).expect("initial auth persistence");
@@ -607,13 +601,13 @@ fn admin_auth_success_persists_before_session_invalidation() {
     assert_eq!(persisted.user(), "root");
     assert!(persisted.requires_password_change());
     assert!(persisted.verify("root", "123456"));
-    std::fs::remove_dir_all(root).expect("cleanup");
+    root.close().expect("cleanup");
 }
 
 #[test]
 fn admin_auth_persistence_rejects_pre_epoch_wall_clock() {
     let root = test_auth_root("pre-epoch");
-    let auth_path = root.join("admin-auth.json");
+    let auth_path = root.path().join("admin-auth.json");
     let auth =
         AdminAuth::new("admin".to_string(), "123456".to_string(), false).expect("auth fixture");
     let source = crate::time_source::test_support::ManualTimeSource::new(
@@ -626,14 +620,14 @@ fn admin_auth_persistence_rejects_pre_epoch_wall_clock() {
         .expect_err("pre-epoch auth timestamp");
     assert!(error.to_string().contains("before the Unix epoch"), "{error}");
     assert!(!auth_path.exists());
-    std::fs::remove_dir_all(root).expect("cleanup");
+    root.close().expect("cleanup");
 }
 
 #[test]
 fn admin_auth_failed_update_does_not_change_restart_credential() {
     let root = test_auth_root("restart");
-    let auth_path = root.join("admin-auth.json");
-    let backup_path = root.join("admin-auth.backup");
+    let auth_path = root.path().join("admin-auth.json");
+    let backup_path = root.path().join("admin-auth.backup");
     let initial =
         AdminAuth::new("admin".to_string(), "123456".to_string(), false).expect("auth fixture");
     persist_auth_file(&auth_path, &initial).expect("initial auth persistence");
@@ -656,7 +650,7 @@ fn admin_auth_failed_update_does_not_change_restart_credential() {
     std::fs::rename(&backup_path, &auth_path).expect("restore durable credential");
     let restarted = AdminHttpServer::new(
         "127.0.0.1:0".parse().expect("address"),
-        root.clone(),
+        root.path().to_path_buf(),
         Some(
             AdminAuth::new("configured".to_string(), "configured".to_string(), false)
                 .expect("configured auth"),
@@ -669,7 +663,7 @@ fn admin_auth_failed_update_does_not_change_restart_credential() {
     assert_eq!(loaded.user(), "admin");
     assert!(loaded.verify("admin", "123456"));
     assert!(!loaded.verify("configured", "configured"));
-    std::fs::remove_dir_all(root).expect("cleanup");
+    root.close().expect("cleanup");
 }
 
 #[test]
@@ -923,45 +917,25 @@ fn login_and_admin_auth_rate_limits_are_separate_namespaces() {
 
 #[test]
 fn static_assets_rejects_path_traversal_with_403() {
-    let web_root = {
-        let root = std::env::temp_dir().join(format!(
-            "qf-admin-webroot-traversal-{}",
-            crate::time_source::unix_epoch_seconds(crate::time_source::now_system())
-                .expect("test wall-clock timestamp")
-        ));
-        let _ = std::fs::create_dir_all(&root);
-        let index = root.join("index.html");
-        let _ = std::fs::write(&index, "<html>ok</html>");
-        root
-    };
-
-    let (addr, _thr) = start_short_unauth_server(1, web_root);
+    let web_root = static_web_root("<html>ok</html>");
+    let (addr, server) = start_short_unauth_server(1, web_root.path().to_path_buf());
 
     // Attempt to escape web_root via parent directory traversal.
     let req = "GET /../Cargo.toml HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let resp = send_req(addr, req);
     assert_eq!(parse_status(&resp), 403);
+    server.join().expect("traversal server stopped");
 }
 
 #[test]
 fn static_assets_serves_index_for_spa_routes() {
-    let web_root = {
-        let root = std::env::temp_dir().join(format!(
-            "qf-admin-webroot-spa-{}",
-            crate::time_source::unix_epoch_seconds(crate::time_source::now_system())
-                .expect("test wall-clock timestamp")
-        ));
-        let _ = std::fs::create_dir_all(&root);
-        let index = root.join("index.html");
-        let _ = std::fs::write(&index, "<html>index</html>");
-        root
-    };
-
-    let (addr, _thr) = start_short_unauth_server(1, web_root);
+    let web_root = static_web_root("<html>index</html>");
+    let (addr, server) = start_short_unauth_server(1, web_root.path().to_path_buf());
 
     // Non-file route should fall back to index.html (SPA refresh support).
     let req = "GET /logs HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let resp = send_req(addr, req);
     assert_eq!(parse_status(&resp), 200);
     assert!(resp.contains("<html>index</html>"));
+    server.join().expect("SPA server stopped");
 }
