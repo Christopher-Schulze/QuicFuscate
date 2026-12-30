@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "../../../testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../../testing-library";
 import { getFrontendClockHarness } from "../../../../../test-clock";
 
 const getJsonMock = vi.hoisted(() => vi.fn());
@@ -253,6 +253,80 @@ describe("LogsView", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     });
+  });
+
+  test("saves the selected mode and settles only after the server confirms it", async () => {
+    let storedMode = "normal";
+    getJsonMock.mockImplementation((path: string) => {
+      if (path === "/api/config/logging") return Promise.resolve({ success: true, data: { mode: storedMode } });
+      if (path === "/api/status") return Promise.resolve(STATUS_ONLINE);
+      return Promise.resolve(LOGS_RESPONSE);
+    });
+    postJsonMock.mockImplementation((_path: string, body: { mode: string }) => {
+      storedMode = body.mode;
+      return Promise.resolve({ success: true, data: null });
+    });
+    render(LogsView);
+    await vi.advanceTimersByTimeAsync(200);
+    const save = screen.getByRole("button", { name: "Save" });
+
+    await fireEvent.click(screen.getByRole("radio", { name: "Verbose" }));
+    expect(save).toBeEnabled();
+    expect(postJsonMock).not.toHaveBeenCalled();
+    await fireEvent.click(save);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+    expect(postJsonMock).toHaveBeenCalledWith("/api/config/logging", { mode: "verbose" }, adminApiSchemas.loggingWrite);
+    expect(screen.getByRole("radio", { name: "Verbose" })).toHaveAttribute("aria-checked", "true");
+    expect(save).toBeDisabled();
+  });
+
+  test("keeps the change unsaved when the server still reports the old mode", async () => {
+    postJsonMock.mockResolvedValue({ success: true, data: null });
+    render(LogsView);
+    await vi.advanceTimersByTimeAsync(200);
+    const save = screen.getByRole("button", { name: "Save" });
+
+    await fireEvent.click(screen.getByRole("radio", { name: "Minimal" }));
+    await fireEvent.click(save);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(postJsonMock).toHaveBeenCalledTimes(2);
+    expect(save).toBeEnabled();
+  });
+
+  test("clears the output only after the dialog is confirmed", async () => {
+    let cleared = false;
+    getJsonMock.mockImplementation((path: string) => {
+      if (path === "/api/config/logging") return Promise.resolve(MODE_RESPONSE);
+      if (path === "/api/status") return Promise.resolve(STATUS_ONLINE);
+      return Promise.resolve(cleared ? EMPTY_LOGS_RESPONSE : LOGS_RESPONSE);
+    });
+    postJsonMock.mockImplementation(() => {
+      cleared = true;
+      return Promise.resolve({ success: true, data: null });
+    });
+    render(LogsView);
+    await vi.advanceTimersByTimeAsync(200);
+    const openDialog = screen.getByRole("button", { name: "Clear" });
+
+    await fireEvent.click(openDialog);
+    let dialog = await screen.findByRole("dialog", { name: "Clear Live Output" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen.queryByRole("dialog", { name: "Clear Live Output" })).not.toBeInTheDocument();
+    expect(postJsonMock).not.toHaveBeenCalled();
+    expect(screen.getAllByText("Server started").length).toBeGreaterThan(0);
+
+    await fireEvent.click(openDialog);
+    dialog = await screen.findByRole("dialog", { name: "Clear Live Output" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Clear" }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+    expect(postJsonMock).toHaveBeenCalledWith("/api/logs/clear", {}, adminApiSchemas.logsClear);
+    expect(screen.queryByText("Server started")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Clear Live Output" })).not.toBeInTheDocument();
   });
 
   test("discards an older log response after refresh starts reconciliation", async () => {
