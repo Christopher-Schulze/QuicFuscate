@@ -3,10 +3,23 @@ name: Full verification
 # Slow and platform-specific lanes. Runs on request and before every release.
 on:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run everything that needs a Mac
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      macos:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+env:
+  # Every qf.js command reports the CPU time and peak memory of its process tree.
+  QF_MEASURE: "1"
 
 jobs:
   outside-state:
@@ -62,12 +75,10 @@ jobs:
           bun scripts/qf.js lint all-features
           bun scripts/qf.js test all-features
 
-      - name: CPU time of this job
-        if: ${{ !cancelled() }}
-        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
-
   # Everything that needs a Mac, on one machine. Separate jobs each waited up to 15 minutes for a runner.
+  # Developers run this on their own Mac, so it runs here only before a release or when it is asked for.
   macos:
+    if: ${{ inputs.macos }}
     timeout-minutes: 50
     runs-on: macos-latest
     env:
@@ -83,6 +94,11 @@ jobs:
           toolchain: "1.99.1"
           components: clippy
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
       - name: Cache cargo registry
         uses: actions/cache@v6
         with:
@@ -94,8 +110,7 @@ jobs:
 
       - name: Run library tests
         shell: bash
-        run: |
-          cargo test --workspace --lib --features rust-tests --locked
+        run: bun scripts/qf.js test library
 
       - name: Run the ignored native preload test
         if: ${{ !cancelled() }}
@@ -104,12 +119,6 @@ jobs:
           cargo test --locked --lib --features rust-tests \
             qftls::tests::native_rejected_preload_values_release_only_their_own_key_mapping \
             -- --ignored --exact --nocapture --test-threads=1
-
-      - name: Set up Bun
-        if: ${{ !cancelled() }}
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.5.0"
 
       - name: Test the real product process
         if: ${{ !cancelled() }}
@@ -128,9 +137,7 @@ jobs:
 
       - name: Tauri host tests
         if: ${{ !cancelled() }}
-        shell: bash
-        working-directory: apps/tauri/src-tauri
-        run: cargo test --locked
+        run: bun scripts/qf.js test desktop
 
   linux-tunnel:
     timeout-minutes: 45
@@ -205,11 +212,7 @@ jobs:
           bun-version: "1.5.0"
 
       - name: Test the tunnel
-        run: sudo env "PATH=$PATH" CI=true QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel
-
-      - name: CPU time of this job
-        if: ${{ !cancelled() }}
-        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
+        run: sudo env "PATH=$PATH" CI=true QF_MEASURE=1 QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel
 
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
   frontend:
@@ -256,7 +259,3 @@ jobs:
           path: apps/svelte-desktop/test-results
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: CPU time of this job
-        if: ${{ !cancelled() }}
-        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat

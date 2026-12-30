@@ -5,7 +5,7 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 
 /** Both frontends show the version in Cargo.toml and read nothing else there. */
 const VERSION = "Cargo.toml#version";
-const FRONTEND = /^(?:apps\/svelte-(?:admin|desktop)\/|packages\/|scripts\/tests\/frontend\/|assets\/logo\/|package\.json$|bun\.lock$|Cargo\.toml#version$)/;
+const FRONTEND = /^(?:apps\/svelte-(?:admin|desktop)\/|packages\/|scripts\/tests\/frontend\/|assets\/logo\/|scripts\/tooling\/(?:direct-icons|frontend)\.js$|package\.json$|bun\.lock$|Cargo\.toml#version$)/;
 /** Includes the commands of the Rust lane itself. */
 const RUST = /^(?:src|crates|benches|examples|config|\.cargo)\/|^scripts\/tests\/(?:rust|fixtures|fuzz)\/|^scripts\/benchmarks\/.*\.rs$|^scripts\/(?:qf|tooling\/(?:rust|heavy|repo|errors))\.js$|^(?:build\.rs|Cargo\.(?:toml|toml#version|lock)|rust-toolchain\.toml|rustfmt\.toml|clippy\.toml)$/;
 /** No compiler, Rust test or frontend test reads these. The tooling lane checks them on every push. */

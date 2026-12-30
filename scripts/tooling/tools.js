@@ -36,6 +36,20 @@ const TOOLS = {
       "win32-x64": ["0.19.0-x86_64-pc-windows-msvc.tar.gz", "413f0e2ce780d0d14ba8e9339f9fb033419a8a971ec7714faec518e4a664bdb0"],
     },
   },
+  actionlint: {
+    versionKey: "ACTIONLINT_VERSION",
+    checkedVersion: "1.7.12",
+    binary: "actionlint",
+    /** @param {string} v @param {string} file */
+    url: (v, file) => `https://github.com/rhysd/actionlint/releases/download/v${v}/actionlint_${v}_${file}`,
+    files: {
+      "darwin-arm64": ["darwin_arm64.tar.gz", "aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f"],
+      "darwin-x64": ["darwin_amd64.tar.gz", "5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644"],
+      "linux-arm64": ["linux_arm64.tar.gz", "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"],
+      "linux-x64": ["linux_amd64.tar.gz", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"],
+      "win32-x64": ["windows_amd64.zip", "6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9"],
+    },
+  },
 };
 
 /** @typedef {keyof typeof TOOLS} ToolName */

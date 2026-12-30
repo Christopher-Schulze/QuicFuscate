@@ -52,6 +52,7 @@ bun scripts/qf.js help          # list all commands
 bun scripts/qf.js test          # Rust tests of the packages you changed
 bun scripts/qf.js test qf-fec   # one package, optionally with a test name filter
 bun scripts/qf.js test all      # every test exactly once
+bun scripts/qf.js test frontend # type checks and unit tests of both Svelte apps and the shared UI
 bun scripts/qf.js lint          # formatting and strict Clippy
 ```
 Build with `cargo build`. Use `--release` only for benchmarks and releases.

@@ -17,6 +17,10 @@ permissions:
   # Find the last green run to compare with.
   actions: read
 
+env:
+  # Every qf.js command reports the CPU time and peak memory of its process tree.
+  QF_MEASURE: "1"
+
 jobs:
   # Always runs, in seconds. The two lanes behind it run only when their inputs changed since the last green run.
   tooling:
@@ -77,10 +81,6 @@ jobs:
           bun scripts/qf.js lint
           bun scripts/qf.js test library
 
-      - name: CPU time of this job
-        if: ${{ !cancelled() }}
-        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
-
   frontend:
     needs: tooling
     if: ${{ needs.tooling.outputs.frontend == 'true' }}
@@ -98,11 +98,4 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       - name: Type checks and unit tests
-        run: |
-          (cd apps/svelte-admin && bun run check && bun run test:unit)
-          (cd apps/svelte-desktop && bun run check && bun run test:unit)
-          (cd packages/ui && bun run test)
-
-      - name: CPU time of this job
-        if: ${{ !cancelled() }}
-        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
+        run: bun scripts/qf.js test frontend

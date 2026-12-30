@@ -118,6 +118,18 @@ const COMMANDS = {
     summary: "Select the push lanes whose inputs changed since the last green run (GitHub Actions)",
     run: async (args) => (await import("./tooling/ci-scope.js")).runCiScope(args),
   },
+  "check workflows": {
+    summary: "Check every GitHub workflow with the pinned actionlint",
+    run: async (args) => (await import("./tooling/workflows.js")).runWorkflowCheck(args),
+  },
+  measure: {
+    summary: "Run any command and report CPU time and peak memory of its whole process tree",
+    run: (args) => import("./tooling/measure.js").then(({ runMeasured }) => runMeasured(args)),
+  },
+  "test frontend": {
+    summary: "Type-check and unit-test both Svelte apps and the shared UI",
+    run: async (args) => (await import("./tooling/frontend.js")).runFrontendTests(args),
+  },
   "check types": {
     summary: "Type-check the tooling with strict JSDoc types, without node_modules",
     run: async (args) => (await import("./tooling/types.js")).runTypeCheck(args),
@@ -127,7 +139,7 @@ const COMMANDS = {
 /** The checks that need neither a build nor the network. @param {string[]} args */
 async function runFastChecks(args) {
   if (args.length > 0) throw new UsageError(`unknown check: ${args.join(" ")}\n\n${helpText()}`);
-  for (const name of ["types", "versions", "paths", "source", "docs", "register"]) await COMMANDS[`check ${name}`].run([]);
+  for (const name of ["types", "versions", "workflows", "paths", "source", "docs", "register"]) await COMMANDS[`check ${name}`].run([]);
   const tests = Bun.spawnSync([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..`, stdio: ["ignore", "inherit", "inherit"] });
   if (!tests.success) throw new CheckFailure(["tooling tests failed"]);
 }
@@ -140,6 +152,11 @@ function helpText() {
 
 /** @param {string[]} argv */
 async function main(argv) {
+  // The workflows set this, so every command there reports what it really costs.
+  if (process.env.QF_MEASURE === "1" && argv.length > 0) {
+    const { runMeasured } = await import("./tooling/measure.js");
+    return runMeasured([process.execPath, ...process.argv.slice(1)], { env: { ...process.env, QF_MEASURE: undefined } });
+  }
   if (argv.length === 0 || ["help", "-h", "--help"].includes(argv[0])) {
     console.log(helpText());
     return;
