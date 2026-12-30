@@ -117,6 +117,42 @@ describe("qkey panel", () => {
     expect(screen.getByText("reg-999")).toBeInTheDocument();
   });
 
+  test("rejects a port outside the valid range and sends the corrected one", async () => {
+    getJsonMock.mockResolvedValue({ success: true, data: { keys: [] } });
+    postJsonMock.mockResolvedValue({
+      success: true,
+      data: { qkey: "QKey-PORT-TEST", created_at: 1710000000 },
+    });
+    render(QKeyPanel);
+
+    await screen.findByText("No Keys created");
+    await fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await vi.advanceTimersByTimeAsync(90);
+
+    const dialog = await screen.findByRole("dialog", { name: "Generate QKey" });
+    const port = within(dialog).getByLabelText("Port [1-65535]");
+    const generate = within(dialog).getByRole("button", { name: "Generate" });
+    const form = generate.closest("form");
+    if (!form) throw new Error("The generate button has no form");
+
+    for (const invalid of ["0", "65536", "44a3"]) {
+      await fireEvent.input(port, { target: { value: invalid } });
+      expect(generate).toBeDisabled();
+      await fireEvent.submit(form);
+      expect(postJsonMock).not.toHaveBeenCalled();
+    }
+
+    await fireEvent.input(port, { target: { value: "65535" } });
+    expect(generate).toBeEnabled();
+    await fireEvent.submit(form);
+    await waitFor(() => {
+      expect(postJsonMock).toHaveBeenCalledWith("/api/qkey", {
+        port: 65535,
+        sni_strategy: "auto_rotating",
+      }, adminApiSchemas.qkeyCreate);
+    });
+  });
+
   test("does not open the create dialog after the panel unmounts", async () => {
     getJsonMock.mockResolvedValue({ success: true, data: { keys: [] } });
     render(QKeyPanel);

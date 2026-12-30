@@ -66,6 +66,29 @@ describe("desktop tunnel creation and import dialogs", () => {
     expect(screen.getByText(/Invalid remote/i)).toBeInTheDocument();
   });
 
+  test("offers creation only for a complete form and again after a rejected remote is edited", async () => {
+    render(AddTunnelDialog, { open: true, onclose: vi.fn() });
+    const name = screen.getByLabelText("Name of the Connection");
+    const remote = screen.getByLabelText("Remote [IP-Address:Port]");
+    const create = screen.getByRole("button", { name: "Create Tunnel" });
+
+    expect(create).toBeDisabled();
+    await fireEvent.input(name, { target: { value: "Berlin" } });
+    expect(create).toBeDisabled();
+    await fireEvent.input(remote, { target: { value: "   " } });
+    expect(create).toBeDisabled();
+    await fireEvent.input(remote, { target: { value: "not a remote" } });
+    expect(create).toBeEnabled();
+
+    await fireEvent.click(create);
+    await vi.advanceTimersByTimeAsync(90);
+    expect(create).toBeDisabled();
+    await fireEvent.input(remote, { target: { value: "203.0.113.11:4433" } });
+    expect(create).toBeEnabled();
+    await fireEvent.input(name, { target: { value: " " } });
+    expect(create).toBeDisabled();
+  });
+
   test("creates a tunnel with default SNI for ipv4 remotes", async () => {
     render(AddTunnelDialog, { open: true, onclose: vi.fn() });
 
