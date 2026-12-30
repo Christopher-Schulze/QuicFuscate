@@ -286,7 +286,7 @@ impl Connection {
     }
 
     /// The peer does not want our data: end the stream with its error code.
-    pub(super) fn on_stop_sending(
+    pub(in crate::transport) fn on_stop_sending(
         &mut self,
         stream_id: u64,
         error_code: u64,

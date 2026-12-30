@@ -584,3 +584,4 @@ fn header_from_parts_avoids_copy() {
 }
 
 mod control_and_protocol;
+mod webtransport;

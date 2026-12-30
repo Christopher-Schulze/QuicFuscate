@@ -7,6 +7,8 @@ use super as h3;
 mod masque;
 mod masque_classify;
 mod receive;
+#[cfg(test)]
+mod webtransport;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +58,8 @@ pub struct Connection {
     /// Largest datagram payload accepted for MASQUE dispatch; bigger entries
     /// are dropped instead of truncated.
     masque_recv_capacity: usize,
+    #[cfg(test)]
+    webtransport: Option<webtransport::WebTransport>,
 }
 
 /// Stream state tracking
@@ -120,6 +124,15 @@ impl Connection {
         conn: &mut super::super::Connection,
         config: &Config,
     ) -> Result<Self, Error> {
+        let mut h3_conn = Self::new(conn, config)?;
+        // Try to emit the mandatory control-stream prologue immediately. A connection can be
+        // constructed before peer flow-control limits are available, so a flow-control refusal
+        // is deferred to the first operation that can make progress rather than failing setup.
+        h3_conn.init_control_stream(conn)?;
+        Ok(h3_conn)
+    }
+
+    fn new(conn: &super::super::Connection, config: &Config) -> Result<Self, Error> {
         // Validate config limits for HTTP/3 compliance and safety.
         // A zero field-section limit is unusable. Every locally advertised setting is bounded
         // before it reaches QPACK state or the wire so an unchecked public setter cannot create
@@ -132,7 +145,7 @@ impl Connection {
             return Err(Error::ExcessiveLoad);
         }
         let masque_buffer_len = conn.max_recv_udp_payload_size().clamp(1, MAX_QUIC_DATAGRAM_SIZE);
-        let mut h3_conn = Self {
+        Ok(Self {
             is_server: conn.is_server(),
             config: config.clone(),
             next_stream_id: if conn.is_server() { 1 } else { 0 },
@@ -160,13 +173,9 @@ impl Connection {
             stream_recv_buffer: vec![0u8; STREAM_RECV_BUFFER_SIZE],
             masque_recv_entry: None,
             masque_recv_capacity: masque_buffer_len,
-        };
-
-        // Try to emit the mandatory control-stream prologue immediately. A connection can be
-        // constructed before peer flow-control limits are available, so a flow-control refusal
-        // is deferred to the first operation that can make progress rather than failing setup.
-        h3_conn.init_control_stream(conn)?;
-        Ok(h3_conn)
+            #[cfg(test)]
+            webtransport: None,
+        })
     }
 
     /// Set the persona index policy (header names that should be prioritised).
@@ -202,6 +211,8 @@ impl Connection {
             Self::encode_varint(SETTINGS_ENABLE_CONNECT_PROTOCOL, &mut settings_payload);
             Self::encode_varint(1, &mut settings_payload);
         }
+        #[cfg(test)]
+        self.append_webtransport_settings(&mut settings_payload);
 
         let mut prologue = Vec::with_capacity(settings_payload.len() + 4);
         Self::encode_varint(0, &mut prologue); // H3 control stream type
@@ -486,6 +497,8 @@ impl Connection {
             stream.sent_bytes = stream.sent_bytes.saturating_add(sent);
             stream.fin_sent = fin;
         }
+        #[cfg(test)]
+        self.settle_webtransport_session(stream_id, headers)?;
         crate::optimize::telemetry::H3_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::optimize::telemetry::H3_HEADERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if fin {
@@ -631,6 +644,8 @@ impl Connection {
             .iter()
             .filter_map(|(id, st)| {
                 let pending_event = self.pending_events.iter().any(|(event_id, _)| event_id == id);
+                #[cfg(test)]
+                let pending_event = pending_event || self.webtransport_stream_is_pending(*id);
                 if st.fin_received && st.body_buffer.is_empty() && !pending_event {
                     Some(*id)
                 } else {
@@ -642,6 +657,8 @@ impl Connection {
             self.streams.remove(&id);
             self.finished_streams.remove(&id);
             self.masque_flow.remove(&id);
+            #[cfg(test)]
+            self.forget_webtransport_stream(id);
             if self.peer_request_stream_id == Some(id) {
                 self.peer_request_stream_id = None;
             }

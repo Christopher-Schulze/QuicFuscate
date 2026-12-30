@@ -1,0 +1,459 @@
+use super::super::webtransport::*;
+use super::*;
+use crate::transport::connection::{bench_paired_1rtt_connections, BenchConnectionPair};
+use crate::transport::Connection as Transport;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Client,
+    Server,
+}
+
+/// Two HTTP/3 endpoints that exchange real encrypted packets.
+struct Pair {
+    client: Transport,
+    server: Transport,
+    recv_info: crate::transport::RecvInfo,
+    client_h3: Connection,
+    server_h3: Connection,
+}
+
+impl Pair {
+    /// Connect both endpoints and exchange their settings.
+    fn new(client_offers: bool, server_offers: bool) -> Self {
+        let BenchConnectionPair { mut client, mut server, recv_info } =
+            bench_paired_1rtt_connections();
+        let config = must_succeed(Config::new());
+        let endpoint = |transport: &mut Transport, offers: bool| {
+            must_succeed(if offers {
+                Connection::with_webtransport(transport, &config)
+            } else {
+                Connection::with_transport(transport, &config)
+            })
+        };
+        let client_h3 = endpoint(&mut client, client_offers);
+        let server_h3 = endpoint(&mut server, server_offers);
+        let mut pair = Self { client, server, recv_info, client_h3, server_h3 };
+        assert!(pair.exchange().is_empty(), "settings publish no event");
+        assert!(pair.client_h3.peer_settings.is_some());
+        assert!(pair.server_h3.peer_settings.is_some());
+        pair
+    }
+
+    fn with_session() -> (Self, u64) {
+        let mut pair = Self::new(true, true);
+        assert!(pair.client_h3.peer_supports_webtransport());
+        assert!(pair.server_h3.peer_supports_webtransport());
+        let session_id = pair.request_session();
+        pair.accept_session(session_id);
+        (pair, session_id)
+    }
+
+    fn request_session(&mut self) -> u64 {
+        let session_id = must_succeed(self.client_h3.open_webtransport_session(
+            &mut self.client,
+            "vpn.example.com",
+            "/assets/wt/session",
+        ));
+        let events = self.exchange();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [(Side::Server, stream_id, Event::Headers { list, .. })]
+                    if *stream_id == session_id
+                        && list.iter().any(|header| header.name() == b":protocol"
+                            && header.value() == b"webtransport-h3")
+            ),
+            "the CONNECT request must reach the server: {events:?}"
+        );
+        assert!(self.server_h3.webtransport_session_pending(session_id));
+        assert!(self.client_h3.webtransport_session_pending(session_id));
+        session_id
+    }
+
+    fn accept_session(&mut self, session_id: u64) {
+        must_succeed(self.server_h3.accept_webtransport_session(&mut self.server, session_id));
+        let events = self.exchange();
+        assert!(
+            events.iter().any(|(side, stream_id, event)| *side == Side::Client
+                && *stream_id == session_id
+                && matches!(event, Event::Headers { list, .. }
+                    if list.iter().any(|header| header.name() == b":status"
+                        && header.value() == b"200"))),
+            "the response must reach the client: {events:?}"
+        );
+        assert!(self.client_h3.webtransport_session_established(session_id));
+        assert!(self.server_h3.webtransport_session_established(session_id));
+    }
+
+    fn send(&mut self, side: Side, session_id: u64, kind: StreamKind, data: &[u8]) -> u64 {
+        let (h3, transport) = match side {
+            Side::Client => (&mut self.client_h3, &mut self.client),
+            Side::Server => (&mut self.server_h3, &mut self.server),
+        };
+        must_succeed(h3.send_webtransport_stream(transport, session_id, kind, data, true))
+    }
+
+    /// Send raw bytes on a client stream, below HTTP/3.
+    fn send_raw(&mut self, stream_id: u64, parts: &[&[u8]], fin: bool) {
+        must_succeed(self.client.stream_send(stream_id, &parts.concat(), fin));
+    }
+
+    fn body(&mut self, side: Side, stream_id: u64) -> Vec<u8> {
+        let (h3, transport) = match side {
+            Side::Client => (&mut self.client_h3, &mut self.client),
+            Side::Server => (&mut self.server_h3, &mut self.server),
+        };
+        let mut body = [0u8; 64];
+        let read = must_succeed(h3.recv_body(transport, stream_id, &mut body));
+        body[..read].to_vec()
+    }
+
+    fn try_exchange(&mut self) -> Result<Vec<(Side, u64, Event)>, Error> {
+        let mut events = Vec::new();
+        let mut packet = [0u8; 2048];
+        for _ in 0..16 {
+            let progress = pump_paired_1rtt_once(
+                &mut self.client,
+                &mut self.server,
+                &self.recv_info,
+                &mut packet,
+            );
+            for (side, h3, transport) in [
+                (Side::Client, &mut self.client_h3, &mut self.client),
+                (Side::Server, &mut self.server_h3, &mut self.server),
+            ] {
+                loop {
+                    match h3.poll(transport) {
+                        Ok(Some((stream_id, event))) => events.push((side, stream_id, event)),
+                        Ok(None) | Err(Error::Done) => break,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        Ok(events)
+    }
+
+    fn exchange(&mut self) -> Vec<(Side, u64, Event)> {
+        must_succeed(self.try_exchange())
+    }
+}
+
+fn varints(values: &[u64]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for value in values {
+        Connection::encode_varint(*value, &mut encoded);
+    }
+    encoded
+}
+
+fn has_data(events: &[(Side, u64, Event)], side: Side, stream_id: u64) -> bool {
+    events
+        .iter()
+        .any(|(at, id, event)| *at == side && *id == stream_id && matches!(event, Event::Data))
+}
+
+#[test]
+fn settings_parse_current_webtransport_draft_contract() {
+    let payload = varints(&[
+        SETTINGS_ENABLE_CONNECT_PROTOCOL,
+        1,
+        SETTINGS_H3_DATAGRAM,
+        1,
+        SETTINGS_WT_ENABLED,
+        1,
+        SETTINGS_WT_INITIAL_MAX_STREAMS_UNI,
+        LOCAL_CREDIT.unidirectional_streams,
+        SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI,
+        LOCAL_CREDIT.bidirectional_streams,
+        SETTINGS_WT_INITIAL_MAX_DATA,
+        LOCAL_CREDIT.data_bytes,
+    ]);
+    must_succeed(Connection::parse_settings_payload(&payload));
+    let peer = must_succeed(Connection::parse_webtransport_settings(&payload));
+    assert!(peer.connect_protocol);
+    assert!(peer.h3_datagram);
+    assert!(peer.enabled);
+    assert_eq!(peer.credit, LOCAL_CREDIT);
+
+    for invalid in [
+        [SETTINGS_WT_ENABLED, 2],
+        [SETTINGS_WT_INITIAL_MAX_STREAMS_UNI, (1 << 60) + 1],
+        [SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI, (1 << 60) + 1],
+    ] {
+        assert!(matches!(
+            Connection::parse_webtransport_settings(&varints(&invalid)),
+            Err(Error::SettingsError)
+        ));
+    }
+}
+
+#[test]
+fn every_missing_capability_of_the_peer_prevents_a_session() {
+    let complete = [
+        [SETTINGS_ENABLE_CONNECT_PROTOCOL, 1],
+        [SETTINGS_H3_DATAGRAM, 1],
+        [SETTINGS_WT_ENABLED, 1],
+        [SETTINGS_WT_INITIAL_MAX_STREAMS_UNI, 1],
+        [SETTINGS_WT_INITIAL_MAX_STREAMS_BIDI, 1],
+        [SETTINGS_WT_INITIAL_MAX_DATA, 1],
+    ];
+    let mut pair = Pair::new(true, true);
+    let mut supports = |settings: &[[u64; 2]]| {
+        let payload = varints(&settings.concat());
+        [&mut pair.client_h3, &mut pair.server_h3].map(|h3| {
+            must_succeed(h3.record_webtransport_settings(&payload));
+            h3.peer_supports_webtransport()
+        })
+    };
+    assert_eq!(supports(&complete), [true, true]);
+    for missing in 0..complete.len() {
+        let mut settings = complete.to_vec();
+        settings.remove(missing);
+        // Only a server offers extended CONNECT, so a server does not ask for it.
+        assert_eq!(
+            supports(&settings),
+            [false, missing == 0],
+            "without {:#x}",
+            complete[missing][0]
+        );
+        settings.push([complete[missing][0], 0]);
+        assert_eq!(supports(&settings), [false, missing == 0], "with a zero value");
+    }
+}
+
+#[test]
+fn webtransport_cover_session_requires_negotiated_peer_settings() {
+    let mut conn = make_conn();
+    let config = must_succeed(Config::new());
+    let mut h3 = must_succeed(Connection::with_webtransport(&mut conn, &config));
+    let next_stream_id = h3.next_stream_id;
+    assert!(matches!(
+        h3.open_webtransport_session(&mut conn, "vpn.example.com", "/assets/wt/session"),
+        Err(Error::SettingsError)
+    ));
+    assert_eq!(h3.webtransport_session_count(), 0);
+    assert_eq!(h3.next_stream_id, next_stream_id, "a refused attempt sends nothing");
+
+    // The settings of a peer without the extension do not help either.
+    let mut pair = Pair::new(true, false);
+    assert!(matches!(
+        pair.client_h3.open_webtransport_session(&mut pair.client, "vpn.example.com", "/wt"),
+        Err(Error::SettingsError)
+    ));
+    assert!(pair.exchange().is_empty());
+}
+
+#[test]
+fn webtransport_unidirectional_payload_is_not_parsed_as_h3_frames() {
+    let (mut pair, session_id) = Pair::with_session();
+    let stream_id =
+        pair.send(Side::Client, session_id, StreamKind::Unidirectional, b"raw-webtransport");
+    let events = pair.exchange();
+    assert!(has_data(&events, Side::Server, stream_id), "raw data must publish an event");
+    assert_eq!(pair.server_h3.webtransport_session_of(stream_id), Some(session_id));
+    assert_eq!(pair.body(Side::Server, stream_id), b"raw-webtransport");
+}
+
+#[test]
+fn webtransport_payload_waits_for_its_established_session() {
+    let mut pair = Pair::new(true, true);
+    let session_id = pair.request_session();
+    let stream_id = pair.client_h3.next_uni_stream_id;
+    let prefix = varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id]);
+    pair.send_raw(stream_id, &[&prefix, b"buffered"], true);
+    assert!(pair.exchange().is_empty(), "data of a pending session is held back");
+    assert!(pair.server_h3.webtransport_stream_is_pending(stream_id));
+
+    must_succeed(pair.server_h3.accept_webtransport_session(&mut pair.server, session_id));
+    let events = pair.exchange();
+    let published: Vec<&Event> = events
+        .iter()
+        .filter(|(side, id, _)| *side == Side::Server && *id == stream_id)
+        .map(|(_, _, event)| event)
+        .collect();
+    assert!(matches!(published.as_slice(), [Event::Data, Event::Finished]), "{published:?}");
+    assert!(!pair.server_h3.webtransport_stream_is_pending(stream_id));
+    assert_eq!(pair.body(Side::Server, stream_id), b"buffered");
+}
+
+#[test]
+fn webtransport_bidirectional_streams_roundtrip_from_both_endpoints() {
+    let (mut pair, session_id) = Pair::with_session();
+    let from_client =
+        pair.send(Side::Client, session_id, StreamKind::Bidirectional, b"client-bidi");
+    let from_server =
+        pair.send(Side::Server, session_id, StreamKind::Bidirectional, b"server-bidi");
+    let events = pair.exchange();
+    assert!(has_data(&events, Side::Server, from_client));
+    assert!(has_data(&events, Side::Client, from_server));
+    assert_eq!(pair.body(Side::Server, from_client), b"client-bidi");
+    assert_eq!(pair.body(Side::Client, from_server), b"server-bidi");
+}
+
+#[test]
+fn webtransport_bidirectional_prefix_retains_fragment_boundaries() {
+    for kind in [StreamKind::Bidirectional, StreamKind::Unidirectional] {
+        let (mut pair, session_id) = Pair::with_session();
+        let (stream_id, signal) = match kind {
+            StreamKind::Bidirectional => (pair.client_h3.next_stream_id, BIDIRECTIONAL_SIGNAL),
+            StreamKind::Unidirectional => {
+                (pair.client_h3.next_uni_stream_id, UNIDIRECTIONAL_STREAM_TYPE)
+            }
+        };
+        let prefix = varints(&[signal, session_id]);
+        for (index, byte) in prefix.iter().enumerate() {
+            pair.send_raw(stream_id, &[&[*byte]], false);
+            assert!(pair.exchange().is_empty());
+            if index + 1 < prefix.len() {
+                assert_eq!(
+                    pair.server_h3.streams.get(&stream_id).map(|stream| &stream.frame_buffer[..]),
+                    Some(&prefix[..=index]),
+                    "an incomplete prefix is kept"
+                );
+            }
+        }
+        pair.send_raw(stream_id, &[b"fragmented"], true);
+        assert!(has_data(&pair.exchange(), Side::Server, stream_id));
+        assert_eq!(pair.body(Side::Server, stream_id), b"fragmented");
+    }
+}
+
+#[test]
+fn webtransport_streams_reject_unnegotiated_and_unknown_sessions() {
+    let prefix = varints(&[BIDIRECTIONAL_SIGNAL, 0]);
+    // The peer never offered the extension.
+    let mut pair = Pair::new(false, true);
+    pair.send_raw(0, &[&prefix], false);
+    assert!(matches!(pair.try_exchange(), Err(Error::SettingsError)));
+
+    // Both offer it, but the session does not exist.
+    let mut pair = Pair::new(true, true);
+    pair.send_raw(0, &[&prefix], false);
+    assert!(matches!(pair.try_exchange(), Err(Error::IdError)));
+}
+
+#[test]
+fn webtransport_stream_limits_and_duplicate_acceptance_fail_closed() {
+    let (mut pair, session_id) = Pair::with_session();
+    assert!(matches!(
+        pair.server_h3.accept_webtransport_session(&mut pair.server, session_id),
+        Err(Error::FrameUnexpected)
+    ));
+    for kind in [StreamKind::Bidirectional, StreamKind::Unidirectional] {
+        for _ in 0..4 {
+            pair.send(Side::Client, session_id, kind, &[]);
+        }
+        assert!(matches!(
+            pair.client_h3.send_webtransport_stream(&mut pair.client, session_id, kind, &[], true),
+            Err(Error::ExcessiveLoad)
+        ));
+    }
+    pair.exchange();
+
+    // A peer that ignores its limit is refused by the receiver as well.
+    let stream_id = pair.client_h3.next_uni_stream_id;
+    pair.send_raw(stream_id, &[&varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id])], false);
+    assert!(matches!(pair.try_exchange(), Err(Error::ExcessiveLoad)));
+}
+
+#[test]
+fn a_refused_or_reset_session_takes_its_streams_with_it() {
+    // Refused by the server.
+    let mut pair = Pair::new(true, true);
+    let session_id = pair.request_session();
+    let stream_id = pair.client_h3.next_uni_stream_id;
+    let prefix = varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id]);
+    pair.send_raw(stream_id, &[&prefix, b"early"], true);
+    pair.exchange();
+    assert!(pair.server_h3.webtransport_stream_is_pending(stream_id));
+    let refusal = [Header::new(b":status", b"403")];
+    must_succeed(pair.server_h3.send_response(&mut pair.server, session_id, &refusal, true));
+    pair.exchange();
+    for h3 in [&pair.client_h3, &pair.server_h3] {
+        assert_eq!(h3.webtransport_session_count(), 0);
+        assert_eq!(h3.webtransport_session_of(stream_id), None);
+    }
+    assert!(!pair.server_h3.webtransport_stream_is_pending(stream_id));
+    assert!(!pair.server_h3.streams.contains_key(&stream_id));
+    assert!(pair
+        .client_h3
+        .send_webtransport_stream(
+            &mut pair.client,
+            session_id,
+            StreamKind::Unidirectional,
+            b"late",
+            true
+        )
+        .is_err());
+
+    // Reset by the client after the server stopped it.
+    let (mut pair, session_id) = Pair::with_session();
+    let stream_id = pair.send(Side::Client, session_id, StreamKind::Unidirectional, b"data");
+    pair.exchange();
+    assert_eq!(pair.server_h3.webtransport_session_of(stream_id), Some(session_id));
+    must_succeed(pair.client.on_stop_sending(session_id, 7));
+    let events = pair.exchange();
+    assert!(events.iter().any(|(side, id, event)| *side == Side::Server
+        && *id == session_id
+        && matches!(event, Event::Reset(7))));
+    assert_eq!(pair.server_h3.webtransport_session_count(), 0);
+    assert!(!pair.server_h3.streams.contains_key(&stream_id));
+}
+
+#[test]
+fn the_stream_signal_is_an_error_anywhere_but_at_the_start() {
+    let (mut pair, session_id) = Pair::with_session();
+    let frame = varints(&[BIDIRECTIONAL_SIGNAL, 0]);
+    pair.send_raw(session_id, &[&frame], false);
+    assert!(matches!(pair.try_exchange(), Err(Error::FrameError)));
+}
+
+/// `with_transport` is the only constructor outside of tests. A peer that offers and
+/// uses WebTransport gets nothing from it, and ordinary requests keep working.
+#[test]
+fn a_product_endpoint_neither_offers_nor_accepts_webtransport() {
+    let mut pair = Pair::new(true, false);
+    assert!(!pair.client_h3.peer_supports_webtransport(), "nothing is advertised");
+    assert!(pair.server_h3.webtransport.is_none());
+
+    let connect = [
+        Header::new(b":method", b"CONNECT"),
+        Header::new(b":protocol", b"webtransport-h3"),
+        Header::new(b":scheme", b"https"),
+        Header::new(b":authority", b"vpn.example.com"),
+        Header::new(b":path", b"/wt"),
+    ];
+    let session_id = must_succeed(pair.client_h3.send_request(&mut pair.client, &connect, false));
+    let unidirectional = pair.client_h3.next_uni_stream_id;
+    let bidirectional = pair.client_h3.next_stream_id;
+    pair.send_raw(
+        unidirectional,
+        &[&varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id]), b"data"],
+        false,
+    );
+    pair.send_raw(bidirectional, &[&varints(&[BIDIRECTIONAL_SIGNAL, session_id])], false);
+    let events = pair.exchange();
+    assert!(
+        matches!(events.as_slice(), [(Side::Server, id, Event::Headers { .. })] if *id == session_id),
+        "only the request itself is visible, and nobody answers it: {events:?}"
+    );
+    assert_eq!(pair.server_h3.webtransport_session_count(), 0);
+    assert!(pair.server_h3.accept_webtransport_session(&mut pair.server, session_id).is_err());
+
+    pair.client_h3.next_stream_id = bidirectional + 4;
+    let request = [
+        Header::new(b":method", b"GET"),
+        Header::new(b":scheme", b"https"),
+        Header::new(b":authority", b"vpn.example.com"),
+        Header::new(b":path", b"/"),
+    ];
+    let request_id = must_succeed(pair.client_h3.send_request(&mut pair.client, &request, true));
+    assert!(pair.exchange().iter().any(|(side, id, event)| *side == Side::Server
+        && *id == request_id
+        && matches!(event, Event::Headers { .. })));
+}

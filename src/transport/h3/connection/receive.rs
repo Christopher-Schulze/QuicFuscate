@@ -163,6 +163,10 @@ impl Connection {
             return Ok(());
         }
         let received = &recv_buffer[..len];
+        #[cfg(test)]
+        if self.webtransport_session_of(stream_id).is_some() {
+            return self.receive_webtransport_data(stream_id, received, fin);
+        }
         let existing_type = self.streams.get(&stream_id).map(|stream| stream._stream_type);
         match existing_type {
             Some(StreamType::UnknownUnidirectional) => {
@@ -232,6 +236,14 @@ impl Connection {
             stream.frame_buffer.extend_from_slice(received);
             std::mem::take(&mut stream.frame_buffer)
         };
+
+        #[cfg(test)]
+        if self.streams.get(&stream_id).is_some_and(|stream| {
+            matches!(stream._stream_type, StreamType::Unidirectional | StreamType::Bidirectional)
+        }) && self.claim_webtransport_stream(stream_id, &buffered, fin)?
+        {
+            return Ok(());
+        }
 
         if !is_unidirectional
             && self
@@ -337,6 +349,10 @@ impl Connection {
                 .get(&stream_id)
                 .map(|stream| stream.receive_message_state)
                 .ok_or(Error::IdError)?;
+            #[cfg(test)]
+            if self.webtransport.is_some() && frame_type == webtransport::BIDIRECTIONAL_SIGNAL {
+                return Err(Error::FrameError);
+            }
             Self::validate_frame_placement(
                 conn,
                 stream_type,
@@ -389,6 +405,8 @@ impl Connection {
                         }
                     };
                     self.flush_qpack_decoder_instructions(conn)?;
+                    #[cfg(test)]
+                    self.track_received_webtransport_headers(stream_id, &headers)?;
                     let current_stream_type = self
                         .streams
                         .get(&stream_id)
@@ -432,6 +450,8 @@ impl Connection {
                         settings.blocked_streams,
                     )?;
                     self.peer_settings = Some(settings);
+                    #[cfg(test)]
+                    self.record_webtransport_settings(frame_data)?;
                     if let Some(stream) = self.streams.get_mut(&stream_id) {
                         stream.settings_received = true;
                     }

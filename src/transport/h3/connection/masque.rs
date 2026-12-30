@@ -16,6 +16,8 @@ impl Connection {
             self.streams.remove(&stream_id);
             self.finished_streams.remove(&stream_id);
             self.masque_flow.remove(&stream_id);
+            #[cfg(test)]
+            self.forget_webtransport_stream(stream_id);
             if self.peer_request_stream_id == Some(stream_id) {
                 self.peer_request_stream_id = None;
             }
@@ -257,7 +259,7 @@ impl Connection {
         })
     }
 
-    fn unique_header_value<'a>(
+    pub(super) fn unique_header_value<'a>(
         headers: &'a [Header],
         name: &[u8],
     ) -> Result<Option<&'a [u8]>, Error> {
