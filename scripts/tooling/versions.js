@@ -11,13 +11,35 @@ export function toolVersions(root = REPO_ROOT) {
   return Object.fromEntries([...text.matchAll(/^([A-Z_]+)="([^"]+)"$/gm)].map(([, name, value]) => [name, value]));
 }
 
+/** GitHub reports a broken workflow only after the push. @param {string} text @returns {string | null} */
+export function workflowProblem(text) {
+  /** @type {{ jobs?: Record<string, { needs?: string | string[], steps?: unknown[], uses?: string }> }} */
+  let workflow;
+  try {
+    workflow = /** @type {any} */ (Bun.YAML.parse(text));
+  } catch (error) {
+    return `is not valid YAML: ${error instanceof Error ? error.message : error}`;
+  }
+  const jobs = workflow?.jobs ?? {};
+  if (Object.keys(jobs).length === 0) return "has no jobs";
+  for (const [name, { needs = [], steps, uses }] of Object.entries(jobs)) {
+    if (!steps?.length && !uses) return `job ${name} has no steps`;
+    const missing = [needs].flat().find((job) => !Object.hasOwn(jobs, job));
+    if (missing) return `job ${name} needs the unknown job ${missing}`;
+  }
+  return null;
+}
+
 /** @param {string} root */
 export function checkVersions(root) {
   const versions = toolVersions(root);
   const problems = staleToolPins(versions);
   const workflows = readdirSync(join(root, ".github/workflows")).filter((file) => file.endsWith(".yml"));
   for (const file of workflows) {
-    readFileSync(join(root, ".github/workflows", file), "utf8").split("\n").forEach((line, index) => {
+    const text = readFileSync(join(root, ".github/workflows", file), "utf8");
+    const broken = workflowProblem(text);
+    if (broken) problems.push(`.github/workflows/${file} ${broken}`);
+    text.split("\n").forEach((line, index) => {
       const at = `.github/workflows/${file}:${index + 1}`;
       if (/^\s*#/.test(line)) return;
       const bun = /bun-version:\s*"?([^"\s]+)/.exec(line)?.[1];

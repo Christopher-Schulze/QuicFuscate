@@ -47,6 +47,14 @@ test("untracked files enter the local diff and invalid bases never produce an em
     copyFileSync(join(REPO_ROOT, simd), join(root, simd));
     expect(changedPaths(root, empty.stdout.toString().trim())).toEqual([simd]);
     expect(changedPaths(root, "--quiet")).toBeNull();
+    // Two commits without a common ancestor, as in the shallow checkout of a pull request.
+    /** @param {string[]} args */
+    const git = (...args) => Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: root }).stdout.toString().trim();
+    const base = git("commit-tree", empty.stdout.toString().trim(), "-m", "base");
+    git("add", "-A");
+    git("commit", "-q", "-m", "unrelated");
+    expect(git("merge-base", base, "HEAD")).toBe("");
+    expect(changedPaths(root, base)).toEqual([simd]);
     expect(changedPaths(root, "0".repeat(40))).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });

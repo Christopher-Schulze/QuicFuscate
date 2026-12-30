@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { changedSince, lastGreenCommit, selectLanes } from "./ci-scope.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
@@ -21,6 +21,29 @@ test("runs a lane only when one of its inputs changed", () => {
 test("shared, unknown and undecidable changes run everything", () => {
   expect(selectLanes(null)).toEqual(both);
   for (const path of ["Cargo.toml#version", ".github/workflows/ci.yml", "scripts/tooling/ci-scope.js", "new-area/file.txt"]) expect(selectLanes([path])).toEqual(both);
+});
+
+test("every Cargo target selects Rust, wherever its source lives", () => {
+  /** @typedef {{ path?: string }} Target */
+  const manifest = /** @type {Record<string, Target[] | undefined>} */ (Bun.TOML.parse(readFileSync(join(REPO_ROOT, "Cargo.toml"), "utf8")));
+  const sources = ["bin", "bench", "test", "example"].flatMap((kind) => manifest[kind] ?? []).flatMap(({ path }) => path ?? []);
+  expect(sources.length).toBeGreaterThan(30);
+  expect(sources.filter((path) => !selectLanes([path]).rust)).toEqual([]);
+});
+
+test("every file a frontend imports from elsewhere selects the frontends", () => {
+  const files = gitPaths(REPO_ROOT, ["ls-files"]);
+  const tracked = new Set(files);
+  const imported = new Set();
+  for (const file of files.filter((path) => /\.(?:svelte|ts|js|css|html)$/.test(path) && selectLanes([path]).frontend && !selectLanes([path]).rust)) {
+    for (const [, target] of readFileSync(join(REPO_ROOT, file), "utf8").matchAll(/["'(]((?:\.\.\/)+[^"'()?\s]+)["')?]/g)) {
+      const path = normalize(join(dirname(file), target));
+      if (tracked.has(path)) imported.add(path);
+    }
+  }
+  expect(imported.has("assets/logo/QuicFuscate_clean.png")).toBe(true);
+  // Only the version line of Cargo.toml reaches a frontend.
+  expect([...imported].filter((path) => path !== "Cargo.toml" && !selectLanes([path]).frontend)).toEqual([]);
 });
 
 test("every area of the repository is assigned on purpose", () => {

@@ -45,16 +45,16 @@ export function affectedPackages(paths) {
 }
 
 /** A missing comparison base means unknown impact. A missing repository is an error.
- * @param {string} root @param {string} [base] @param {boolean} [pullRequest]
+ * Two trees are compared, so a shallow checkout without a common ancestor works as well.
+ * @param {string} root @param {string} [base]
  */
-export function changedPaths(root, base, pullRequest = false) {
+export function changedPaths(root, base) {
   if (!existsSync(join(root, ".git"))) throw new CheckFailure(["Automatic selection requires a Git checkout. Use test integration <target> or test workspace for a source archive."]);
   if (base !== undefined && (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(base) || /^0+$/.test(base))) return null;
   const added = gitPaths(root, ["ls-files", "-o", "--exclude-standard"]);
-  const comparison = base && pullRequest ? `${base}...HEAD` : base ?? "origin/main";
   try {
     // Both halves of a rename matter, including a move out of the test tree.
-    return [...new Set([...gitPaths(root, ["diff", "--no-renames", "--name-only", comparison]), ...added])];
+    return [...new Set([...gitPaths(root, ["diff", "--no-renames", "--name-only", base ?? "origin/main"]), ...added])];
   } catch (error) {
     console.warn(String(error));
     return null;
@@ -225,7 +225,7 @@ export async function runRustTests(args) {
   }
   if (scope === "changed-integrations") {
     if (filters.length > 1) throw new UsageError("Usage: bun scripts/qf.js test changed-integrations [BASE_SHA]");
-    const paths = changedPaths(REPO_ROOT, filters[0] ?? (process.env.CI ? "" : undefined), process.env.GITHUB_EVENT_NAME === "pull_request");
+    const paths = changedPaths(REPO_ROOT, filters[0] ?? (process.env.CI ? "" : undefined));
     if (paths === null) console.warn("Base unavailable: selecting all Rust integration targets");
     return runAffectedIntegrations(paths);
   }

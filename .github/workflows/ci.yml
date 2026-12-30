@@ -17,6 +17,10 @@ permissions:
   # Find the last green run to compare with.
   actions: read
 
+env:
+  # CPU time and peak memory of every heavy command.
+  QF_RESOURCE_USAGE: "1"
+
 jobs:
   # Always runs, in seconds. The two lanes behind it run only when their inputs changed since the last green run.
   tooling:
@@ -86,6 +90,10 @@ jobs:
           [ -z "$BASE_SHA" ] || git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
           bun scripts/qf.js test changed-integrations "$BASE_SHA"
 
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
+
   frontend:
     needs: tooling
     if: ${{ needs.tooling.outputs.frontend == 'true' }}
@@ -107,3 +115,7 @@ jobs:
           (cd apps/svelte-admin && bun run check && bun run test:unit)
           (cd apps/svelte-desktop && bun run check && bun run test:unit)
           (cd packages/ui && bun run test)
+
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
