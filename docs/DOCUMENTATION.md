@@ -3392,6 +3392,10 @@ bun scripts/qf.js help
 - Criterion stores each run separately under `target/bench-results/<name>/run-*`. Other tooling output uses `scripts/out/`.
 - Tests of the tooling itself: `bun test scripts/tooling`.
 
+`bun scripts/qf.js measure <command>` runs any command and reports CPU time, elapsed time and the peak memory of its whole process tree. `QF_MEASURE=1` does the same for every `qf.js` command, as in the workflows. Memory is the sum of the resident memory, sampled twice per second.
+
+The unit tests of each frontend share one jsdom window. `scripts/tests/frontend/fresh-file.ts` restores listeners, globals, the document, storage and modules before every test file.
+
 The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client processes in private network namespaces. It needs Linux and root and leaves no state on the host.
 
 ### Continuous Integration
@@ -3399,7 +3403,7 @@ The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client p
 | Workflow | Trigger | Content |
 |---|---|---|
 | `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, library tests and affected integrations, and the frontend type checks and unit tests, only when their inputs changed since the last green run |
-| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, everything that needs macOS in one job, browser tests with bundle sizes, dependency and capture checks |
+| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, browser tests with bundle sizes, dependency and capture checks. Everything that needs macOS runs in one job, only before a release or with the input `macos` |
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |
 | `release.yml` | tag `v*`, manual | version and dependency checks, server bundles for x86_64 and ARM64, signed desktop bundles for macOS, Linux and Windows |

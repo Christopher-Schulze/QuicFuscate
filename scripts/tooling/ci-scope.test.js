@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { join, posix } from "node:path";
 import { changedSince, lastGreenCommit, selectLanes } from "./ci-scope.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
@@ -37,7 +37,7 @@ test("every file a frontend imports from elsewhere selects the frontends", () =>
   const imported = new Set();
   for (const file of files.filter((path) => /\.(?:svelte|ts|js|css|html)$/.test(path) && selectLanes([path]).frontend && !selectLanes([path]).rust)) {
     for (const [, target] of readFileSync(join(REPO_ROOT, file), "utf8").matchAll(/["'(]((?:\.\.\/)+[^"'()?\s]+)["')?]/g)) {
-      const path = normalize(join(dirname(file), target));
+      const path = posix.normalize(posix.join(posix.dirname(file), target));
       if (tracked.has(path)) imported.add(path);
     }
   }

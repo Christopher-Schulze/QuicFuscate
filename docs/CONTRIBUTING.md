@@ -54,6 +54,7 @@ bun scripts/qf.js test qf-fec   # one package, optionally with a test name filte
 bun scripts/qf.js test integration rt-simd-selfcheck  # a named Cargo integration target
 bun scripts/qf.js test changed-integrations HEAD_SHA # integration changes against a full commit ID
 bun scripts/qf.js test all      # workspace, extra feature targets and desktop host
+bun scripts/qf.js test frontend # type checks and unit tests of both Svelte apps and the shared UI
 bun scripts/qf.js lint          # formatting and strict Clippy
 ```
 Build with `cargo build`. Use `--release` only for benchmarks and releases.

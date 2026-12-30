@@ -455,9 +455,9 @@ Every push and pull request to `main` runs short Linux jobs (`.github/workflows/
 - Rust: format, strict Clippy and all library tests
 - Frontend: type checks and unit tests of both Svelte apps and the shared UI
 
-`.github/workflows/full.yml` runs everything else: all features, macOS, real VPN tunnels in network namespaces, the installed systemd service, `io_uring`, the desktop host, browser tests and bundle sizes. It starts on request, and every release needs it to pass.
+`.github/workflows/full.yml` runs everything else: all features, macOS, real VPN tunnels in network namespaces, the installed systemd service, `io_uring`, the desktop host, browser tests and bundle sizes. It starts on request, and every release needs it to pass. The macOS part runs only before a release or when it is selected (`gh workflow run full.yml -f macos=true`).
 
-`bun scripts/qf.js test`, `lint` and `check` run the same steps locally. Release artifacts are built only for `v*` tags or a manual dispatch.
+`bun scripts/qf.js test`, `test frontend`, `lint` and `check` run the same steps locally. Release artifacts are built only for `v*` tags or a manual dispatch.
 
 ## Releases
 

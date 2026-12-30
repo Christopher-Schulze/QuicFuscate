@@ -5,6 +5,7 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import { configDefaults, defineConfig } from "vitest/config";
 
+import { directIcons } from "../../scripts/tooling/direct-icons.js";
 import kitConfig from "./sveltekit.config.js";
 
 const workspaceRoot = resolve(__dirname, "../..");
@@ -31,7 +32,7 @@ export default defineConfig({
   define: {
     __RELEASE_VERSION__: JSON.stringify(releaseVersion()),
   },
-  plugins: [sveltekit(kitConfig), svelteTesting()],
+  plugins: [directIcons(lucideSveltePath), sveltekit(kitConfig), svelteTesting()],
   resolve: {
     conditions: ["browser"],
     alias: {
@@ -50,10 +51,13 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     pool: "threads",
+    // One jsdom window for all files. fresh-file.ts puts it back before each of them.
+    isolate: false,
     fileParallelism: false,
     maxWorkers: 1,
     testTimeout: 15_000,
     setupFiles: [
+      resolve(workspaceRoot, "scripts/tests/frontend/fresh-file.ts"),
       jestDomVitestPath,
       resolve(desktopUnitTestRoot, "setup.ts"),
     ],
