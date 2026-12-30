@@ -271,8 +271,8 @@ Development focuses on hardening and operational validation across all runtime s
   - `bun scripts/qf.js check` for all fast checks, `check deps` for advisories
 - Native end-to-end proven:
   - `bun scripts/qf.js test tunnel` (Linux network namespaces: dual stack, multihop, FEC, kill switch, DNS, several clients)
-  - `scripts/tests/macos-utun-e2e.sh` (macOS utun client -> Linux exit, authenticated CONNECT-IP)
-  - `scripts/tests/wintun-tunnel-e2e.ps1` (Windows Wintun client -> Linux exit via GitHub runner)
+  - macOS utun with authenticated CONNECT-IP
+  - Windows Wintun
 - Bench-evidenced:
   - `bun scripts/qf.js bench aead`
 - Limits:

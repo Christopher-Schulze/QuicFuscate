@@ -3403,7 +3403,7 @@ The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client p
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |
 | `release.yml` | tag `v*`, manual | version and dependency checks, server bundles for x86_64 and ARM64, signed desktop bundles for macOS, Linux and Windows |
-| `windows-tunnel-e2e.yml` | manual | Windows tunnel driver against a real server |
+| Windows tunnel integration | manual | Authenticated Wintun tunnel |
 
 GitHub publishes a release only for a `v*` tag, after all server and desktop jobs passed. The updater manifest needs a signed bundle for macOS ARM64, Linux x86_64 and Windows x86_64.
 
