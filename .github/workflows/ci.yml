@@ -14,11 +14,17 @@ concurrency:
 
 permissions:
   contents: read
+  # Find the last green run to compare with.
+  actions: read
 
 jobs:
+  # Always runs, in seconds. The two lanes behind it run only when their inputs changed since the last green run.
   tooling:
     timeout-minutes: 5
     runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      frontend: ${{ steps.scope.outputs.frontend }}
     steps:
       - uses: actions/checkout@v7
 
@@ -30,7 +36,15 @@ jobs:
       - name: Check tooling, paths and documentation
         run: bun scripts/qf.js check
 
+      - name: Select the lanes with changed inputs
+        id: scope
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/qf.js ci scope
+
   rust:
+    needs: tooling
+    if: ${{ needs.tooling.outputs.rust == 'true' }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
@@ -64,6 +78,8 @@ jobs:
           bun scripts/qf.js test library
 
   frontend:
+    needs: tooling
+    if: ${{ needs.tooling.outputs.frontend == 'true' }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
