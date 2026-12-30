@@ -602,6 +602,131 @@ fn unmatched_udp_responses_stay_within_the_rejection_budget() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }
 
+fn local_resolver() -> (std::net::UdpSocket, std::net::SocketAddr) {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("resolver bind");
+    socket.set_read_timeout(Some(Duration::from_secs(5))).expect("resolver read timeout");
+    let address = socket.local_addr().expect("resolver address");
+    (socket, address)
+}
+
+fn received_query(resolver: &std::net::UdpSocket) -> (Vec<u8>, std::net::SocketAddr) {
+    let mut buffer = [0u8; 512];
+    let (len, client) = resolver.recv_from(&mut buffer).expect("resolver receives the query");
+    (buffer[..len].to_vec(), client)
+}
+
+#[test]
+fn a_silent_resolver_does_not_keep_the_next_one_from_answering() {
+    let query = make_dns_query_packet("example.com", 1);
+    let answer = response_from_question_packet(&query, DNS_FLAG_QR | DNS_FLAG_RD);
+    let (silent, silent_address) = local_resolver();
+    let (working, working_address) = local_resolver();
+    let expected = answer.clone();
+    let server = std::thread::spawn(move || {
+        let (_, client) = received_query(&working);
+        working.send_to(&answer, client).expect("answer");
+    });
+
+    let started = Instant::now();
+    let response = forward_dns_query_staggered(
+        &query,
+        &[silent_address, working_address],
+        started + Duration::from_secs(5),
+    )
+    .expect("the second resolver answers");
+    server.join().expect("resolver thread");
+
+    assert_eq!(response, expected);
+    assert_eq!(received_query(&silent).0, query, "the first resolver is asked first");
+    assert!(started.elapsed() >= DNS_UPSTREAM_STAGGER, "the first resolver keeps its head start");
+    assert!(started.elapsed() < Duration::from_secs(3), "the deadline is not used up");
+}
+
+#[test]
+fn a_slow_first_resolver_is_still_heard_after_the_next_one_was_asked() {
+    let query = make_dns_query_packet("example.com", 1);
+    let answer = response_from_question_packet(&query, DNS_FLAG_QR | DNS_FLAG_RD);
+    let (slow, slow_address) = local_resolver();
+    let (silent, silent_address) = local_resolver();
+    let expected = answer.clone();
+    let server = std::thread::spawn(move || {
+        let (_, client) = received_query(&slow);
+        received_query(&silent);
+        slow.send_to(&answer, client).expect("late answer");
+    });
+
+    let response = forward_dns_query_staggered(
+        &query,
+        &[slow_address, silent_address],
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("the late answer of the first resolver counts");
+    server.join().expect("resolver thread");
+    assert_eq!(response, expected);
+}
+
+#[test]
+fn a_flooded_port_is_replaced_before_the_next_resolver_is_asked() {
+    let query = make_dns_query_packet("example.com", 1);
+    let answer = response_from_question_packet(&query, DNS_FLAG_QR | DNS_FLAG_RD);
+    let (flooding, flooding_address) = local_resolver();
+    let (working, working_address) = local_resolver();
+    let expected = answer.clone();
+    let mut unmatched = answer.clone();
+    unmatched[0] ^= 0xFF;
+    let server = std::thread::spawn(move || {
+        let (_, flooded_client) = received_query(&flooding);
+        for _ in 0..DNS_MAX_SPOOFED_REJECTIONS {
+            flooding.send_to(&unmatched, flooded_client).expect("unmatched answer");
+        }
+        let (_, client) = received_query(&working);
+        working.send_to(&answer, client).expect("answer");
+        (flooded_client, client)
+    });
+
+    let response = forward_dns_query_staggered(
+        &query,
+        &[flooding_address, working_address],
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("the second resolver answers");
+    let (flooded_client, client) = server.join().expect("resolver thread");
+    assert_eq!(response, expected);
+    assert_ne!(flooded_client.port(), client.port(), "a flooded port must not be reused");
+}
+
+#[test]
+fn an_answer_from_a_resolver_that_was_not_asked_is_ignored() {
+    let query = make_dns_query_packet("example.com", 1);
+    let answer = response_from_question_packet(&query, DNS_FLAG_QR | DNS_FLAG_RD);
+    let (first, first_address) = local_resolver();
+    let (second, second_address) = local_resolver();
+    let (stranger, _) = local_resolver();
+    let server = std::thread::spawn(move || {
+        let (_, client) = received_query(&first);
+        stranger.send_to(&answer, client).expect("foreign answer");
+        received_query(&second);
+    });
+
+    let deadline = Instant::now() + DNS_UPSTREAM_STAGGER * 2;
+    let error = forward_dns_query_staggered(&query, &[first_address, second_address], deadline)
+        .expect_err("only asked resolvers may answer");
+    server.join().expect("both resolvers were asked");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(Instant::now() >= deadline, "all resolvers keep their time until the deadline");
+}
+
+#[test]
+fn a_refusing_resolver_is_reported_at_once() {
+    let query = make_dns_query_packet("example.com", 1);
+    let (closed, closed_address) = local_resolver();
+    drop(closed);
+    let started = Instant::now();
+    forward_dns_query_until(&query, closed_address, started + Duration::from_secs(5))
+        .expect_err("nothing listens on this port");
+    assert!(started.elapsed() < Duration::from_secs(2), "a refusal must not wait for the deadline");
+}
+
 #[test]
 fn expired_dns_deadline_is_rejected_before_socket_wait() {
     let error =

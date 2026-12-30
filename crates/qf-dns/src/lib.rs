@@ -22,9 +22,10 @@ pub mod https_record;
 
 #[cfg(test)]
 use forwarding::{
-    append_bounded_dns_response, parse_canonical_dns_name, receive_dns_response, remaining_until,
+    append_bounded_dns_response, forward_dns_query_staggered, forward_dns_query_until,
+    parse_canonical_dns_name, receive_dns_response, remaining_until,
     resolve_via_dns_upstreams_until, resolve_via_doh_endpoints_until,
-    run_dns_blocking_with_deadline, validate_doh_content_length,
+    run_dns_blocking_with_deadline, validate_doh_content_length, DNS_UPSTREAM_STAGGER,
 };
 pub use forwarding::{
     build_doh_client, build_doh_client_for_endpoints, forward_dns_query, resolve_via_dns_upstreams,
