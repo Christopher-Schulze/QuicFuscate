@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
+      base: ${{ steps.scope.outputs.base }}
       rust: ${{ steps.scope.outputs.rust }}
       frontend: ${{ steps.scope.outputs.frontend }}
     steps:
@@ -51,9 +52,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
-        with:
-          # Include the parent of a push or both parents of a PR merge.
-          fetch-depth: 2
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -82,8 +80,11 @@ jobs:
 
       - name: Test affected Rust integrations
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: bun scripts/qf.js test changed-integrations "$BASE_SHA"
+          # The last green commit. An empty value selects every integration.
+          BASE_SHA: ${{ needs.tooling.outputs.base }}
+        run: |
+          [ -z "$BASE_SHA" ] || git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
+          bun scripts/qf.js test changed-integrations "$BASE_SHA"
 
   frontend:
     needs: tooling

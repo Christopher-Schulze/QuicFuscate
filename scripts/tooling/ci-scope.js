@@ -53,7 +53,7 @@ export async function runCiScope(args) {
   const paths = changedSince(REPO_ROOT, base);
   const lanes = selectLanes(paths);
   console.log(paths ? `${paths.length} paths differ from the last green run ${base}` : "No green run to compare with: every lane runs");
-  const lines = Object.entries(lanes).map(([lane, selected]) => `${lane}=${selected}`).join("\n");
+  const lines = Object.entries({ ...lanes, base: paths ? base : "" }).map(([lane, selected]) => `${lane}=${selected}`).join("\n");
   console.log(lines);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines}\n`);
 }
