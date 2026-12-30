@@ -236,7 +236,8 @@ jobs:
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
   frontend:
     timeout-minutes: 40
-    runs-on: ubuntu-latest
+    # The pinned Playwright has no Chromium for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
