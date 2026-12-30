@@ -524,6 +524,41 @@ mod ca_scope_tests {
     }
 
     #[test]
+    fn native_roots_are_read_once_per_lifetime_and_never_kept_after_a_bad_read() {
+        let hierarchy = crate::pki::generate_hierarchy("example.com", "native-root")
+            .expect("generate native root fixture");
+        let good = || {
+            let mut result = CertificateResult::default();
+            result.certs.push(CertificateDer::from(hierarchy.root_ca.cert_der.clone()));
+            result
+        };
+        let unread = || -> CertificateResult { panic!("the trust store must not be read again") };
+        let start = Instant::now();
+        let cache = NativeRootCache(Mutex::new(None));
+
+        // An empty store falls back to the bundled roots, but the next connection looks again.
+        let fallback = cache.get(start, CertificateResult::default).expect("bundled roots");
+        assert_eq!(fallback.roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());
+        let first = cache.get(start, good).expect("first read");
+        assert_eq!(first.roots.len(), 1);
+
+        let last = start + NATIVE_ROOT_LIFETIME - Duration::from_millis(1);
+        assert!(Arc::ptr_eq(&first, &cache.get(last, unread).expect("shared read")));
+        let renewed = cache.get(start + NATIVE_ROOT_LIFETIME, good).expect("read after expiry");
+        assert!(!Arc::ptr_eq(&first, &renewed));
+
+        // A certificate that rustls refuses fails closed and drops what was kept before.
+        let broken = || {
+            let mut result = CertificateResult::default();
+            result.certs.push(CertificateDer::from(b"not a certificate".to_vec()));
+            result
+        };
+        let expired = start + NATIVE_ROOT_LIFETIME * 3;
+        assert!(cache.get(expired, broken).is_err());
+        assert!(cache.0.lock().is_none());
+    }
+
+    #[test]
     fn client_ca_roots_are_scoped_per_provider_and_repeatable() {
         let first = CaFixture::new("first-client");
         let second = CaFixture::new("second-client");

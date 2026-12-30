@@ -14,18 +14,20 @@ const MAX_PROBE_TIMESTAMP_BUCKETS: usize = 120_001;
 struct ProbeTimestampBucket {
     timestamp: u64,
     count: u32,
-    in_l1_window: bool,
 }
 
 struct ProbeHistory {
     buckets: VecDeque<ProbeTimestampBucket>,
+    /// Buckets at the front that have already left the 60-second window. The next look at the window starts behind
+    /// them, so a flood of probes costs the same per probe however long it lasts.
+    outside_l1: usize,
     count_60s: u32,
     count_120s: u32,
 }
 
 impl ProbeHistory {
     fn new() -> Self {
-        Self { buckets: VecDeque::with_capacity(32), count_60s: 0, count_120s: 0 }
+        Self { buckets: VecDeque::with_capacity(32), outside_l1: 0, count_60s: 0, count_120s: 0 }
     }
 
     fn record(&mut self, now: u64) {
@@ -44,11 +46,7 @@ impl ProbeHistory {
             self.remove_oldest();
         }
 
-        self.buckets.push_back(ProbeTimestampBucket {
-            timestamp: now,
-            count: 1,
-            in_l1_window: true,
-        });
+        self.buckets.push_back(ProbeTimestampBucket { timestamp: now, count: 1 });
         self.count_60s = self.count_60s.saturating_add(1);
         self.count_120s = self.count_120s.saturating_add(1);
     }
@@ -64,23 +62,21 @@ impl ProbeHistory {
         }
 
         let cutoff_60s = now.saturating_sub(PROBE_WINDOW_L1_MS);
-        let mut expired_60s: u32 = 0;
-        for bucket in &mut self.buckets {
+        while let Some(bucket) = self.buckets.get(self.outside_l1) {
             if bucket.timestamp >= cutoff_60s {
                 break;
             }
-            if bucket.in_l1_window {
-                expired_60s = expired_60s.saturating_add(bucket.count);
-                bucket.in_l1_window = false;
-            }
+            self.count_60s = self.count_60s.saturating_sub(bucket.count);
+            self.outside_l1 += 1;
         }
-        self.count_60s = self.count_60s.saturating_sub(expired_60s);
     }
 
     fn remove_oldest(&mut self) {
         if let Some(bucket) = self.buckets.pop_front() {
             self.count_120s = self.count_120s.saturating_sub(bucket.count);
-            if bucket.in_l1_window {
+            if self.outside_l1 > 0 {
+                self.outside_l1 -= 1;
+            } else {
                 self.count_60s = self.count_60s.saturating_sub(bucket.count);
             }
         }
@@ -89,6 +85,7 @@ impl ProbeHistory {
     #[cfg(any(test, feature = "rust-tests"))]
     fn clear(&mut self) {
         self.buckets.clear();
+        self.outside_l1 = 0;
         self.count_60s = 0;
         self.count_120s = 0;
     }
@@ -243,7 +240,9 @@ impl EscalationState {
 
 #[cfg(test)]
 mod escalation_history_tests {
-    use super::{ProbeHistory, MAX_PROBE_TIMESTAMP_BUCKETS};
+    use super::{
+        ProbeHistory, MAX_PROBE_TIMESTAMP_BUCKETS, PROBE_WINDOW_L1_MS, PROBE_WINDOW_L2_MS,
+    };
 
     #[test]
     fn same_millisecond_probes_share_one_bucket_and_preserve_count() {
@@ -269,6 +268,42 @@ mod escalation_history_tests {
         }
 
         assert_eq!(history.buckets.len(), MAX_PROBE_TIMESTAMP_BUCKETS);
+    }
+
+    #[test]
+    fn counts_match_a_full_recount_for_every_probe_of_a_long_irregular_flood() {
+        let mut history = ProbeHistory::new();
+        let mut probes: Vec<u64> = Vec::new();
+        let mut now = 1_000_000_u64;
+        let mut random = 0x9E37_79B9_7F4A_7C15_u64;
+        for step in 0..6_000 {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            // Bursts within one millisecond, normal gaps, and pauses that empty one window or both.
+            now += match random % 100 {
+                0..=59 => 0,
+                60..=97 => random % 90,
+                98 => random % PROBE_WINDOW_L1_MS,
+                _ if step % 7 == 0 => PROBE_WINDOW_L2_MS + random % 5_000,
+                _ => 1,
+            };
+            history.record(now);
+            probes.push(now);
+            probes.retain(|probe| *probe >= now - PROBE_WINDOW_L2_MS);
+            let recent = probes.iter().filter(|probe| **probe >= now - PROBE_WINDOW_L1_MS).count();
+            assert_eq!(history.count_60s as usize, recent, "60 s window at step {step}");
+            assert_eq!(history.count_120s as usize, probes.len(), "120 s window at step {step}");
+            assert_eq!(
+                history
+                    .buckets
+                    .iter()
+                    .take(history.outside_l1)
+                    .filter(|bucket| bucket.timestamp >= now - PROBE_WINDOW_L1_MS)
+                    .count(),
+                0
+            );
+        }
     }
 
     #[test]

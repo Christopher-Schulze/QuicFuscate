@@ -240,7 +240,7 @@ ExecStart=/usr/local/bin/quicfuscate server --tun \
 The client always verifies the server certificate. The certificate must be an end-entity certificate, not a CA certificate, and must contain the name or IP address the client uses as SNI.
 
 - The CLI client takes the server name from the QKey. `--url` overrides it, and `--remote` never sets it. Without a QKey and without `--url` the client expects a certificate for `cloudflare-dns.com`.
-- Trust roots are the operating system store, or the bundled web roots if that store is empty. `--ca-file` adds a private CA for this client.
+- Trust roots are the operating system store, or the bundled web roots if that store is empty. New connections share one read of the store for up to ten minutes, so a changed store takes effect without a restart. `--ca-file` adds a private CA for this client.
 - The server reads and validates certificate and key before the privilege drop and keeps them in memory. A reload does not read them again. After a renewal, restart the service.
 
 ```bash
