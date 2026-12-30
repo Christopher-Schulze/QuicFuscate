@@ -7,11 +7,13 @@ test("stops below the free space limit", () => {
 });
 
 test("ordinary children respect both the host and caller limits, measurement inherits neither", async () => {
-  const { CI, CARGO_BUILD_JOBS } = process.env;
+  const { CI, CARGO_BUILD_JOBS, QF_HEAVY_LOCK_HELD } = process.env;
   const command = [process.execPath, "-e", "console.log(JSON.stringify([process.env.CARGO_BUILD_JOBS, process.env.RUST_TEST_THREADS]))"];
   const options = { capture: true, env: { CARGO_BUILD_JOBS: "8", RUST_TEST_THREADS: "8" } };
   try {
     delete process.env.CI;
+    // Only the limits are tested. Another project may hold the machine lock for minutes.
+    process.env.QF_HEAVY_LOCK_HELD = "1";
     process.env.CARGO_BUILD_JOBS = "8";
     expect(JSON.parse(await runHeavy(command, options))).toEqual(["2", "1"]);
     process.env.CARGO_BUILD_JOBS = "1";
@@ -22,5 +24,7 @@ test("ordinary children respect both the host and caller limits, measurement inh
     else process.env.CI = CI;
     if (CARGO_BUILD_JOBS === undefined) delete process.env.CARGO_BUILD_JOBS;
     else process.env.CARGO_BUILD_JOBS = CARGO_BUILD_JOBS;
+    if (QF_HEAVY_LOCK_HELD === undefined) delete process.env.QF_HEAVY_LOCK_HELD;
+    else process.env.QF_HEAVY_LOCK_HELD = QF_HEAVY_LOCK_HELD;
   }
 });
