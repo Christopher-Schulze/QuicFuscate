@@ -450,8 +450,8 @@ FEC mode mapping note:
 
 ## Continuous Integration
 
-Every push and pull request to `main` runs three short Linux jobs (`.github/workflows/ci.yml`):
-- Tooling: types, versions, paths, source rules and documentation
+Every push and pull request to `main` runs short Linux jobs (`.github/workflows/ci.yml`). The Rust and frontend jobs run only when their inputs changed since the last green run:
+- Tooling, always: types, versions, paths, source rules and documentation
 - Rust: format, strict Clippy and all library tests
 - Frontend: type checks and unit tests of both Svelte apps and the shared UI
 

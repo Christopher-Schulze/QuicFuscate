@@ -222,9 +222,7 @@ jobs:
       - name: Build desktop frontend
         working-directory: apps/svelte-desktop
         run: bun run build
-      - name: Verify locked Tauri host
-        working-directory: apps/tauri/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
+      # The macos job of full.yml has already run Clippy for this commit on this platform.
       - name: Build Tauri desktop app (macOS)
         working-directory: apps/tauri/src-tauri
         run: cargo tauri build --config tauri.prebuilt-frontend.json --target aarch64-apple-darwin -- --locked

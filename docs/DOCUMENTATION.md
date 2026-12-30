@@ -3398,8 +3398,8 @@ The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client p
 
 | Workflow | Trigger | Content |
 |---|---|---|
-| `ci.yml` | push and pull request to `main` | tooling and docs, Rust formatting, Clippy, workspace library tests, affected integrations, frontend type checks and unit tests |
-| `full.yml` | manual or reusable | dependency and capture checks, workspace tests, all-features lint and library tests, macOS, Windows, Linux io_uring and tunnel tests, browser tests, bundle checks and desktop host |
+| `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, library tests and affected integrations, and the frontend type checks and unit tests, only when their inputs changed since the last green run |
+| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, everything that needs macOS in one job, browser tests with bundle sizes, dependency and capture checks |
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |
 | `release.yml` | tag `v*`, manual | version and dependency checks, server bundles for x86_64 and ARM64, signed desktop bundles for macOS, Linux and Windows |

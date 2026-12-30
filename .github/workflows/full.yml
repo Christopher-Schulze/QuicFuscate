@@ -52,6 +52,8 @@ jobs:
             target
           key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}
 
+      # io_uring is a default feature, so this also runs the Linux-only io_uring suites (TODO-1004)
+      # and the native x86_64 provider and persona baseline (TODO-883).
       - name: Run every workspace test once
         run: bun scripts/qf.js test workspace
 
@@ -60,9 +62,9 @@ jobs:
           bun scripts/qf.js lint all-features
           bun scripts/qf.js test all-features
 
-
+  # Everything that needs a Mac, on one machine. Separate jobs each waited up to 15 minutes for a runner.
   macos:
-    timeout-minutes: 30
+    timeout-minutes: 50
     runs-on: macos-latest
     env:
       CARGO_INCREMENTAL: "0"
@@ -84,7 +86,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-all-${{ hashFiles('Cargo.lock', 'apps/tauri/src-tauri/Cargo.lock') }}
 
       - name: Run library tests
         shell: bash
@@ -92,6 +94,7 @@ jobs:
           cargo test --workspace --lib --features rust-tests --locked
 
       - name: Run the ignored native preload test
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           cargo test --locked --lib --features rust-tests \
@@ -99,12 +102,31 @@ jobs:
             -- --ignored --exact --nocapture --test-threads=1
 
       - name: Set up Bun
+        if: ${{ !cancelled() }}
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.5.0"
 
       - name: Test the real product process
+        if: ${{ !cancelled() }}
         run: bun scripts/qf.js test product
+
+      - name: Materialize Tauri frontendDist for compile
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: mkdir -p apps/svelte-desktop/build
+
+      - name: Tauri host Clippy
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: apps/tauri/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tauri host tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: apps/tauri/src-tauri
+        run: cargo test --locked
 
   linux-tunnel:
     timeout-minutes: 45
@@ -126,7 +148,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-tunnel-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install netns test dependencies
         run: sudo apt-get update && sudo apt-get install -y tcpdump
@@ -211,97 +233,12 @@ jobs:
       - name: Outer header of the persona on a real socket
         run: cargo test --locked --lib --features tun-windows,rust-tests -- outer_header
 
-  linux-transport-uring:
-    timeout-minutes: 30
+  # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
+  frontend:
+    timeout-minutes: 40
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
-
-      - name: Cache cargo registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Run io_uring transport suites
-        shell: bash
-        run: |
-          # The only platform-gated suites the macOS gate can never cover.
-          # They accept both kernel contracts: the issue-time error CQE and
-          # the kernel >= 6.17 prep-time short-submit quarantine (TODO-1004).
-          cargo test --locked --features "rust-tests io_uring" \
-            --test rt-transport-uring --test rt-io-hotpath-kernel-integration
-
-      - name: Native x86_64 provider/persona baseline
-        shell: bash
-        run: |
-          # TODO-883 native matrix: the same rust-tests filters that prove the
-          # rustls provider order, per-persona live standard-suite handshakes,
-          # packet-protection ownership, 0-RTT default-off, and key update on
-          # ARM64 must also pass on hosted x86_64 at the same revision.
-          cargo test --locked --features "rust-tests io_uring" --lib -- \
-            qftls:: early_data key_update packet_protection
-
-  desktop-host:
-    # One macOS runner at a time. Three at once waited 15 minutes for a machine and were cancelled.
-    needs: macos
-    if: ${{ !cancelled() }}
-    timeout-minutes: 25
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
-          components: clippy
-
-      - name: Cache cargo registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-tauri-host-${{ hashFiles('apps/tauri/src-tauri/Cargo.lock') }}
-
-      - name: Materialize Tauri frontendDist for compile
-        shell: bash
-        run: mkdir -p apps/svelte-desktop/build
-
-      - name: Tauri host Clippy
-        shell: bash
-        working-directory: apps/tauri/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Tauri host tests
-        shell: bash
-        working-directory: apps/tauri/src-tauri
-        run: cargo test --locked
-
-  frontend-e2e:
-    # One macOS runner at a time. Three at once waited 15 minutes for a machine and were cancelled.
-    needs: desktop-host
-    if: ${{ !cancelled() }}
-    timeout-minutes: 40
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: false
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -323,9 +260,14 @@ jobs:
         run: bun run test:e2e
 
       - name: Desktop Playwright E2E
+        if: ${{ !cancelled() }}
         shell: bash
         working-directory: apps/svelte-desktop
         run: bun run test:e2e
+
+      - name: Check the size of both builds
+        if: ${{ !cancelled() }}
+        run: bun scripts/qf.js check bundles
 
       - name: Upload desktop e2e failure diagnostics
         if: failure()
@@ -335,21 +277,3 @@ jobs:
           path: apps/svelte-desktop/test-results
           if-no-files-found: ignore
           retention-days: 14
-
-  frontend-bundles:
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.5.0"
-
-      - name: Build both frontends and check their size
-        run: |
-          bun install --frozen-lockfile --no-progress
-          (cd apps/svelte-admin && bun run build)
-          (cd apps/svelte-desktop && bun run build)
-          bun scripts/qf.js check bundles

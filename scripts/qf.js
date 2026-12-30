@@ -114,6 +114,10 @@ const COMMANDS = {
     summary: "Install pinned release tools as verified prebuilt binaries",
     run: async (args) => (await import("./tooling/tools.js")).runToolInstall(args),
   },
+  "ci scope": {
+    summary: "Select the push lanes whose inputs changed since the last green run (GitHub Actions)",
+    run: async (args) => (await import("./tooling/ci-scope.js")).runCiScope(args),
+  },
   "check types": {
     summary: "Type-check the tooling with strict JSDoc types, without node_modules",
     run: async (args) => (await import("./tooling/types.js")).runTypeCheck(args),
