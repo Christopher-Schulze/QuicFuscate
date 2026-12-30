@@ -62,6 +62,10 @@ jobs:
           bun scripts/qf.js lint all-features
           bun scripts/qf.js test all-features
 
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
+
   # Everything that needs a Mac, on one machine. Separate jobs each waited up to 15 minutes for a runner.
   macos:
     timeout-minutes: 50
@@ -203,6 +207,10 @@ jobs:
       - name: Test the tunnel
         run: sudo env "PATH=$PATH" CI=true QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel
 
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
+
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
   frontend:
     timeout-minutes: 40
@@ -248,3 +256,7 @@ jobs:
           path: apps/svelte-desktop/test-results
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat

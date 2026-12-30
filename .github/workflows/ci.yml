@@ -77,6 +77,10 @@ jobs:
           bun scripts/qf.js lint
           bun scripts/qf.js test library
 
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
+
   frontend:
     needs: tooling
     if: ${{ needs.tooling.outputs.frontend == 'true' }}
@@ -98,3 +102,7 @@ jobs:
           (cd apps/svelte-admin && bun run check && bun run test:unit)
           (cd apps/svelte-desktop && bun run check && bun run test:unit)
           (cd packages/ui && bun run test)
+
+      - name: CPU time of this job
+        if: ${{ !cancelled() }}
+        run: awk '/^cpu /{print ($2+$3+$4)/100 " CPU seconds"}' /proc/stat
