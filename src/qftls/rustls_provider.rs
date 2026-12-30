@@ -8,12 +8,64 @@ use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerNam
 #[cfg(debug_assertions)]
 use rustls::DigitallySignedStruct;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use rustls_native_certs::load_native_certs;
+use rustls_native_certs::{load_native_certs, CertificateResult};
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use webpki_roots;
+
+/// How long new connections share one read of the system trust store.
+const NATIVE_ROOT_LIFETIME: Duration = Duration::from_secs(600);
+
+static NATIVE_ROOTS: NativeRootCache = NativeRootCache(Mutex::new(None));
+
+/// Reading the system trust store costs about 240 ms of CPU on macOS, and one connection needs it up to twice.
+/// The result therefore serves new connections for ten minutes. A changed store takes effect after that without a
+/// restart. An empty read or one with errors is never reused.
+struct NativeRootCache(Mutex<Option<(Instant, Arc<RootCertStore>)>>);
+
+impl NativeRootCache {
+    fn get(
+        &self,
+        now: Instant,
+        read: impl FnOnce() -> CertificateResult,
+    ) -> Result<Arc<RootCertStore>, ConnectionError> {
+        // Held while reading, so connections that start together wait for one read.
+        let mut cached = self.0.lock();
+        if let Some((read_at, roots)) = cached.as_ref() {
+            if now.checked_duration_since(*read_at).is_some_and(|age| age < NATIVE_ROOT_LIFETIME) {
+                return Ok(Arc::clone(roots));
+            }
+        }
+        *cached = None;
+        let native = read();
+        let complete = native.errors.is_empty() && !native.certs.is_empty();
+        if !native.errors.is_empty() {
+            log::warn!(
+                "Native cert load had {} errors; continuing with {} certs",
+                native.errors.len(),
+                native.certs.len()
+            );
+        }
+        let mut roots = RootCertStore::empty();
+        if native.certs.is_empty() {
+            log::warn!("No native certs loaded, using webpki roots");
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        } else {
+            for cert in native.certs {
+                roots.add(cert).map_err(|e| {
+                    ConnectionError::TlsError(format!("Failed to add native cert: {}", e))
+                })?;
+            }
+        }
+        let roots = Arc::new(roots);
+        if complete {
+            *cached = Some((now, Arc::clone(&roots)));
+        }
+        Ok(roots)
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -811,25 +863,8 @@ impl RustlsProviderImpl {
     /// Build the client root certificate store: native/webpki roots plus any CA
     /// supplied by the owning transport configuration.
     fn build_client_root_store(ca_path: Option<&str>) -> Result<RootCertStore, ConnectionError> {
-        let mut roots = RootCertStore::empty();
-        let native = load_native_certs();
-        if !native.errors.is_empty() {
-            log::warn!(
-                "Native cert load had {} errors; continuing with {} certs",
-                native.errors.len(),
-                native.certs.len()
-            );
-        }
-        if native.certs.is_empty() {
-            log::warn!("No native certs loaded, using webpki roots");
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        } else {
-            for cert in native.certs {
-                roots.add(cert).map_err(|e| {
-                    ConnectionError::TlsError(format!("Failed to add native cert: {}", e))
-                })?;
-            }
-        }
+        let native = NATIVE_ROOTS.get(crate::time_source::now_instant(), load_native_certs)?;
+        let mut roots = RootCertStore::clone(&native);
         // Load the client-scoped CA bundle if configured.
         if let Some(ca_path) = ca_path {
             let ca_data = std::fs::read(ca_path).map_err(|e| {
