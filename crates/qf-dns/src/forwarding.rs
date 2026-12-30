@@ -1,7 +1,10 @@
 //! DNS forwarding and DoH transport owners.
 
 use super::*;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+
+/// How long the resolvers asked so far may stay silent before the next one is asked as well.
+pub(super) const DNS_UPSTREAM_STAGGER: Duration = Duration::from_millis(250);
 
 /// Handle a DNS query packet by forwarding it to an upstream resolver and
 /// returning the response. This is the server-side path: plain DNS over UDP
@@ -14,7 +17,11 @@ use std::net::{SocketAddr, ToSocketAddrs};
 /// oversized amplification payloads).
 pub fn forward_dns_query(query: &[u8], upstream: Ipv4Addr) -> std::io::Result<Vec<u8>> {
     validate_dns_query_size(query).map_err(dns_query_size_io_error)?;
-    forward_dns_query_until(query, upstream, Instant::now() + DNS_FORWARDING_DEADLINE)
+    forward_dns_query_until(
+        query,
+        upstream_address(upstream),
+        Instant::now() + DNS_FORWARDING_DEADLINE,
+    )
 }
 
 pub(super) fn dns_query_size_io_error(error: DnsQuerySizeError) -> std::io::Error {
@@ -38,24 +45,100 @@ pub(super) fn remaining_until(deadline: Instant) -> std::io::Result<Duration> {
 pub(super) static UDP_FALLBACK_ATTEMPTS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-pub(super) fn forward_dns_query_until(
-    query: &[u8],
-    upstream: Ipv4Addr,
-    deadline: Instant,
-) -> std::io::Result<Vec<u8>> {
-    use std::net::UdpSocket;
-    #[cfg(test)]
-    UDP_FALLBACK_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+fn upstream_address(upstream: Ipv4Addr) -> SocketAddr {
+    SocketAddr::from((upstream, 53))
+}
+
+fn upstream_socket(deadline: Instant) -> std::io::Result<UdpSocket> {
     let sock = UdpSocket::bind("0.0.0.0:0")?;
     sock.set_write_timeout(Some(remaining_until(deadline)?))?;
-    let upstream_addr = SocketAddr::new(std::net::IpAddr::V4(upstream), 53);
-    sock.send_to(query, upstream_addr)?;
-    receive_dns_response(&sock, upstream_addr, query, deadline)
+    Ok(sock)
+}
+
+/// Ask one resolver. The socket is connected, so a resolver that refuses is
+/// reported at once instead of after the deadline.
+pub(super) fn forward_dns_query_until(
+    query: &[u8],
+    upstream: SocketAddr,
+    deadline: Instant,
+) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    UDP_FALLBACK_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sock = upstream_socket(deadline)?;
+    sock.connect(upstream)?;
+    sock.send(query)?;
+    receive_dns_response(&sock, upstream, query, deadline)
+}
+
+/// Ask several resolvers in order and return the first valid answer. The next
+/// resolver is asked once the earlier ones have been silent for
+/// [`DNS_UPSTREAM_STAGGER`]. Their late answers still count until the deadline.
+pub(super) fn forward_dns_query_staggered(
+    query: &[u8],
+    upstreams: &[SocketAddr],
+    deadline: Instant,
+) -> std::io::Result<Vec<u8>> {
+    let mut sock = upstream_socket(deadline)?;
+    let mut asked = Vec::with_capacity(upstreams.len());
+    let mut unanswered = 0usize;
+    let mut last_error = None;
+    for (index, upstream) in upstreams.iter().enumerate() {
+        #[cfg(test)]
+        UDP_FALLBACK_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match sock.send_to(query, upstream) {
+            Ok(_) => {
+                asked.push(*upstream);
+                unanswered += 1;
+            }
+            Err(error) => {
+                log::debug!("DNS upstream {upstream} failed: {error}");
+                last_error = Some(error);
+            }
+        }
+        let is_last = index + 1 == upstreams.len();
+        let wait_until =
+            if is_last { deadline } else { deadline.min(Instant::now() + DNS_UPSTREAM_STAGGER) };
+        while unanswered > 0 {
+            match receive_dns_response_from_any(&sock, &asked, query, wait_until) {
+                Ok(response) => return Ok(response),
+                Err(error) => {
+                    log::debug!("DNS upstreams {asked:?} failed: {error}");
+                    match error.kind() {
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => break,
+                        // Windows reports a refusing resolver on the shared
+                        // socket. The other ones may still answer.
+                        std::io::ErrorKind::ConnectionReset => unanswered -= 1,
+                        // Too many invalid answers reached this port.
+                        _ => {
+                            sock = upstream_socket(deadline)?;
+                            asked.clear();
+                            unanswered = 0;
+                        }
+                    }
+                    last_error = Some(error);
+                    if !is_last {
+                        break;
+                    }
+                }
+            }
+        }
+        remaining_until(deadline)?;
+    }
+    Err(last_error.unwrap_or_else(|| std::io::ErrorKind::TimedOut.into()))
 }
 
 pub(super) fn receive_dns_response(
-    sock: &std::net::UdpSocket,
-    upstream_addr: SocketAddr,
+    sock: &UdpSocket,
+    upstream: SocketAddr,
+    query: &[u8],
+    deadline: Instant,
+) -> std::io::Result<Vec<u8>> {
+    receive_dns_response_from_any(sock, &[upstream], query, deadline)
+}
+
+fn receive_dns_response_from_any(
+    sock: &UdpSocket,
+    upstreams: &[SocketAddr],
     query: &[u8],
     deadline: Instant,
 ) -> std::io::Result<Vec<u8>> {
@@ -64,13 +147,13 @@ pub(super) fn receive_dns_response(
     loop {
         sock.set_read_timeout(Some(remaining_until(deadline)?))?;
         let (len, resp_addr) = sock.recv_from(&mut buf)?;
-        // Reject responses from any source other than the upstream resolver.
+        // Reject responses from any source other than the asked resolvers.
         // This prevents DNS spoofing/amplification attacks where an attacker
         // sends a forged response from a different IP.
-        if resp_addr != upstream_addr {
+        if !upstreams.contains(&resp_addr) {
             rejections += 1;
             log::warn!(
-                "DNS: rejecting response from {resp_addr} (expected {upstream_addr}) [{rejections}/{DNS_MAX_SPOOFED_REJECTIONS}]"
+                "DNS: rejecting response from {resp_addr} (expected {upstreams:?}) [{rejections}/{DNS_MAX_SPOOFED_REJECTIONS}]"
             );
             if rejections >= DNS_MAX_SPOOFED_REJECTIONS {
                 return Err(std::io::Error::new(
@@ -663,29 +746,18 @@ pub(super) fn resolve_via_dns_upstreams_until(
         ));
     }
 
-    let mut last_error = None;
-    for upstream in upstream_resolvers {
-        if Instant::now() >= deadline {
-            return Err(DnsProxyError::DeadlineExceeded(DnsForwardingStage::Udp));
+    let upstreams: Vec<SocketAddr> =
+        upstream_resolvers.iter().copied().map(upstream_address).collect();
+    let result = match upstreams.as_slice() {
+        [upstream] => forward_dns_query_until(query, *upstream, deadline),
+        _ => forward_dns_query_staggered(query, &upstreams, deadline),
+    };
+    result.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut || Instant::now() >= deadline {
+            return DnsProxyError::DeadlineExceeded(DnsForwardingStage::Udp);
         }
-        match forward_dns_query_until(query, *upstream, deadline) {
-            Ok(response) => return Ok(response),
-            Err(error) => {
-                log::debug!("DNS upstream {upstream} failed: {error}");
-                if error.kind() == std::io::ErrorKind::TimedOut {
-                    return Err(DnsProxyError::DeadlineExceeded(DnsForwardingStage::Udp));
-                }
-                last_error = Some(error.to_string());
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(DnsProxyError::DeadlineExceeded(DnsForwardingStage::Udp));
-        }
-    }
-    Err(DnsProxyError::UpstreamError(format!(
-        "all DNS upstream resolvers failed{}",
-        last_error.map(|error| format!(": {error}")).unwrap_or_default()
-    )))
+        DnsProxyError::UpstreamError(format!("all DNS upstream resolvers failed: {error}"))
+    })
 }
 
 /// Resolve through plain DNS upstreams using the shared typed result contract.

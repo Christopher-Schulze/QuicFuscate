@@ -2727,7 +2727,8 @@ Restoring checks ownership. If another program changed `/etc/resolv.conf` in the
 The server answers every IPv4 and IPv6 UDP packet to port 53 that comes from a tunnel, whatever its destination. It forwards the query as plain DNS from the server to the IPv4 servers in its DNS list (`--vpn-dns`, default `1.1.1.1` and `8.8.8.8`). DNS over TCP and DoH pass as normal traffic.
 
 - Fragments, wrong lengths and wrong checksums are not treated as DNS queries. A UDP checksum of zero is allowed for IPv4 only.
-- Queries need exactly one question and valid names. Answers must match server, transaction ID and question. Eight false answers end the attempt.
+- Queries need exactly one question and valid names. Answers must match server, transaction ID and question. Eight false answers end the attempt. If more servers follow, the next one is asked from a new port.
+- The servers are asked in the order of the list. If there is no answer within 250 ms, the next one is asked as well. The first valid answer wins, also a late one from an earlier server.
 - A real NXDOMAIN is passed on. A failure or a timeout after 5 seconds gives SERVFAIL. Messages are limited to 4096 bytes.
 
 Limits: 128 queries at once, 2000 per second for all clients and 100 per second and client. The `QUICFUSCATE_DNS_*` variables in [Configuration Reference (Full)](#configuration-reference-full) change them. Zero is invalid.
