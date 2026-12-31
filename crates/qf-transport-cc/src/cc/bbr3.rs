@@ -78,6 +78,8 @@ pub struct Bbr3 {
     min_cwnd: usize,
     /// Floor that the window regains by slow start after persistent congestion.
     restored_min_cwnd: usize,
+    /// Bytes sent since that restart whose ACK may still raise the floor.
+    sent_since_restart: usize,
     mss: usize,
     bytes_in_flight: usize,
     pacing_rate: u64,
@@ -168,6 +170,7 @@ impl Bbr3 {
             cwnd: min_cwnd,
             min_cwnd,
             restored_min_cwnd: min_cwnd,
+            sent_since_restart: 0,
             mss,
             bytes_in_flight: 0,
             pacing_rate: startup_pacing_floor,
@@ -354,7 +357,9 @@ impl Bbr3 {
         // A window below the receiver's packets per ACK waits for its delay timer every round, so
         // the model would confirm its own slowness forever.
         if self.min_cwnd < self.restored_min_cwnd {
-            self.min_cwnd = (self.min_cwnd + acked_bytes).min(self.restored_min_cwnd);
+            let growth = acked_bytes.min(self.sent_since_restart);
+            self.sent_since_restart -= growth;
+            self.min_cwnd = (self.min_cwnd + growth).min(self.restored_min_cwnd);
         }
 
         // Update cwnd
@@ -405,6 +410,7 @@ impl CongestionController for Bbr3 {
 
         let window_filled = self.bytes_in_flight.saturating_add(self.mss) > self.cwnd;
         self.cycle_use.record(sent_bytes, window_filled);
+        self.sent_since_restart = self.sent_since_restart.saturating_add(sent_bytes);
 
         if self.bytes_in_flight < self.cwnd / 2 {
             self.app_limited = self.delivered;
@@ -466,6 +472,7 @@ impl CongestionController for Bbr3 {
         // reset). Keep model-reset semantics explicit instead of routing this
         // through the public window setter.
         self.state = State::Startup;
+        self.sent_since_restart = 0;
         self.btlbw = 0;
         self.path_cycle = PathCycle::default();
         self.full_bw = 0;
