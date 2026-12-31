@@ -72,22 +72,3 @@ export async function finishAnimations() {
     });
   }));
 }
-
-/** Number of differing pixels and the area around them, or null for equal images. Runs in a page. @param {[string, string]} images */
-export async function differingPixels(images) {
-  const [first, second] = await Promise.all(images.map(async (image) => {
-    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
-    const context = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d"));
-    context.drawImage(bitmap, 0, 0);
-    return context.getImageData(0, 0, bitmap.width, bitmap.height);
-  }));
-  if (first.width !== second.width || first.height !== second.height) return { count: Infinity, area: `${first.width}x${first.height} and ${second.width}x${second.height}` };
-  let [count, left, top, right, bottom] = [0, Infinity, Infinity, 0, 0];
-  for (let at = 0; at < first.data.length; at += 4) {
-    if ([0, 1, 2, 3].every((channel) => first.data[at + channel] === second.data[at + channel])) continue;
-    const [x, y] = [(at / 4) % first.width, Math.floor(at / 4 / first.width)];
-    count += 1;
-    [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
-  }
-  return count === 0 ? null : { count, area: `${left},${top} to ${right},${bottom}` };
-}

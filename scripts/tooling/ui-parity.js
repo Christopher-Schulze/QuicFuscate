@@ -2,9 +2,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { CheckFailure, UsageError } from "./errors.js";
 import { REPO_ROOT } from "./repo.js";
-import { describe, differingPixels, finishAnimations, prepare } from "../tests/frontend/parity/page.js";
+import { describe, finishAnimations, prepare } from "../tests/frontend/parity/page.js";
 
 const USAGE = "Usage: bun scripts/qf.js parity capture <desktop> <build directory> <output directory> [case...] | parity compare <reference> <candidate>";
 /** Every clock starts here, so ages, dates and intervals are the same in every run. */
@@ -14,6 +15,16 @@ const CLOCK_STEP = 50;
 const WINDOW = { width: 900, height: 670 };
 const APPS = /** @type {const} */ ({ desktop: "apps/svelte-desktop" });
 
+/**
+ * The Mac application shows its pages in WebKit, which blurs backgrounds under the prefixed name as well. The minifier of
+ * the Svelte build keeps only that name, and Chromium would show the page without any blur.
+ * @param {string} styles
+ */
+export const likeWebKit = (styles) => styles.replace(/\{[^{}]*\}/g, (rule) => {
+  const [, value] = /-webkit-backdrop-filter:([^;}]+)/.exec(rule) ?? [];
+  return value === undefined || /[{;\s]backdrop-filter:/.test(rule) ? rule : rule.replace("{", `{backdrop-filter:${value};`);
+});
+
 /** @param {string} directory */
 function serve(directory) {
   return Bun.serve({
@@ -21,7 +32,9 @@ function serve(directory) {
     async fetch(request) {
       const path = join(directory, decodeURIComponent(new URL(request.url).pathname));
       const file = Bun.file(path);
-      if (path.startsWith(directory) && !path.endsWith("/") && await file.exists()) return new Response(file);
+      if (path.startsWith(directory) && !path.endsWith("/") && await file.exists()) {
+        return path.endsWith(".css") ? new Response(likeWebKit(await file.text()), { headers: { "Content-Type": "text/css" } }) : new Response(file);
+      }
       return new Response(Bun.file(join(directory, "index.html")));
     },
   });
@@ -103,6 +116,58 @@ async function capture(app, build, output, only) {
   }
 }
 
+/** Pixels of the PNG files a browser writes: 8 bits per channel, not interlaced. @param {Buffer} file */
+export function readPng(file) {
+  const [width, height, depth, color, interlaced] = [file.readUInt32BE(16), file.readUInt32BE(20), file[24], file[25], file[28]];
+  const channels = { 2: 3, 6: 4 }[color];
+  if (file.toString("latin1", 1, 4) !== "PNG" || depth !== 8 || channels === undefined || interlaced !== 0) throw new Error("not a PNG file of the expected kind");
+  /** @type {Buffer[]} */
+  const parts = [];
+  for (let at = 8; at < file.length; at += 12 + file.readUInt32BE(at)) {
+    if (file.toString("latin1", at + 4, at + 8) === "IDAT") parts.push(file.subarray(at + 8, at + 8 + file.readUInt32BE(at)));
+  }
+  const packed = inflateSync(Buffer.concat(parts));
+  const stride = width * channels;
+  const pixels = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const filter = packed[y * (stride + 1)];
+    for (let x = 0; x < stride; x += 1) {
+      const at = y * stride + x;
+      const left = x >= channels ? pixels[at - channels] : 0;
+      const up = y > 0 ? pixels[at - stride] : 0;
+      const corner = x >= channels && y > 0 ? pixels[at - stride - channels] : 0;
+      const nearest = () => {
+        const [toLeft, toUp, toCorner] = [Math.abs(up - corner), Math.abs(left - corner), Math.abs(left + up - 2 * corner)];
+        if (toLeft <= toUp && toLeft <= toCorner) return left;
+        return toUp <= toCorner ? up : corner;
+      };
+      const predicted = [0, left, up, (left + up) >> 1][filter] ?? nearest();
+      pixels[at] = packed[y * (stride + 1) + 1 + x] + predicted;
+    }
+  }
+  return { width, height, channels, pixels };
+}
+
+/** Number of differing pixels and the area around them, or null for equal pictures. @param {Buffer} reference @param {Buffer} candidate */
+export function differingPixels(reference, candidate) {
+  if (reference.equals(candidate)) return null;
+  const [first, second] = [readPng(reference), readPng(candidate)];
+  if (first.width !== second.width || first.height !== second.height || first.channels !== second.channels) {
+    return { count: Infinity, area: `${first.width}x${first.height} and ${second.width}x${second.height}` };
+  }
+  let [count, left, top, right, bottom] = [0, Infinity, Infinity, 0, 0];
+  for (let pixel = 0; pixel < first.width * first.height; pixel += 1) {
+    const at = pixel * first.channels;
+    let equal = true;
+    for (let channel = 0; channel < first.channels; channel += 1) equal &&= first.pixels[at + channel] === second.pixels[at + channel];
+    if (equal) continue;
+    const [x, y] = [pixel % first.width, Math.floor(pixel / first.width)];
+    count += 1;
+    [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
+  }
+  return count === 0 ? null : { count, area: `${left},${top} to ${right},${bottom}` };
+}
+
 /** Lines that only one side has. @param {string[]} reference @param {string[]} candidate */
 export function changedLines(reference, candidate) {
   const rest = [...candidate];
@@ -111,27 +176,21 @@ export function changedLines(reference, candidate) {
 }
 
 /** @param {string} reference @param {string} candidate */
-async function compare(reference, candidate) {
+function compare(reference, candidate) {
   const names = (/** @type {string} */ directory) => readdirSync(directory).filter((name) => name.endsWith(".png")).map((name) => name.slice(0, -4)).sort();
   const cases = names(reference);
   if (cases.length === 0) throw new UsageError(`no captures in ${reference}`);
   /** @type {string[]} */
   const problems = changedLines(cases, names(candidate)).map((line) => `case ${line}`);
-  const browser = await playwright("desktop").chromium.launch({ channel: "chromium" });
-  try {
-    const page = await browser.newPage();
-    for (const name of cases) {
-      if (!existsSync(join(candidate, `${name}.png`))) continue;
-      const read = (/** @type {string} */ directory) => ({ image: readFileSync(join(directory, `${name}.png`)).toString("base64"), content: JSON.parse(readFileSync(join(directory, `${name}.json`), "utf8")) });
-      const [left, right] = [read(reference), read(candidate)];
-      const pixels = left.image === right.image ? null : await page.evaluate(differingPixels, /** @type {[string, string]} */ ([left.image, right.image]));
-      const lines = ["rows", "accessible", "motion", "errors"].flatMap((key) => changedLines(left.content[key], right.content[key]).slice(0, 12).map((line) => `  ${key} ${line}`));
-      if (left.content.focus !== right.content.focus) lines.push(`  focus - ${left.content.focus}`, `  focus + ${right.content.focus}`);
-      if (pixels) lines.unshift(`  ${pixels.count} pixels differ in ${pixels.area}`);
-      if (lines.length > 0) problems.push(`${name}\n${lines.join("\n")}`);
-    }
-  } finally {
-    await browser.close();
+  for (const name of cases) {
+    if (!existsSync(join(candidate, `${name}.png`))) continue;
+    const read = (/** @type {string} */ directory) => ({ image: readFileSync(join(directory, `${name}.png`)), content: JSON.parse(readFileSync(join(directory, `${name}.json`), "utf8")) });
+    const [left, right] = [read(reference), read(candidate)];
+    const pixels = differingPixels(left.image, right.image);
+    const lines = ["rows", "accessible", "motion", "errors"].flatMap((key) => changedLines(left.content[key], right.content[key]).slice(0, 12).map((line) => `  ${key} ${line}`));
+    if (left.content.focus !== right.content.focus) lines.push(`  focus - ${left.content.focus}`, `  focus + ${right.content.focus}`);
+    if (pixels) lines.unshift(`  ${pixels.count} pixels differ in ${pixels.area}`);
+    if (lines.length > 0) problems.push(`${name}\n${lines.join("\n")}`);
   }
   if (problems.length > 0) throw new CheckFailure(problems);
   console.log(`PASS: ${cases.length} states are identical`);
