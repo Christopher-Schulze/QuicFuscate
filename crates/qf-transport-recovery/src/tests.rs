@@ -467,6 +467,30 @@ fn seed_space(rec: &mut Recovery, space: PacketSpace, count: u64, t0: Instant) {
     }
 }
 
+/// Losses count for the current path only. Counting ACKs of the old path as well would call a
+/// new and lossy path clean.
+#[test]
+fn acks_of_the_old_path_say_nothing_about_the_new_one() {
+    use super::cc::PathChangeKind;
+    let mut rec = Recovery::new(120_000, 1200);
+    let t0 = Instant::now();
+    seed_space(&mut rec, PacketSpace::Application, 4, t0);
+    let later = t0 + Duration::from_millis(40);
+    let rtt = Duration::from_millis(20);
+    rec.on_path_change(PathChangeKind::NewAddress, rtt, super::MigrationPolicy::default(), later);
+    rec.on_packet_sent_in_space(PacketSpace::Application, 4, 1200, true, true, None, later);
+    let outcome = rec.on_ack_received(
+        PacketSpace::Application,
+        &[(0, 5)],
+        Duration::ZERO,
+        true,
+        false,
+        later + rtt,
+    );
+    assert_eq!(outcome.newly_acked.len(), 5);
+    assert_eq!(outcome.acked_on_path, 1);
+}
+
 /// The loss set is a contiguous prefix, so the scan must stop at the first survivor.
 ///
 /// Before this, every retained packet number up to `largest_acked` was materialized into a

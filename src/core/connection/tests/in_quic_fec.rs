@@ -518,6 +518,33 @@ fn repairs_that_never_leave_are_paid_back() {
     assert_eq!(paid_bytes(&mut pair, cap), 0, "the path takes no packet of this size");
 }
 
+/// The level of the controller is no evidence of loss. Repairs follow the measured loss only.
+#[test]
+fn the_controller_level_never_changes_repairs() {
+    let run = |level: u8| {
+        let mut pair = stealth_pair();
+        pair.protect(4);
+        install_large_budget(&mut pair);
+        let mut sizes = Vec::new();
+        for payload in fec_payloads(40, 500) {
+            pair.client.stealth_manager.set_controller_level_for_test(level);
+            let hints = pair.client.stealth_manager.intelligent_level_hints();
+            assert_eq!(hints.effective_level(), u32::from(level));
+            let packets = pair.send(&payload);
+            sizes.push(packets.iter().map(Vec::len).collect::<Vec<_>>());
+            pair.deliver(&packets);
+            pair.acknowledge();
+        }
+        let now = pair.client.clock.now();
+        let ledger = pair.client.conn.wire_ledger_mut().expect("ledger");
+        (sizes, ledger.remaining(now), ledger.repair_credit())
+    };
+    let quiet = run(0);
+    assert!(quiet.0.iter().any(|packets| packets.len() > 1), "repairs must flow");
+    assert_eq!(run(1), quiet);
+    assert_eq!(run(2), quiet);
+}
+
 /// A repair that finds the queue full must not cost budget that others could use.
 #[test]
 fn a_full_repair_queue_costs_no_budget() {

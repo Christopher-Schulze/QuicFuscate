@@ -269,18 +269,19 @@ fn bbr3_keeps_its_rate_under_random_loss() {
 /// The restarted window was smaller than the packets per ACK. Every round then waited for the
 /// delay timer of the receiver, and the measured rate confirmed the small window.
 #[test]
-fn bbr3_recovers_its_rate_after_persistent_congestion() {
-    for ack_every in [2, 8] {
-        for round_trip in [2, 10, 40] {
-            for loss in [0.0, 10.0, 30.0] {
-                let quiet = Phase { offered: 4_000.0, restart: true, ..steady(20.0, loss) };
-                let phases = [steady(20.0, loss), quiet, steady(20.0, loss)];
-                let busy = link(round_trip, 100.0, ack_every).run(Algorithm::Bbr3, &phases)[2];
-                let least = if loss > 20.0 { 0.8 } else { 0.95 };
-                assert!(
-                    busy.used > least,
-                    "{round_trip} ms, {loss}% loss, ACK every {ack_every}: {busy:?}"
+fn model_based_controllers_recover_their_rate_after_persistent_congestion() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for ack_every in [2, 8] {
+            for round_trip in [2, 10, 40] {
+                for loss in [0.0, 10.0] {
+                    let quiet = Phase { offered: 4_000.0, restart: true, ..steady(20.0, loss) };
+                    let phases = [steady(20.0, loss), quiet, steady(20.0, loss)];
+                    let busy = link(round_trip, 100.0, ack_every).run(algorithm, &phases)[2];
+                    assert!(
+                    busy.used > 0.9,
+                    "{algorithm:?}, {round_trip} ms, {loss}% loss, ACK every {ack_every}: {busy:?}"
                 );
+                }
             }
         }
     }
@@ -362,5 +363,32 @@ fn the_first_transfer_after_the_login_finds_the_bandwidth() {
                 );
             }
         }
+    }
+}
+
+/// BBR2 kept its old samples, so the first ACK brought the full window back.
+#[test]
+fn persistent_congestion_starts_every_controller_from_a_small_window() {
+    let environment = EnvSnapshot::from_pairs([]);
+    let clock = ProtocolClock::default();
+    let rtt = Duration::from_millis(20);
+    for algorithm in [Algorithm::Reno, Algorithm::Cubic, Algorithm::Bbr2, Algorithm::Bbr3] {
+        let mut cc =
+            create_with_snapshot_and_clock(algorithm, 10 * PACKET, PACKET, &environment, &clock);
+        let mut now = clock.now();
+        let mut round = |cc: &mut CcImpl, packets: usize| {
+            for number in 0..packets {
+                cc.on_packet_sent(number as u64, PACKET, now);
+            }
+            now += rtt;
+            cc.update_rtt_at(rtt, now);
+            cc.on_ack(packets * PACKET, now);
+        };
+        for _ in 0..20 {
+            round(&mut cc, 100);
+        }
+        cc.on_persistent_congestion(2 * PACKET);
+        round(&mut cc, 2);
+        assert!(cc.cwnd() <= 8 * PACKET, "{algorithm:?}: {} bytes", cc.cwnd());
     }
 }

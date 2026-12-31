@@ -125,6 +125,10 @@ pub struct Bbr2 {
     /// Least window outside ProbeRTT. Below one ACK of the receiver every round would wait for
     /// the delay timer there.
     window_floor: usize,
+    /// Floor that the window regains by slow start after persistent congestion.
+    restored_floor: usize,
+    /// Bytes sent since that restart whose ACK may still raise the floor.
+    sent_since_restart: usize,
     bytes_in_flight: usize,
     mss: usize,
     // Pacing
@@ -229,6 +233,8 @@ impl Bbr2 {
             state: State::Startup,
             cwnd: initial_cwnd,
             window_floor: initial_cwnd.max(MIN_PIPE_CWND_PKTS * mss),
+            restored_floor: initial_cwnd.max(MIN_PIPE_CWND_PKTS * mss),
+            sent_since_restart: 0,
             bytes_in_flight: 0,
             mss,
             pacing_rate: startup_pacing_floor,
@@ -307,7 +313,10 @@ impl Bbr2 {
     /// Inflight target for the current state.
     fn target_inflight(&self) -> usize {
         let bdp = self.bdp();
-        let room = self.extra_acked + ACK_ROOM_PACKETS * self.mss;
+        // After persistent congestion the window first has to grow back.
+        let ack_room =
+            if self.window_floor < self.restored_floor { 0 } else { ACK_ROOM_PACKETS * self.mss };
+        let room = self.extra_acked.min(self.mss * 4) + ack_room;
         max((bdp as f64 * self.cwnd_gain) as usize + room, self.min_pipe_cwnd())
     }
 
@@ -571,6 +580,12 @@ impl Bbr2 {
             self.check_full_bw_reached(now);
         }
 
+        if self.window_floor < self.restored_floor {
+            let growth = acked_bytes.min(self.sent_since_restart);
+            self.sent_since_restart -= growth;
+            self.window_floor = (self.window_floor + growth).min(self.restored_floor);
+        }
+
         // Track ack epoch
         self.ack_epoch_acked += acked_bytes;
 
@@ -612,6 +627,7 @@ impl CongestionController for Bbr2 {
     fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, _now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_add(sent_bytes);
         self.sent_bytes = self.sent_bytes.saturating_add(sent_bytes as u64);
+        self.sent_since_restart = self.sent_since_restart.saturating_add(sent_bytes);
 
         // Round tracking
         if self.sent_bytes >= self.next_round_sent_bytes {
@@ -702,10 +718,14 @@ impl CongestionController for Bbr2 {
 
     fn on_persistent_congestion(&mut self, min_cwnd: usize) {
         // Restart the bandwidth model (RFC 9002 sec. 7.6 allows a full reset).
-        self.state = State::Startup;
+        self.restart_startup();
         self.max_bw = 0;
+        self.max_bw_filter = MaxBwFilter::new();
         self.cwnd = min_cwnd.max(self.mss * 2);
-        self.pacing_gain = STARTUP_PACING_GAIN;
+        self.window_floor = self.min_pipe_cwnd();
+        self.ack_epoch_acked = 0;
+        self.extra_acked = 0;
+        self.sent_since_restart = 0;
         self.startup_pacing_floor =
             Self::startup_pacing_rate(self.cwnd, self.rtt, self.pacing_gain);
         self.pacing_rate = self.startup_pacing_floor;

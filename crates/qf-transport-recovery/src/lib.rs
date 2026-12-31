@@ -477,6 +477,8 @@ pub struct AckOutcome {
     /// Inline for up to eight entries so steady-state ACK processing does not
     /// allocate; larger acknowledgments spill to the heap transparently.
     pub newly_acked: SmallVec<[(u64, usize); 8]>,
+    /// How many of them travelled on the current path. Only these say something about it.
+    pub acked_on_path: usize,
     /// Newly declared-lost `(pn, size)` pairs.
     pub lost: SmallVec<[(u64, usize); 8]>,
     /// CRYPTO ranges `(offset, len)` acknowledged via their carrier packets.
@@ -1428,6 +1430,7 @@ impl Recovery {
                 }
             }
             outcome.newly_acked.push((pkt.pn, pkt.size));
+            outcome.acked_on_path += usize::from(pkt.path_epoch == self.path_epoch);
             if let Some(range) = pkt.crypto_range {
                 outcome.crypto_acked.push(range);
             }

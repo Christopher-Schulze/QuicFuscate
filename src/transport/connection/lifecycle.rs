@@ -926,7 +926,7 @@ impl Connection {
             }
         }
         let mut above_floor_acked = false;
-        let acked_packet_count = outcome.newly_acked.len() as u64;
+        let acked_packet_count = outcome.acked_on_path as u64;
         let mut acked_bytes = 0usize;
         for &(pn, sz) in &outcome.newly_acked {
             acked_bytes = acked_bytes.saturating_add(sz);
