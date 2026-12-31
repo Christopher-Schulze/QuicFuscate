@@ -27,6 +27,74 @@ pub(crate) fn configured_min_rtt_window_with_snapshot(
     }
 }
 
+/// Shortest time over which a delivery rate is measured. It must exceed the usual ACK spacing on
+/// fast paths, or the frame arrival quantizes the rate.
+const MIN_RATE_WINDOW: Duration = Duration::from_millis(1);
+
+/// Time over which a delivery rate is measured on a path with this minimum RTT.
+///
+/// The bandwidth is the largest recent rate, so a short window turns every timing error into
+/// bandwidth that does not exist, and into a queue that stays.
+pub(crate) fn rate_window(min_rtt: Duration) -> Duration {
+    (min_rtt / 4).max(MIN_RATE_WINDOW)
+}
+
+/// Window beyond two bandwidth-delay products. One ACK can cover eight packets, and on a short
+/// path that is more than the whole product. Pacing keeps this room from becoming a queue.
+const ACK_ROOM_PACKETS: usize = 8;
+
+/// Queue that proves a slower or longer path. Less is ordinary jitter.
+const STANDING_QUEUE: Duration = Duration::from_millis(5);
+/// Cycles in a row with a standing queue before the minimum RTT is measured again. A slower path
+/// lowers the bandwidth estimate within two cycles, and its queue is gone by then.
+const QUEUED_CYCLES: u32 = 4;
+
+pub(crate) fn rtt_has_grown(before: Duration, now: Duration) -> bool {
+    now > before + STANDING_QUEUE.max(before / 4)
+}
+
+/// Watches whether the RTT of whole gain cycles stays above the known minimum.
+///
+/// A longer route looks like a queue that never empties. The old minimum would keep the window
+/// too small until it expires.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QueueWatch {
+    cycle_min_rtt: Option<Duration>,
+    queued_cycles: u32,
+    queued_since: Instant,
+}
+
+impl QueueWatch {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self { cycle_min_rtt: None, queued_cycles: 0, queued_since: now }
+    }
+
+    pub(crate) fn record(&mut self, rtt: Duration) {
+        self.cycle_min_rtt = Some(self.cycle_min_rtt.map_or(rtt, |min| min.min(rtt)));
+    }
+
+    /// End a gain cycle and tell whether its queue never emptied. The delayed ACK of a lone packet
+    /// looks like a queue, so a quiet cycle says nothing.
+    pub(crate) fn end_cycle(&mut self, min_rtt: Duration, quiet: bool, now: Instant) -> bool {
+        let lowest = self.cycle_min_rtt.take();
+        let queued = !quiet && lowest.is_some_and(|rtt| rtt_has_grown(min_rtt, rtt));
+        if !queued {
+            self.queued_cycles = 0;
+        } else {
+            if self.queued_cycles == 0 {
+                self.queued_since = now;
+            }
+            self.queued_cycles += 1;
+        }
+        queued
+    }
+
+    pub(crate) fn doubts_min_rtt(&self, rtt: Duration, now: Instant) -> bool {
+        self.queued_cycles >= QUEUED_CYCLES
+            && now.saturating_duration_since(self.queued_since) >= rtt * 4
+    }
+}
+
 /// A sender that used less than this share of its pacing had too little data to measure the path.
 const QUIET_SHARE: f64 = 0.25;
 

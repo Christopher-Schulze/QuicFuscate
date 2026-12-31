@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    configured_min_rtt_window_with_snapshot, CongestionController, PathChangeEvent, PathChangeKind,
-    SendUse,
+    configured_min_rtt_window_with_snapshot, rate_window, rtt_has_grown, CongestionController,
+    PathChangeEvent, PathChangeKind, QueueWatch, SendUse, ACK_ROOM_PACKETS, MIN_RATE_WINDOW,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,16 +24,11 @@ const PROBE_RTT_DURATION: Duration = Duration::from_millis(200);
 const STARTUP_GROWTH_TARGET: f64 = 1.25;
 const BW_PROBE_UP_ROUNDS: u64 = 3;
 const INITIAL_RTT: Duration = Duration::from_millis(100);
-/// Minimum ACK-clocked window for a delivery-rate sample. Must exceed typical
-/// ACK spacing on fast paths so the estimate is not quantized by frame arrival.
-const DELIVERY_RATE_WINDOW: Duration = Duration::from_millis(1);
 const STARTUP_PACING_GAIN: f64 = 2.77;
 
 /// Default pacing gain cycle (standard BBR3 - no stealth shaping).
 const PROBE_BW_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 
-/// Queue that proves a slower path. Less is ordinary jitter.
-const STANDING_QUEUE: Duration = Duration::from_millis(5);
 /// Fewest packets that give a usable loss share.
 const LOSS_SAMPLE_PACKETS: usize = 32;
 
@@ -46,22 +41,22 @@ const LOSS_SAMPLE_PACKETS: usize = 32;
 struct PathCycle {
     bandwidth: u64,
     previous_bandwidth: u64,
-    min_rtt: Option<Duration>,
     acked: usize,
     lost: usize,
 }
 
 impl PathCycle {
-    fn is_congested(&self, min_rtt: Duration, mss: usize) -> bool {
-        let queued =
-            self.min_rtt.is_some_and(|rtt| rtt > min_rtt + STANDING_QUEUE.max(min_rtt / 4));
-        let flooded = self.lost > self.acked && self.acked + self.lost >= LOSS_SAMPLE_PACKETS * mss;
-        queued || flooded
+    fn is_flooded(&self, mss: usize) -> bool {
+        self.lost > self.acked && self.acked + self.lost >= LOSS_SAMPLE_PACKETS * mss
+    }
+
+    fn loss(&self) -> f64 {
+        self.lost as f64 / (self.acked + self.lost).max(1) as f64
     }
 
     /// Start the next cycle and return the bandwidth that still holds.
-    fn finish(&mut self, estimate: u64, min_rtt: Duration, mss: usize) -> u64 {
-        let congested = self.is_congested(min_rtt, mss) && self.bandwidth > 0;
+    fn finish(&mut self, estimate: u64, queued: bool, mss: usize) -> u64 {
+        let congested = (queued || self.is_flooded(mss)) && self.bandwidth > 0;
         let holds = if congested { self.bandwidth.max(self.previous_bandwidth) } else { estimate };
         *self = Self {
             previous_bandwidth: if congested { self.bandwidth } else { estimate },
@@ -88,7 +83,14 @@ pub struct Bbr3 {
     cwnd_gain: f64,
     btlbw: u64,
     path_cycle: PathCycle,
+    /// Share of packets lost in the last gain cycle.
+    cycle_loss: f64,
     cycle_use: SendUse,
+    /// Since the last round of Startup.
+    round_use: SendUse,
+    queue_watch: QueueWatch,
+    /// Minimum RTT that a queue of several cycles called into question.
+    doubted_min_rtt: Option<Duration>,
     min_rtt: Duration,
     rtt: Duration,
     /// EWMA RTT variance propagated from recovery (RFC 6298 `rttvar`).
@@ -120,6 +122,7 @@ pub struct Bbr3 {
     /// Bytes acked since the `delivered_time` anchor; the delivery-rate sample
     /// is taken over a whole window, never per ACK frame.
     rate_window_acked: u64,
+    rate_window: Duration,
     app_limited: u64,
     round_count: u64,
     round_start: bool,
@@ -179,7 +182,11 @@ impl Bbr3 {
             cwnd_gain: 2.0,
             btlbw: 0,
             path_cycle: PathCycle::default(),
+            cycle_loss: 0.0,
             cycle_use: SendUse::new(now),
+            round_use: SendUse::new(now),
+            queue_watch: QueueWatch::new(now),
+            doubted_min_rtt: None,
             min_rtt: INITIAL_RTT,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
@@ -206,6 +213,7 @@ impl Bbr3 {
             delivered: 0,
             delivered_time: now,
             rate_window_acked: 0,
+            rate_window: MIN_RATE_WINDOW,
             app_limited: 0,
             round_count: 0,
             round_start: false,
@@ -241,10 +249,10 @@ impl Bbr3 {
         // arrive faster than 1kHz: the 1ms elapsed floor then becomes the hard
         // throughput ceiling and pacing locks into that fixed point. Bytes are
         // accumulated across frames until the window spans at least
-        // DELIVERY_RATE_WINDOW, so the sample always reflects a real interval.
+        // the rate window, so the sample always reflects a real interval.
         self.rate_window_acked = self.rate_window_acked.saturating_add(acked_bytes as u64);
         let window_elapsed = now.saturating_duration_since(self.delivered_time);
-        let delivery_rate = if window_elapsed >= DELIVERY_RATE_WINDOW {
+        let delivery_rate = if window_elapsed >= self.rate_window {
             let rate =
                 (self.rate_window_acked as f64 / window_elapsed.as_secs_f64()).max(0.0) as u64;
             self.rate_window_acked = 0;
@@ -270,7 +278,12 @@ impl Bbr3 {
             self.btlbw = delivery_rate;
         }
         if self.round_start && !self.full_bw_reached {
-            if self.full_bw == 0
+            let quiet = self.round_use.is_quiet(self.pacing_rate, now);
+            self.round_use = SendUse::new(now);
+            if quiet {
+                // Such a round measures the application. Leaving Startup on it would freeze the
+                // rate at that trickle.
+            } else if self.full_bw == 0
                 || (self.btlbw as f64) >= (self.full_bw as f64) * STARTUP_GROWTH_TARGET
             {
                 self.full_bw = self.btlbw;
@@ -292,11 +305,14 @@ impl Bbr3 {
                     self.pacing_gain = 0.35;
                     self.cwnd_gain = 2.0;
                     self.packet_conservation = true;
+                    self.cycle_stamp = now;
                 }
             }
             State::Drain => {
                 let bdp = (self.btlbw as f64 * self.min_rtt.as_secs_f64()) as usize;
-                if self.bytes_in_flight <= bdp {
+                // An outdated minimum RTT makes the target too small to ever reach.
+                let overdue = now.saturating_duration_since(self.cycle_stamp) > self.rtt * 4;
+                if self.bytes_in_flight <= bdp || overdue {
                     self.state = State::ProbeBw;
                     self.cycle_index = 0;
                     self.cycle_stamp = now;
@@ -313,21 +329,22 @@ impl Bbr3 {
                     let next = (self.cycle_index + 1) % 8;
                     self.cycle_index = next;
                     if next == 0 {
-                        // The delayed ACK of a lone packet looks like a queue.
-                        if self.cycle_use.is_quiet(self.btlbw, now) {
-                            self.path_cycle.min_rtt = None;
-                        }
-                        self.cycle_use = SendUse::new(now);
-                        self.btlbw = self.path_cycle.finish(self.btlbw, self.min_rtt, self.mss);
+                        self.end_path_cycle(now);
                     }
-                    self.pacing_gain = PROBE_BW_GAINS[next];
+                    self.pacing_gain = self.phase_gain(next);
                     self.cycle_stamp = now;
+                }
+                if self.queue_watch.doubts_min_rtt(self.rtt, now) {
+                    self.doubted_min_rtt = Some(self.min_rtt);
+                    self.queue_watch = QueueWatch::new(now);
+                    self.min_rtt_expired = true;
+                    self.enter_probe_rtt(now);
                 }
                 // PROBE_RTT shrinks cwnd to 4*MSS to re-measure min_rtt; doing
                 // that while the path is unstable (high EWMA variance) would
                 // sacrifice throughput without yielding a usable min sample.
                 // Defer entry until rttvar settles at or below min_rtt/8.
-                if (min_rtt_expired
+                else if (min_rtt_expired
                     || now.saturating_duration_since(self.probe_rtt_min_stamp)
                         > std::cmp::max(
                             self.min_rtt_window,
@@ -335,9 +352,7 @@ impl Bbr3 {
                         ))
                     && self.rtt_var <= self.min_rtt / 8
                 {
-                    self.state = State::ProbeRtt;
-                    self.prior_cwnd = self.cwnd;
-                    self.probe_rtt_done_stamp = Some(now + PROBE_RTT_DURATION);
+                    self.enter_probe_rtt(now);
                 }
             }
             State::ProbeRtt => {
@@ -349,6 +364,10 @@ impl Bbr3 {
                         self.probe_rtt_min_stamp = now;
                         self.min_rtt_expired = false;
                         self.probe_rtt_round_done = true;
+                        let doubted = self.doubted_min_rtt.take();
+                        if doubted.is_some_and(|before| rtt_has_grown(before, self.min_rtt)) {
+                            self.restart_startup();
+                        }
                     }
                 }
             }
@@ -368,6 +387,10 @@ impl Bbr3 {
         let mut target_cwnd = (self.cwnd_gain * self.btlbw as f64 * self.min_rtt.as_secs_f64())
             as usize
             + burst_boost;
+        // After persistent congestion the window first has to grow back.
+        if self.min_cwnd >= self.restored_min_cwnd {
+            target_cwnd += ACK_ROOM_PACKETS * self.mss;
+        }
         if self.epoch_start {
             target_cwnd = target_cwnd.saturating_add(self.mss);
             self.epoch_start = false;
@@ -391,9 +414,45 @@ impl Bbr3 {
         };
     }
 
+    /// Pacing gain of a phase. Lost packets would hide the bandwidth that a probe finds, so the
+    /// probe sends them on top, and the next phase drains what that adds.
+    fn phase_gain(&self, phase: usize) -> f64 {
+        let probe = PROBE_BW_GAINS[0] / (1.0 - self.cycle_loss.min(0.5));
+        match phase {
+            0 => probe,
+            1 => (2.0 - probe).clamp(0.25, PROBE_BW_GAINS[1]),
+            _ => PROBE_BW_GAINS[phase],
+        }
+    }
+
+    fn end_path_cycle(&mut self, now: Instant) {
+        self.cycle_loss = self.path_cycle.loss();
+        let quiet = self.cycle_use.is_quiet(self.btlbw, now);
+        self.cycle_use = SendUse::new(now);
+        let queued = self.queue_watch.end_cycle(self.min_rtt, quiet, now);
+        self.btlbw = self.path_cycle.finish(self.btlbw, queued, self.mss);
+    }
+
+    fn enter_probe_rtt(&mut self, now: Instant) {
+        self.state = State::ProbeRtt;
+        self.prior_cwnd = self.cwnd;
+        // What is still in the queue needs one round trip before the measurement counts.
+        self.probe_rtt_done_stamp = Some(now + PROBE_RTT_DURATION.max(self.rtt * 2));
+    }
+
+    /// Look for the bandwidth of a changed path from the current estimate on.
+    fn restart_startup(&mut self) {
+        self.state = State::Startup;
+        self.pacing_gain = STARTUP_PACING_GAIN;
+        self.cwnd_gain = 2.0;
+        self.full_bw = 0;
+        self.full_bw_count = 0;
+        self.full_bw_reached = false;
+    }
+
     fn update_rtt_at(&mut self, rtt: Duration, now: Instant) {
         self.rtt = rtt;
-        self.path_cycle.min_rtt = Some(self.path_cycle.min_rtt.map_or(rtt, |min| min.min(rtt)));
+        self.queue_watch.record(rtt);
         let window_expired =
             now.saturating_duration_since(self.probe_rtt_min_stamp) >= self.min_rtt_window;
         if self.min_rtt_expired || window_expired || rtt < self.min_rtt {
@@ -401,6 +460,7 @@ impl Bbr3 {
             self.probe_rtt_min_stamp = now;
             self.min_rtt_expired = false;
         }
+        self.rate_window = rate_window(self.min_rtt);
     }
 }
 
@@ -410,6 +470,7 @@ impl CongestionController for Bbr3 {
 
         let window_filled = self.bytes_in_flight.saturating_add(self.mss) > self.cwnd;
         self.cycle_use.record(sent_bytes, window_filled);
+        self.round_use.record(sent_bytes, window_filled);
         self.sent_since_restart = self.sent_since_restart.saturating_add(sent_bytes);
 
         if self.bytes_in_flight < self.cwnd / 2 {
