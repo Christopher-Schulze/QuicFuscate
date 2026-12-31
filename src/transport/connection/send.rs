@@ -637,7 +637,7 @@ impl Connection {
         // PINGs and padding are timing or cover traffic: losing them costs
         // nothing, and as sources they would only dilute the coding window.
         let carries_data = packet_contents.stream
-            || (staged_datagram && !staged_bulk)
+            || (staged_datagram && (!staged_bulk || self.protects_bulk))
             || staged_controls.iter().any(|&index| {
                 !matches!(self.pending_control[index], Frame::Ping { .. } | Frame::Padding { .. })
             });

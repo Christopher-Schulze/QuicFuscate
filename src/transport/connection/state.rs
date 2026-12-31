@@ -55,6 +55,8 @@ pub struct Connection {
     pub(super) dgram_recv_queue: DatagramQueue,
     pub(super) dgram_send_queue: DatagramSendQueue,
     /// FEC frames at the head of `dgram_send_queue`.
+    /// The link loses enough that packets with bulk data only are protected as well.
+    pub(super) protects_bulk: bool,
     /// Wire bytes paid for each queued FEC frame. These frames lead `dgram_send_queue`.
     pub(super) fec_frame_costs: VecDeque<u32>,
     /// Received FEC frames the core has not consumed yet.

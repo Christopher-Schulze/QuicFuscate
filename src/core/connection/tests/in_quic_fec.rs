@@ -311,6 +311,30 @@ fn fec_support_is_negotiated_with_the_masque_flow() {
     }
 }
 
+/// Most devices use CUBIC, which takes every loss inside the tunnel for congestion.
+#[test]
+fn bulk_data_is_protected_only_when_the_loss_is_worth_it() {
+    use crate::transport::DatagramClass;
+    let mut pair = stealth_pair();
+    pair.protect(2);
+    let payloads = fec_payloads(24, 900);
+    let send = |pair: &mut FecPair, range: std::ops::Range<usize>| {
+        for index in range.clone() {
+            let class = DatagramClass::Bulk;
+            pair.client.conn.dgram_send_parts_classified(b"", &payloads[index], class).unwrap();
+            let packets = FecPair::drain(&pair.time, &mut pair.client);
+            // Lose the third packet of each part.
+            pair.deliver(&packets[usize::from(index == range.start + 2)..]);
+            pair.acknowledge();
+        }
+        pair.settle();
+        pair.received()
+    };
+    assert_eq!(send(&mut pair, 0..12).len(), 11, "its protocol has to repeat it");
+    pair.client.conn.set_bulk_protection(true);
+    assert_eq!(send(&mut pair, 12..24).len(), 12);
+}
+
 /// The connection reads its counters all the time, so the packets of a round trip are long
 /// counted as sent when their loss becomes known.
 #[test]

@@ -15,6 +15,8 @@ pub mod codecs;
 #[doc(hidden)]
 pub mod config;
 mod decoder;
+#[cfg(test)]
+mod family_tests;
 #[doc(hidden)]
 pub mod gf_tables;
 mod kalman;

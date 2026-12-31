@@ -13,6 +13,10 @@ use qf_memory_pool::MemoryPool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+/// Loss from which bulk data is protected, and below which it no longer is.
+const BULK_LOSS_START: f32 = 0.02;
+const BULK_LOSS_END: f32 = 0.01;
+
 /// What one source caused.
 pub enum Coded {
     /// No repair is due.
@@ -45,6 +49,7 @@ pub struct AdaptiveFec {
     next_ordinal: usize,
     loss_estimator: LossEstimator,
     force_on: bool,
+    protects_bulk: bool,
     telemetry: FecTelemetrySnapshot,
 }
 
@@ -102,6 +107,7 @@ impl AdaptiveFec {
                 policy.kalman_r_override.unwrap_or(config.kalman_r),
             ),
             force_on: config.force_on,
+            protects_bulk: false,
             telemetry: FecTelemetrySnapshot::new(
                 telemetry_enabled,
                 config.control_policy,
@@ -230,14 +236,25 @@ impl AdaptiveFec {
             let mode = self.mode_manager.update(loss, self.loss_estimator.clean_link_confirmed());
             self.switch_mode(mode, false);
         }
-        self.stream_every =
-            repair_interval(self.loss_estimator.repair_loss()).min(self.stream_every_limit);
+        let repair_loss = self.loss_estimator.repair_loss();
+        self.stream_every = repair_interval(repair_loss).min(self.stream_every_limit);
+        let threshold = if self.protects_bulk { BULK_LOSS_END } else { BULK_LOSS_START };
+        self.protects_bulk = self.mode != FecMode::Zero && repair_loss >= threshold;
         if self.telemetry.enabled {
             qf_telemetry::fec_observe_adaptation_state(
                 (loss.clamp(0.0, 1.0) * 1_000_000.0) as u64,
                 u64::from(self.loss_estimator.clean_streak()),
             );
         }
+    }
+
+    /// Whether the link loses so much that bulk data needs protection as well.
+    ///
+    /// Its protocol retransmits, but CUBIC, which most devices use, takes every loss for
+    /// congestion. At 5% loss a download through the tunnel keeps a quarter of its speed without
+    /// protection. Below 2% it hardly suffers, and repairs would only cost bandwidth.
+    pub fn protects_bulk(&self) -> bool {
+        self.protects_bulk
     }
 
     /// What the encoder currently does.
@@ -568,6 +585,36 @@ mod tests {
         (0..count)
             .filter(|&id| matches!(fec.encode(source(fec, id), true), Coded::Repair(_)))
             .collect()
+    }
+
+    #[test]
+    fn bulk_data_is_protected_only_while_the_link_loses_much() {
+        let mut fec = AdaptiveFec::new(FecConfig::product_default());
+        let mut report = |lost_per_thousand: usize| {
+            for _ in 0..100 {
+                let rate = lost_per_thousand as f32 / 1000.0;
+                fec.report_transport_loss(
+                    200,
+                    200 - lost_per_thousand / 5,
+                    lost_per_thousand / 5,
+                    rate,
+                );
+            }
+            fec.protects_bulk()
+        };
+        assert!(!report(0));
+        assert!(!report(15), "1.5% is not worth it");
+        assert!(report(30));
+        assert!(report(15), "a small improvement does not switch back and forth");
+        assert!(!report(5));
+        assert!(report(50));
+        assert!(!report(0));
+
+        let off =
+            FecConfig { control_policy: FecControlPolicy::Off, ..FecConfig::product_default() };
+        let mut fec = AdaptiveFec::new(off);
+        fec.report_transport_loss(100, 50, 50, 0.5);
+        assert!(!fec.protects_bulk(), "the operator decides first");
     }
 
     #[test]

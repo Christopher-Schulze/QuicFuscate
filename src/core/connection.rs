@@ -1333,6 +1333,7 @@ impl QuicFuscateConnection {
             });
         Self::run_update_state_phase(&clock, diagnostics_enabled, "fec-feedback-apply", || {
             Self::apply_fec_transport_feedback(&mut self.fec, feedback, transport_loss_rate);
+            self.conn.set_bulk_protection(self.fec.protects_bulk());
         });
         Self::run_update_state_phase(&clock, diagnostics_enabled, "stealth-intelligence", || {
             self.stealth_manager.sync_intelligent_level();

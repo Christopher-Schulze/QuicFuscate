@@ -464,6 +464,11 @@ impl Connection {
         true
     }
 
+    /// Protect packets that carry bulk data only, or leave them to their own protocol.
+    pub(crate) fn set_bulk_protection(&mut self, protects_bulk: bool) {
+        self.protects_bulk = protects_bulk;
+    }
+
     /// Drop all unsent FEC frames and return how many there were.
     pub(crate) fn discard_queued_fec_frames(&mut self) -> usize {
         let costs = std::mem::take(&mut self.fec_frame_costs);

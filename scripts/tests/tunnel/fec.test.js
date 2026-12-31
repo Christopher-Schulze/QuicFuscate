@@ -117,3 +117,26 @@ test("adapts to loss and stops when the path is clean again", () => withNetwork(
   await until("no repair on the clean path", ({ idle, connections }) => idle === connections);
   expect((await client.udp(SERVER, { count: 500 })).loss).toBeLessThan(0.1);
 }));
+
+// Windows, macOS and Android use CUBIC. It takes every loss inside the tunnel for congestion.
+test("a transfer keeps its speed on a lossy link although its protocol does not know the loss", () => withNetwork(async (net) => {
+  /** @type {Record<string, number>} */
+  const seconds = {};
+  const { server, client } = await net.standard();
+  for (const mode of ["off", "auto"]) {
+    const vpn = await net.startServer(server, { args: ["--fec-mode", mode] });
+    const connection = await net.connect(vpn, client, { args: ["--fec-mode", mode] });
+    for (const node of [client, server]) await node.run(["sysctl", "-w", "net.ipv4.tcp_congestion_control=cubic"]);
+    await server.serve([SERVER]);
+    await client.impair("delay", "20ms", "loss", "5%", "rate", "20mbit");
+    // The loss has to be known before it can be repaired.
+    await client.tcp(SERVER, 500_000, 40_000);
+    seconds[mode] = 0;
+    for (let run = 0; run < 3; run++) seconds[mode] += (await client.tcp(SERVER, 1_000_000, 40_000)).seconds;
+    await client.impair();
+    await connection.stop();
+    await vpn.stop();
+  }
+  console.log(`3 MB at 5% loss: ${seconds.off.toFixed(1)} s without repair, ${seconds.auto.toFixed(1)} s with it`);
+  expect(seconds.auto).toBeLessThan(seconds.off / 1.5);
+}));

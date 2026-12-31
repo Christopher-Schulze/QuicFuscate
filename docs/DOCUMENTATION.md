@@ -2517,7 +2517,7 @@ Releases up to 0.6.1 wrapped the packets of `off` and `performance` into a clear
 
 ### FEC Protection per Traffic Class
 
-Inner protocols that retransmit do not need FEC. MASQUE payloads are classified before sending:
+Inner protocols that retransmit need no FEC while a link loses little. MASQUE payloads are classified before sending:
 
 | Payload | Class |
 | --- | --- |
@@ -2525,7 +2525,7 @@ Inner protocols that retransmit do not need FEC. MASQUE payloads are classified 
 | UDP with more than 384 payload bytes, not port 53 | Bulk |
 | Everything else, including ICMP, fragments and IPv6 with extension headers | Protected |
 
-A QUIC packet that carries only bulk data is sent without FEC. Large UDP packets are bulk even if their protocol does not retransmit. The class is not visible on the wire.
+A QUIC packet that carries only bulk data is sent without FEC until the measured loss reaches 2%, and again below 1%. In between it is protected like everything else. CUBIC, which Windows, macOS, Android and most Linux systems use, takes every loss for congestion. A download through the tunnel fell from 11 to 3 Mbit/s at 3% loss and to 1 Mbit/s at 10%, with protection it keeps about 11 and 7 Mbit/s. Large UDP packets are bulk even if their protocol does not retransmit. The class is not visible on the wire.
 
 ### FEC Repairs and the Wire Budget
 
