@@ -107,6 +107,10 @@ impl Connection {
             return Err(Error::ExcessiveLoad);
         }
         session.capsules.extend_from_slice(data);
+        if !session.established {
+            // They must not take effect before the session is accepted.
+            return Ok(true);
+        }
         let outcome = Self::decode_masque_capsules(&mut session.capsules).and_then(|capsules| {
             for (kind, payload) in capsules {
                 if kind == WT_CLOSE_SESSION {
@@ -145,23 +149,14 @@ impl Connection {
         Ok(())
     }
 
-    /// Reset our half of every data stream, because its session is over.
+    /// Give every data stream up, because its session is over.
     pub(super) fn reset_webtransport_streams_of(
         &mut self,
         conn: &mut Transport,
         session_id: u64,
     ) -> Result<(), Error> {
-        if let Some(webtransport) = self.webtransport.as_ref() {
-            let one_way_from_peer =
-                |stream_id: u64| stream_id & 0x02 != 0 && (stream_id & 0x01 == 0) == self.is_server;
-            for (&stream_id, _) in
-                webtransport.session_of_stream.iter().filter(|(_, owner)| **owner == session_id)
-            {
-                if !one_way_from_peer(stream_id) {
-                    conn.on_stop_sending(stream_id, WT_SESSION_GONE)
-                        .map_err(|_| Error::InternalError)?;
-                }
-            }
+        for stream_id in self.webtransport_streams_of(session_id) {
+            self.abandon_webtransport_stream(conn, stream_id, WT_SESSION_GONE)?;
         }
         Ok(())
     }

@@ -27,6 +27,8 @@ pub(super) struct Grant {
     pub(super) streams: [u64; 2],
     /// The other endpoint may send RESET_STREAM_AT.
     pub(super) reliable_reset: bool,
+    /// Largest DATAGRAM frame that the other endpoint may send. Zero means none.
+    pub(super) datagram_size: u64,
 }
 
 impl Grant {
@@ -38,6 +40,7 @@ impl Grant {
             uni: config.initial_max_stream_data_uni,
             streams: [config.initial_max_streams_bidi, config.initial_max_streams_uni],
             reliable_reset: false,
+            datagram_size: 0,
         }
     }
 
@@ -51,6 +54,7 @@ impl Grant {
             0x08 | 0x09 if value > MAX_STREAM_COUNT => return Err(ConnectionError::InvalidPacket),
             0x08 => self.streams[0] = value,
             0x09 => self.streams[UNI] = value,
+            0x20 => self.datagram_size = value,
             _ => {}
         }
         Ok(())
@@ -375,11 +379,29 @@ impl Connection {
     #[cfg(test)]
     pub(in crate::transport) fn allow_reliable_reset_for_test(&mut self) {
         self.stream_limits.theirs.reliable_reset = true;
+        self.stream_limits.theirs.datagram_size = 65_535;
     }
 
     #[cfg(test)]
     pub(super) fn stream_limits_for_test(&self) -> Grant {
         self.stream_limits.theirs
+    }
+
+    /// Whether the peer accepts DATAGRAM frames.
+    #[cfg(test)]
+    pub(in crate::transport) fn peer_supports_datagrams(&self) -> bool {
+        self.stream_limits.theirs.datagram_size > 0
+    }
+
+    /// Ask the peer to stop sending on a stream. What still arrives has to be read as usual.
+    #[cfg(test)]
+    pub(in crate::transport) fn stop_receiving(&mut self, stream_id: u64, error_code: u64) {
+        if self.streams.get(&stream_id).is_some_and(|stream| !stream.recv_done) {
+            Self::queue_control_frame(
+                &mut self.pending_control,
+                Frame::StopSending { stream_id, error_code },
+            );
+        }
     }
 
     /// Whether the peer understands RESET_STREAM_AT.

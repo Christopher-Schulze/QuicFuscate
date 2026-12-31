@@ -164,6 +164,10 @@ impl Connection {
         }
         let received = &recv_buffer[..len];
         #[cfg(test)]
+        if self.drop_abandoned_webtransport_data(stream_id, fin) {
+            return Ok(());
+        }
+        #[cfg(test)]
         if self.webtransport_session_of(stream_id).is_some() {
             return self.receive_webtransport_data(conn, stream_id, received, fin);
         }
@@ -413,7 +417,10 @@ impl Connection {
                     };
                     self.flush_qpack_decoder_instructions(conn)?;
                     #[cfg(test)]
-                    self.track_received_webtransport_headers(stream_id, &headers)?;
+                    if self.track_received_webtransport_headers(conn, stream_id, &headers)? {
+                        self.drop_refused_webtransport_request(stream_id, fin);
+                        return Ok(());
+                    }
                     let current_stream_type = self
                         .streams
                         .get(&stream_id)
@@ -461,6 +468,7 @@ impl Connection {
                     self.record_webtransport_settings(
                         frame_data,
                         conn.peer_supports_reliable_reset(),
+                        conn.peer_supports_datagrams(),
                     )?;
                     if let Some(stream) = self.streams.get_mut(&stream_id) {
                         stream.settings_received = true;

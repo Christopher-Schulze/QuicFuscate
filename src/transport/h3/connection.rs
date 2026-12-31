@@ -513,7 +513,7 @@ impl Connection {
             stream.fin_sent = fin;
         }
         #[cfg(test)]
-        self.settle_webtransport_session(stream_id, headers)?;
+        self.settle_webtransport_session(conn, stream_id, headers)?;
         crate::optimize::telemetry::H3_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::optimize::telemetry::H3_HEADERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if fin {

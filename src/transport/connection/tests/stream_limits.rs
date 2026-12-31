@@ -134,6 +134,7 @@ fn sending_respects_what_the_peer_allows_until_it_allows_more() {
         uni: 0,
         streams: [2, 1],
         reliable_reset: false,
+        datagram_size: 0,
     };
     pair.client.apply_peer_grant(grant);
     let blocked = |client: &Connection, wanted: &Frame<'static>| {

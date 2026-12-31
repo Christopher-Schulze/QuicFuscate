@@ -3,6 +3,15 @@ use super::*;
 use crate::transport::connection::{bench_paired_1rtt_connections, BenchConnectionPair};
 use crate::transport::Connection as Transport;
 
+fn service() -> Service {
+    Service {
+        authority: "vpn.example.com".into(),
+        path: "/assets/wt/session".into(),
+        origins: vec!["https://vpn.example.com".into(), "https://app.example.com".into()],
+        allow_without_origin: false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
     Client,
@@ -28,7 +37,7 @@ impl Pair {
         let config = must_succeed(Config::new());
         let endpoint = |transport: &mut Transport, offers: bool| {
             must_succeed(if offers {
-                Connection::with_webtransport(transport, &config)
+                Connection::with_webtransport(transport, &config, vec![service()])
             } else {
                 Connection::with_transport(transport, &config)
             })
@@ -56,6 +65,7 @@ impl Pair {
             &mut self.client,
             "vpn.example.com",
             "/assets/wt/session",
+            Some("https://vpn.example.com"),
         ));
         let events = self.exchange();
         assert!(
@@ -71,6 +81,10 @@ impl Pair {
         assert!(self.server_h3.webtransport_session_pending(session_id));
         assert!(self.client_h3.webtransport_session_pending(session_id));
         session_id
+    }
+
+    fn accept_session_quietly(&mut self, session_id: u64) {
+        must_succeed(self.server_h3.accept_webtransport_session(&mut self.server, session_id));
     }
 
     fn accept_session(&mut self, session_id: u64) {
@@ -277,9 +291,11 @@ fn every_missing_capability_of_the_peer_prevents_a_session() {
     let mut supports = |settings: &[[u64; 2]]| {
         let payload = varints(&settings.concat());
         [&mut pair.client_h3, &mut pair.server_h3].map(|h3| {
-            must_succeed(h3.record_webtransport_settings(&payload, false));
-            assert!(!h3.peer_supports_webtransport(), "without RESET_STREAM_AT");
-            must_succeed(h3.record_webtransport_settings(&payload, true));
+            for (reset, datagram) in [(false, true), (true, false)] {
+                must_succeed(h3.record_webtransport_settings(&payload, reset, datagram));
+                assert!(!h3.peer_supports_webtransport(), "a transport parameter is missing");
+            }
+            must_succeed(h3.record_webtransport_settings(&payload, true, true));
             h3.peer_supports_webtransport()
         })
     };
@@ -303,10 +319,10 @@ fn every_missing_capability_of_the_peer_prevents_a_session() {
 fn webtransport_cover_session_requires_negotiated_peer_settings() {
     let mut conn = make_conn();
     let config = must_succeed(Config::new());
-    let mut h3 = must_succeed(Connection::with_webtransport(&mut conn, &config));
+    let mut h3 = must_succeed(Connection::with_webtransport(&mut conn, &config, vec![]));
     let next_stream_id = h3.next_stream_id;
     assert!(matches!(
-        h3.open_webtransport_session(&mut conn, "vpn.example.com", "/assets/wt/session"),
+        h3.open_webtransport_session(&mut conn, "vpn.example.com", "/assets/wt/session", None),
         Err(Error::SettingsError)
     ));
     assert_eq!(h3.webtransport_session_count(), 0);
@@ -315,7 +331,7 @@ fn webtransport_cover_session_requires_negotiated_peer_settings() {
     // The settings of a peer without the extension do not help either.
     let mut pair = Pair::new(true, false);
     assert!(matches!(
-        pair.client_h3.open_webtransport_session(&mut pair.client, "vpn.example.com", "/wt"),
+        pair.client_h3.open_webtransport_session(&mut pair.client, "vpn.example.com", "/wt", None),
         Err(Error::SettingsError)
     ));
     assert!(pair.exchange().is_empty());
@@ -886,5 +902,194 @@ fn a_malformed_close_resets_the_session() {
         assert!(reset_with(&events, Side::Client, session_id, H3_MESSAGE_ERROR), "{events:?}");
         assert_eq!(pair.server_h3.webtransport_session_count(), 0);
         assert_eq!(pair.server_h3.next_closed_webtransport_session(), None);
+    }
+}
+
+/// Status of the answer that the client got for its request.
+fn answer(events: &[(Side, u64, Event)], request: u64) -> Option<Vec<u8>> {
+    events.iter().find_map(|(side, id, event)| match event {
+        Event::Headers { list, .. } if *side == Side::Client && *id == request => list
+            .iter()
+            .find(|header| header.name() == b":status")
+            .map(|header| header.value().to_vec()),
+        _ => None,
+    })
+}
+
+#[test]
+fn only_a_configured_resource_and_an_allowed_origin_get_a_session() {
+    let host = "vpn.example.com";
+    let path = "/assets/wt/session";
+    let own = Some("https://vpn.example.com");
+    let cases: [(&str, &str, Option<&str>, Option<&str>); 13] = [
+        (host, path, own, None),
+        ("VPN.example.com:443", path, Some("https://APP.example.com"), None),
+        ("other.example.com", path, own, Some("404")),
+        ("vpn.example.com:8443", path, own, Some("404")),
+        (host, "/assets/wt/session/", own, Some("404")),
+        (host, "/", own, Some("404")),
+        (host, path, None, Some("403")),
+        (host, path, Some(""), Some("403")),
+        (host, path, Some("null"), Some("403")),
+        (host, path, Some("http://vpn.example.com"), Some("403")),
+        (host, path, Some("https://vpn.example.com:8443"), Some("403")),
+        (host, path, Some("https://vpn.example.com.evil.example"), Some("403")),
+        (host, path, Some("https://vpn.example.com, https://evil.example"), Some("403")),
+    ];
+    for (authority, path, origin, refusal) in cases {
+        let mut pair = Pair::new(true, true);
+        let case = format!("{authority} {path} {origin:?}");
+        let request = must_succeed(pair.client_h3.open_webtransport_session(
+            &mut pair.client,
+            authority,
+            path,
+            origin,
+        ));
+        let events = pair.exchange();
+        let told = events.iter().any(|(side, _, _)| *side == Side::Server);
+        assert_eq!(told, refusal.is_none(), "{case}: the application hears only of good requests");
+        assert_eq!(answer(&events, request), refusal.map(|status| status.into()), "{case}");
+        assert_eq!(pair.server_h3.webtransport_session_pending(request), refusal.is_none());
+        if refusal.is_some() {
+            assert_eq!(pair.client_h3.webtransport_session_count(), 0, "{case}");
+            assert_eq!(pair.server_h3.webtransport_session_count(), 0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_malformed_or_surplus_request_is_refused_without_harm() {
+    let (mut pair, _) = Pair::with_session();
+    for _ in 1..4 {
+        let session_id = pair.request_session();
+        pair.accept_session(session_id);
+    }
+    // The client refuses a fifth session itself, so the request is written by hand.
+    let connect = |extra: &[Header]| {
+        let mut headers = vec![
+            Header::new(b":method", b"CONNECT"),
+            Header::new(b":protocol", b"webtransport-h3"),
+            Header::new(b":scheme", b"https"),
+            Header::new(b":authority", b"vpn.example.com"),
+            Header::new(b":path", b"/assets/wt/session"),
+            Header::new(b"origin", b"https://vpn.example.com"),
+        ];
+        headers.extend_from_slice(extra);
+        headers
+    };
+    let twice = connect(&[Header::new(b"origin", b"https://vpn.example.com")]);
+    for (headers, status) in [(connect(&[]), "429"), (twice, "400")] {
+        let request = must_succeed(pair.client_h3.send_request(&mut pair.client, &headers, false));
+        let events = pair.exchange();
+        assert_eq!(answer(&events, request).as_deref(), Some(status.as_bytes()));
+        // What follows on a refused request is dropped.
+        pair.send_raw(request, &[b"\x00\x04late"], true);
+        assert!(pair.exchange().iter().all(|(side, _, _)| *side == Side::Client));
+        assert!(!pair.server_h3.streams.contains_key(&request));
+        assert_eq!(pair.server_h3.webtransport_session_count(), 4);
+    }
+}
+
+#[test]
+fn streams_may_arrive_before_the_request_of_their_session() {
+    let mut pair = Pair::new(true, true);
+    let session_id = pair.client_h3.next_stream_id;
+    let prefix = varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id]);
+    let first = pair.client_h3.next_uni_stream_id;
+    for index in 0..3 {
+        pair.send_raw(first + 4 * index, &[&prefix, b"early"], index == 2);
+    }
+    assert!(pair.exchange().is_empty(), "nobody hears of them yet");
+    pair.client_h3.next_uni_stream_id = first + 12;
+    assert_eq!(pair.request_session(), session_id);
+    pair.accept_session_quietly(session_id);
+    let events = pair.exchange();
+    for index in 0..3 {
+        let stream_id = first + 4 * index;
+        assert!(has_data(&events, Side::Server, stream_id), "{events:?}");
+        assert_eq!(pair.body(Side::Server, stream_id), b"early");
+    }
+    let (_, received) = pair.server_h3.webtransport_data_used(session_id).unwrap();
+    assert_eq!(received, 15, "early data costs credit as well");
+}
+
+#[test]
+fn early_streams_are_limited_and_end_with_a_refused_session() {
+    let mut pair = Pair::new(true, true);
+    let session_id = pair.client_h3.next_stream_id;
+    let prefix = varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id]);
+    let first = pair.client_h3.next_uni_stream_id;
+    let waiting = |pair: &Pair| {
+        (0..17u64)
+            .filter(|index| pair.server_h3.webtransport_stream_is_pending(first + 4 * index))
+            .count()
+    };
+    // Sixteen streams may wait. The next one is turned away, and the connection goes on.
+    for index in 0..17 {
+        pair.send_raw(first + 4 * index, &[&prefix, b"early"], false);
+    }
+    pair.exchange();
+    assert_eq!(waiting(&pair), 16);
+    // One stream alone may not fill the memory either.
+    pair.send_raw(first, &[&[0u8; 70_000]], false);
+    for _ in 0..20 {
+        pair.exchange();
+    }
+    assert_eq!(waiting(&pair), 15);
+
+    pair.client_h3.next_uni_stream_id = first + 68;
+    let request = must_succeed(pair.client_h3.open_webtransport_session(
+        &mut pair.client,
+        "vpn.example.com",
+        "/unknown",
+        None,
+    ));
+    // Data that is on its way when the refusal comes is dropped.
+    pair.send_raw(first + 4, &[b"rest"], false);
+    let events = pair.exchange();
+    assert_eq!(answer(&events, request).as_deref(), Some(&b"404"[..]));
+    assert_eq!(waiting(&pair), 0);
+    // A stream that still follows is no error, its session is just over.
+    pair.send_raw(first + 68, &[&prefix, b"late"], false);
+    assert!(pair.exchange().iter().all(|(side, _, _)| *side == Side::Client));
+    assert!(!pair.server_h3.streams.contains_key(&(first + 68)));
+}
+
+#[test]
+fn capsules_before_the_answer_wait_for_it() {
+    let mut pair = Pair::new(true, true);
+    let session_id = pair.request_session();
+    let more = capsule(WT_MAX_STREAMS_UNI, 9);
+    must_succeed(pair.client_h3.send_body(&mut pair.client, session_id, &more, false));
+    let broken = capsule(WT_MAX_STREAMS_UNI, 9);
+    must_succeed(pair.client_h3.send_body(&mut pair.client, session_id, &broken, false));
+    assert!(pair.exchange().is_empty(), "a pending session takes no capsule");
+    assert!(pair.server_h3.webtransport_session_pending(session_id));
+    // The second one repeats a limit. It counts from the moment of the answer.
+    must_succeed(pair.server_h3.accept_webtransport_session(&mut pair.server, session_id));
+    let events = pair.exchange();
+    assert!(reset_with(&events, Side::Client, session_id, WT_FLOW_CONTROL_ERROR), "{events:?}");
+}
+
+#[test]
+fn datagrams_reach_their_own_session_only() {
+    let (mut pair, session_id) = Pair::with_session();
+    let other = pair.request_session();
+    must_succeed(pair.client_h3.send_webtransport_datagram(
+        &mut pair.client,
+        session_id,
+        b"unreliable",
+    ));
+    assert!(pair
+        .client_h3
+        .send_webtransport_datagram(&mut pair.client, other, b"too early")
+        .is_err());
+    pair.exchange();
+    let datagram = pair.server.dgram_recv_vec().expect("datagram");
+    let found = must_succeed(pair.server_h3.webtransport_datagram(&datagram));
+    assert_eq!(found, Some((session_id, &b"unreliable"[..])));
+    assert_eq!(must_succeed(pair.server_h3.webtransport_datagram(&varints(&[other / 4]))), None);
+    for broken in [&[][..], &[0xC0], &varints(&[1 << 60])] {
+        assert!(pair.server_h3.webtransport_datagram(broken).is_err());
     }
 }

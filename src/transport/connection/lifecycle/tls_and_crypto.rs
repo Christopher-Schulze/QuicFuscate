@@ -62,6 +62,7 @@ fn parse_peer_connection_ids(
     Ok(ids)
 }
 
+const MAX_DATAGRAM_FRAME_SIZE_PARAMETER_ID: u64 = 0x20;
 /// Empty transport parameter that allows RESET_STREAM_AT frames.
 const RESET_STREAM_AT_PARAMETER_ID: u64 = 0x1d;
 
@@ -72,7 +73,7 @@ fn parse_transport_limits(
     let mut offset = 0usize;
     let mut max_udp_payload = None;
     let mut grant = Grant::default();
-    let mut seen = 0u16;
+    let mut seen = 0u64;
     while offset < parameters.len() {
         let (parameter_id, id_len) = qf_transport_pn::varint::read_varint(&parameters[offset..])
             .map_err(|_| crate::error::ConnectionError::InvalidPacket)?;
@@ -87,7 +88,8 @@ fn parse_transport_limits(
         if end > parameters.len() {
             return Err(crate::error::ConnectionError::InvalidPacket);
         }
-        if (MAX_UDP_PAYLOAD_SIZE_PARAMETER_ID..=0x09).contains(&parameter_id) {
+        let is_datagram_size = parameter_id == MAX_DATAGRAM_FRAME_SIZE_PARAMETER_ID;
+        if (MAX_UDP_PAYLOAD_SIZE_PARAMETER_ID..=0x09).contains(&parameter_id) || is_datagram_size {
             let (value, used) = qf_transport_pn::varint::read_varint(&parameters[offset..end])
                 .map_err(|_| crate::error::ConnectionError::InvalidPacket)?;
             if used != value_len || seen & (1 << parameter_id) != 0 {

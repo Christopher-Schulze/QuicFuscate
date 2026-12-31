@@ -14,6 +14,10 @@ impl Connection {
             }
             self.decoder.cancel_stream(stream_id)?;
             #[cfg(test)]
+            if self.drop_abandoned_webtransport_data(stream_id, true) {
+                continue;
+            }
+            #[cfg(test)]
             self.settle_reset_webtransport_stream(conn, stream_id, _final_size)?;
             self.streams.remove(&stream_id);
             self.finished_streams.remove(&stream_id);
