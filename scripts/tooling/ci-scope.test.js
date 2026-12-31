@@ -36,7 +36,7 @@ test("a lane runs when any module of its own commands changed", () => {
   };
   // qf.js loads the command and, with QF_MEASURE, the observer only when it needs them.
   const shared = ["scripts/qf.js", "scripts/tooling/measure.js"];
-  const rust = modules([...shared, "scripts/tooling/rust.js"]);
+  const rust = modules([...shared, "scripts/tooling/rust.js", "scripts/tooling/ci-sources.js"]);
   const frontend = modules([...shared, "scripts/tooling/frontend.js"]);
   expect(frontend).toContain("scripts/tooling/heavy.js");
   expect(rust.filter((path) => !selectLanes([path]).rust)).toEqual([]);

@@ -1,5 +1,5 @@
 // Local development: the running stack in one foreground command, browser tests and the disk cleanup.
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { CheckFailure, expectNoArguments, UsageError } from "./errors.js";
 import { acquireHeavyLock, runHeavy } from "./heavy.js";
@@ -98,19 +98,14 @@ function cargoOutputs() {
 }
 
 /**
- * What to delete in which order: release output, then other targets including fuzzing, then everything.
- * @param {string} root checkout that must own every directory
- * @param {string[]} outputs
+ * Refuses every directory that is not inside this checkout, so a shared one is never deleted.
+ * @param {string} root @param {string[]} outputs
  */
-export function cleanupStages(root, outputs) {
+export function requireOwned(root, outputs) {
   for (const output of outputs) {
     const path = relative(realpathSync(root), realpathSync(output));
     if (path === "" || path === ".." || path.startsWith(`..${sep}`) || path.includes(":")) throw new CheckFailure([`not owned by this checkout, nothing deleted: ${output}`]);
   }
-  /** @param {(name: string) => boolean} matches */
-  const children = (matches) => outputs.flatMap((output) => readdirSync(output, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && matches(entry.name)).map((entry) => join(output, entry.name)));
-  return [children((name) => name === "release"), children((name) => /^\w+-\w+-[\w-]+$/.test(name)), outputs].filter((stage) => stage.length > 0);
 }
 
 /** Wait until no Cargo process uses the directories, and keep new ones out while this process lives. @param {string[]} outputs */
@@ -136,15 +131,12 @@ export async function runClean(args) {
   }
   acquireHeavyLock();
   const outputs = cargoOutputs();
-  const stages = cleanupStages(REPO_ROOT, outputs);
+  requireOwned(REPO_ROOT, outputs);
   acquireCargoLocks(outputs);
-  for (const stage of stages) {
-    if (free() >= MINIMUM_FREE) break;
-    for (const path of stage) {
-      const before = free();
-      rmSync(path, { recursive: true, force: true });
-      console.log(`${new Date().toISOString()} deleted ${path}: ${gigabytes(free() - before)} freed`);
-    }
+  for (const path of outputs) {
+    const before = free();
+    rmSync(path, { recursive: true, force: true });
+    console.log(`${new Date().toISOString()} deleted ${path}: ${gigabytes(free() - before)} freed`);
   }
   if (free() < MINIMUM_FREE) throw new CheckFailure([`only ${gigabytes(free())} free after the cleanup, ${gigabytes(MINIMUM_FREE)} needed`]);
   console.log(`${gigabytes(free())} free`);

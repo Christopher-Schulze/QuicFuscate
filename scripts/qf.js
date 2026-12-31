@@ -55,7 +55,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/remote.js")).runRemote(args),
   },
   clean: {
-    summary: "Free disk space in stages, only when below the 10 GB limit and no build is running",
+    summary: "Delete all Cargo output, only when below the 10 GB limit and no build is running",
     run: async (args) => (await import("./tooling/dev.js")).runClean(args),
   },
   "package admin": {
@@ -117,6 +117,10 @@ const COMMANDS = {
   "ci scope": {
     summary: "Select the push lanes whose inputs changed since the last green run (GitHub Actions)",
     run: async (args) => (await import("./tooling/ci-scope.js")).runCiScope(args),
+  },
+  "ci sources": {
+    summary: "save or restore the file times of the cached build, so unchanged packages are not rebuilt (GitHub Actions)",
+    run: async (args) => (await import("./tooling/ci-sources.js")).runCiSources(args),
   },
   "check workflows": {
     summary: "Check every GitHub workflow with the pinned actionlint",

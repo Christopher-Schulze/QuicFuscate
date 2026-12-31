@@ -75,9 +75,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-push-${{ hashFiles('**/Cargo.lock') }}
-          # A changed lockfile rebuilds only what it changed.
-          restore-keys: ${{ runner.os }}-push-
+          key: ${{ runner.os }}-push-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          # A changed lockfile or crate rebuilds only what it changed.
+          restore-keys: |
+            ${{ runner.os }}-push-${{ hashFiles('**/Cargo.lock') }}-
+            ${{ runner.os }}-push-
+
+      - name: Keep the build of unchanged files
+        run: bun scripts/qf.js ci sources restore
 
       - name: Format, Clippy and library tests
         run: |
@@ -91,6 +96,9 @@ jobs:
         run: |
           [ -z "$BASE_SHA" ] || git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
           bun scripts/qf.js test changed-integrations "$BASE_SHA"
+
+      - name: Record the files of this build for the cache
+        run: bun scripts/qf.js ci sources save
 
   frontend:
     needs: tooling
