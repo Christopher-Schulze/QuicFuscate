@@ -294,8 +294,14 @@ validate_tun_device() {
 
 validate_binary_runs_here() {
   local binary="$1"
-  if ! "$binary" --version >/dev/null 2>&1; then
+  local problem
+  if ! problem="$("$binary" --version 2>&1 >/dev/null)"; then
     echo "error: $binary does not run on this host ($(uname -m))" >&2
+    if [[ "$problem" == *GLIBC_* ]]; then
+      echo "hint: this system is too old for the program. It needs Debian 12, Ubuntu 22.04 or newer." >&2
+      echo "      Nothing was installed." >&2
+      exit 1
+    fi
     echo "hint: use the bundle for this CPU: x86_64 or arm64. Nothing was installed." >&2
     exit 1
   fi

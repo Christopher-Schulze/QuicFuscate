@@ -44,7 +44,8 @@ jobs:
 
   linux-server-bundle:
     needs: release-version-contract
-    runs-on: ubuntu-latest
+    # A program runs on this system and every newer one, never on an older one.
+    runs-on: ubuntu-22.04
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -68,7 +69,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: release-linux-${{ hashFiles('**/Cargo.lock') }}
+          key: release-linux-22.04-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build release binary
         run: cargo build --release --locked --bin quicfuscate
@@ -130,7 +131,8 @@ jobs:
 
   linux-server-bundle-arm64:
     needs: release-version-contract
-    runs-on: ubuntu-24.04-arm
+    # A program runs on this system and every newer one, never on an older one.
+    runs-on: ubuntu-22.04-arm
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -154,7 +156,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: release-linux-arm64-${{ hashFiles('**/Cargo.lock') }}
+          key: release-linux-22.04-arm64-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build native ARM64 release binary
         run: cargo build --release --locked --bin quicfuscate
@@ -250,7 +252,8 @@ jobs:
 
   desktop-linux:
     needs: release-version-contract
-    runs-on: ubuntu-latest
+    # A program runs on this system and every newer one, never on an older one.
+    runs-on: ubuntu-22.04
     env:
       CARGO_INCREMENTAL: "0"
       QUICFUSCATE_DESKTOP_UPDATER_ACTIVE: "true"

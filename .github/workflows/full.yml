@@ -143,9 +143,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun scripts/qf.js test desktop
 
+  # The system on which releases are built, so its programs start on every supported one.
   linux-tunnel:
     timeout-minutes: 45
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,9 +164,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-tunnel-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-22.04-tunnel-${{ hashFiles('**/Cargo.lock') }}
           # A changed lockfile rebuilds only what it changed.
-          restore-keys: ${{ runner.os }}-tunnel-
+          restore-keys: ${{ runner.os }}-22.04-tunnel-
 
       - name: Install netns test dependencies
         run: sudo apt-get update && sudo apt-get install -y tcpdump

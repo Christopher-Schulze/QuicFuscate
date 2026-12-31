@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createSocket } from "node:dgram";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { requireOldSystems } from "../../tooling/package.js";
 import { waitFor, writeTlsIdentity } from "../../tooling/product.js";
 import { REPO_ROOT } from "../../tooling/repo.js";
 
@@ -60,6 +61,8 @@ afterAll(() => {
 
 test("a host that cannot run the server gets the reason and stays as it was", () => {
   const foreign = program("foreign", "no program");
+  // What the loader says on a system with an older library.
+  const tooNew = program("too-new", "#!/bin/sh\necho \"$0: /lib/x86_64-linux-gnu/libc.so.6: version \\`GLIBC_9.99' not found (required by $0)\" >&2\nexit 1\n");
   /** @type {[command: string[], reason: string][]} */
   const refusals = [
     // This user may not read the checkout.
@@ -68,7 +71,8 @@ test("a host that cannot run the server gets the reason and stays as it was", ()
     [installation(["--cert", `${FILES}/missing.crt`]), "cert not found"],
     [installation(["--assets", `${FILES}/missing`]), "admin web assets missing"],
     [installation([], `${FILES}/missing`), "binary not found"],
-    [installation([], foreign), "does not run on this host"],
+    [installation([], foreign), "use the bundle for this CPU"],
+    [installation([], tooNew), "this system is too old for the program"],
     [installation(["--unknown"]), "unknown argument"],
     // A container without the device: /dev/net is empty for this one command.
     [["unshare", "--mount", "bash", "-c", 'mount -t tmpfs none /dev/net && exec "$@"', "bash", ...installation()], "this host has no TUN device"],
@@ -98,6 +102,7 @@ test("an installed server provides the tunnel and keeps its secrets private", as
   expect([mode("/etc/quicfuscate/admin-credentials"), mode("/etc/quicfuscate/quicfuscate.env"), mode("/etc/quicfuscate/qkey-registry.key")]).toEqual(["600", "640", "640"]);
   expect((await fetch("http://127.0.0.1:9000/")).ok).toBe(true);
   expect(readFileSync("/usr/local/bin/quicfuscate").equals(readFileSync(BINARY))).toBe(true);
+  expect(() => requireOldSystems(readFileSync(BINARY))).not.toThrow();
 });
 
 test("a second run is an update, and a version that does not start is taken back", () => {

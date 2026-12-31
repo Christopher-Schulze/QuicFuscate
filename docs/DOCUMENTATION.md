@@ -3280,7 +3280,7 @@ QuicFuscate is released as source plus prebuilt binaries on GitHub Releases. The
 
 | Artifact | Platform | Notes |
 |---|---|---|
-| Server bundle | Linux x86_64, Linux ARM64 | Binary, admin web assets and installer files. Built natively per architecture. |
+| Server bundle | Linux x86_64, Linux ARM64 | Binary, admin web assets and installer files. Built natively per architecture, runs on Debian 12, Ubuntu 22.04 and everything newer (glibc 2.35) |
 | Desktop app | macOS ARM64 | DMG plus signed `.app.tar.gz` updater archive |
 | Desktop app | Linux x86_64 | `.deb` plus signed `.AppImage` |
 | Desktop app | Windows x86_64 | Signed-for-update MSI with the pinned Wintun driver |

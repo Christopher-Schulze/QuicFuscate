@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { UsageError } from "./errors.js";
-import { buildServerBundle, packTarball, placeWintun, privateMembers, publishDirectory, runPackageServer, runProvisionWintun } from "./package.js";
+import { buildServerBundle, packTarball, neededGlibc, placeWintun, privateMembers, publishDirectory, requireOldSystems, runPackageServer, runProvisionWintun } from "./package.js";
 import { temporaryDirectory } from "./product.js";
 
 /** @param {string} root @param {Record<string, string>} files */
@@ -63,6 +63,15 @@ test("the server bundle holds the deployable files and refuses unsafe input", as
   await expect(buildServerBundle({ binary: path("server"), assets: path("none"), outDir: path("refused") })).rejects.toThrow("assets missing");
   await expect(buildServerBundle({ binary: path("none"), assets: path("web"), outDir: path("refused") })).rejects.toThrow("binary not found");
   expect(existsSync(path("refused"))).toBe(false);
+});
+
+test("a release that older systems cannot start is not packed", () => {
+  const program = (/** @type {string[]} */ ...versions) => Buffer.from(versions.map((version) => `GLIBC_${version}\0`).join("junk"), "latin1");
+  expect(neededGlibc(program("2.2.5", "2.17", "2.9"))).toBe("2.17");
+  expect(neededGlibc(Buffer.from("GLIBC_PRIVATE\0 static"))).toBeNull();
+  for (const old of [["2.35", "2.4"], ["2.17"], []]) expect(() => requireOldSystems(program(...old))).not.toThrow();
+  expect(() => requireOldSystems(program("2.17", "2.39"))).toThrow("needs glibc 2.39");
+  expect(() => requireOldSystems(program("3.0"))).toThrow("needs glibc 3.0");
 });
 
 test("wrong options are usage errors", async () => {

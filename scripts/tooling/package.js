@@ -13,6 +13,23 @@ const ADMIN_ASSETS = join(REPO_ROOT, "assets/web-admin");
 const OUTPUT = join(REPO_ROOT, "scripts/out");
 /** Only builds with the `wire-proof` feature contain this name. They can export session keys. */
 const KEY_EXPORT_MARKER = "QUICFUSCATE_PRIVATE_KEY_DUMP";
+/** Debian 12 has 2.36 and Ubuntu 22.04 has 2.35. */
+const OLDEST_GLIBC = "2.35";
+
+/** The newest glibc that a program asks for, or null without one. @param {Uint8Array} program */
+export function neededGlibc(program) {
+  const versions = [...Buffer.from(program).toString("latin1").matchAll(/GLIBC_(\d+)\.(\d+)[\d.]*\0/g)].map(([, major, minor]) => [Number(major), Number(minor)]);
+  const newest = versions.sort((left, right) => left[0] - right[0] || left[1] - right[1]).at(-1);
+  return newest ? newest.join(".") : null;
+}
+
+/** Whether the supported systems can start a program. @param {Uint8Array} program */
+export function requireOldSystems(program) {
+  const needed = neededGlibc(program);
+  if (needed !== null && Bun.semver.order(`${needed}.0`, `${OLDEST_GLIBC}.0`) > 0) {
+    throw new CheckFailure([`the program needs glibc ${needed}, but Debian 12 and Ubuntu 22.04 have to start it: build it on a system with glibc ${OLDEST_GLIBC}`]);
+  }
+}
 
 /** The product version, after every manifest agreed on it. */
 function releaseVersion() {
@@ -117,6 +134,8 @@ function filesBelow(directory, prefix) {
 export async function buildServerBundle({ binary, assets = ADMIN_ASSETS, outDir = join(OUTPUT, "build"), name = "quicfuscate-server-bundle" }) {
   if (!existsSync(binary)) throw new CheckFailure([`binary not found: ${binary}`]);
   const program = readFileSync(binary);
+  // Only a release has to run elsewhere. A local package is for this machine.
+  if (process.env.CI) requireOldSystems(program);
   if (program.includes(KEY_EXPORT_MARKER)) throw new CheckFailure([`refusing to package a wire-proof diagnostic binary: ${binary}`]);
   if (!existsSync(join(assets, "index.html"))) {
     throw new CheckFailure([`assets missing: ${join(assets, "index.html")} (run 'bun scripts/qf.js package admin' first)`]);

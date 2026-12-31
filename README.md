@@ -469,7 +469,7 @@ Each release on the [Releases page](https://github.com/Christopher-Schulze/QuicF
 | Linux desktop (x86_64) | `QuicFuscate_<version>_amd64.AppImage`, `QuicFuscate_<version>_amd64.deb` |
 | Integrity | `checksums-sha256.txt` with detached signature `checksums-sha256.txt.sig` |
 
-Install the Linux server from an unpacked bundle. It needs root, systemd and `/dev/net/tun`. Containers and small virtual servers often lack that device; the installer tells you before it changes anything. Run the same command again to update:
+Install the Linux server from an unpacked bundle. It runs on Debian 12, Ubuntu 22.04 and newer systems, x86_64 or ARM64, and needs root, systemd and `/dev/net/tun`. Containers and small virtual servers often lack that device; the installer tells you before it changes anything. Run the same command again to update:
 ```bash
 sudo ./ops/install-server-linux.sh --binary ./bin/quicfuscate \
   --cert /path/fullchain.pem --key /path/privkey.pem --assets ./share/admin-web \
