@@ -59,6 +59,8 @@ const ACK_ROOM_PACKETS: usize = 8;
 
 /// Queue that proves a slower or longer path. Less is ordinary jitter.
 const STANDING_QUEUE: Duration = Duration::from_millis(5);
+/// Queue that no delayed acknowledgement explains: the longest delay of a receiver is 25 ms.
+const UNDENIABLE_QUEUE: Duration = Duration::from_millis(30);
 /// Cycles in a row with a standing queue before the minimum RTT is measured again. A slower path
 /// lowers the bandwidth estimate within two cycles, and its queue is gone by then.
 const QUEUED_CYCLES: u32 = 4;
@@ -88,10 +90,13 @@ impl QueueWatch {
     }
 
     /// End a gain cycle and tell whether its queue never emptied. The delayed ACK of a lone packet
-    /// looks like a queue, so a quiet cycle says nothing.
+    /// looks like a queue, so a quiet cycle says nothing unless the queue is longer than any delay.
+    /// A path that became much slower makes the application look quiet, too.
     pub(crate) fn end_cycle(&mut self, min_rtt: Duration, quiet: bool, now: Instant) -> bool {
         let lowest = self.cycle_min_rtt.take();
-        let queued = !quiet && lowest.is_some_and(|rtt| rtt_has_grown(min_rtt, rtt));
+        let queued = lowest.is_some_and(|rtt| {
+            rtt_has_grown(min_rtt, rtt) && (!quiet || rtt > min_rtt + UNDENIABLE_QUEUE)
+        });
         if !queued {
             self.queued_cycles = 0;
         } else {
@@ -384,6 +389,20 @@ mod burst_tests {
         assert_eq!(paced_burst(2_000, MSS, u64::MAX, PACED_BURST_MAX), 2_000);
         let cubic = paced_burst(1_000_000, MSS, u64::MAX, LOSS_BASED_BURST_PACKETS * MSS);
         assert_eq!(cubic, 12_000);
+    }
+
+    #[test]
+    fn a_quiet_sender_only_believes_in_a_queue_that_no_ack_delay_explains() {
+        let start = Instant::now();
+        let known = Duration::from_millis(20);
+        let queued = |rtt, quiet| {
+            let mut watch = QueueWatch::new(start);
+            watch.record(Duration::from_millis(rtt));
+            watch.end_cycle(known, quiet, start)
+        };
+        assert!(!queued(24, false) && queued(40, false));
+        assert!(!queued(45, true), "20 ms and a delayed ACK");
+        assert!(queued(60, true), "a path that became slower");
     }
 
     #[test]

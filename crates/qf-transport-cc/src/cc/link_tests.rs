@@ -48,6 +48,8 @@ struct Link {
     settle: f64,
     /// Packets per acknowledgement.
     ack_every: usize,
+    /// The sender only looks for acknowledgements this often, so they come in clumps.
+    clump: Duration,
 }
 
 struct Sent {
@@ -81,6 +83,7 @@ impl Link {
         let mut arrivals: VecDeque<(Instant, u64)> = VecDeque::new();
         let mut waiting: Vec<u64> = Vec::new();
         let mut ack_due: Option<Instant> = None;
+        let mut next_look = start;
         let mut acks: VecDeque<(Instant, Duration, Vec<u64>)> = VecDeque::new();
         let mut last_arrival = start;
         let mut min_rtt = Duration::MAX;
@@ -130,7 +133,11 @@ impl Link {
                     ));
                     ack_due = None;
                 }
-                while acks.front().is_some_and(|(at, ..)| *at <= now) {
+                let looks = self.clump.is_zero() || now >= next_look;
+                if looks {
+                    next_look = now + self.clump;
+                }
+                while looks && acks.front().is_some_and(|(at, ..)| *at <= now) {
                     let (_, delay, ids) = acks.pop_front().expect("ack");
                     let largest = *ids.iter().max().expect("packet");
                     if let Some(packet) = flying.get(&largest) {
@@ -237,6 +244,7 @@ fn link(round_trip: u64, queue_ms: f64, ack_every: usize) -> Link {
         queue_seconds: queue_ms / 1_000.0,
         settle: 2.0,
         ack_every,
+        clump: Duration::ZERO,
     }
 }
 
@@ -399,5 +407,50 @@ fn persistent_congestion_starts_every_controller_from_a_small_window() {
         cc.on_persistent_congestion(2 * PACKET);
         round(&mut cc, 2);
         assert!(cc.cwnd() <= 8 * PACKET, "{algorithm:?}: {} bytes", cc.cwnd());
+    }
+}
+
+/// The minimum RTT that a controller knows expires. BBR3 replaced it by a value from a full queue
+/// and never emptied that queue to look again, so it grew to 0.9 s within 48 s.
+#[test]
+fn bbr3_keeps_a_long_transfer_from_building_a_queue() {
+    for (rate, round_trip) in [(50.0, 20), (50.0, 40), (10.0, 20), (200.0, 10)] {
+        for clump in [0, 2, 5, 10] {
+            let clump = Duration::from_millis(clump);
+            let path = Link { clump, ..link(round_trip, 1_000.0, 8) };
+            // Longer than several filter windows.
+            let phases = [Phase { seconds: 6.0, ..steady(rate, 0.0) }; 8];
+            let outcomes = path.run(Algorithm::Bbr3, &phases);
+            // Two bandwidth-delay products in flight are one round trip of queue. The window adds
+            // room for one ACK and its boost, and clumped ACKs are late by their interval.
+            let room = 13.0 * PACKET as f64 / (rate * MBIT) * 1_000.0;
+            let most = round_trip as f64 + room + 5.0 * clump.as_secs_f64() * 1_000.0 + 2.0;
+            for outcome in &outcomes {
+                let place = format!("{rate} Mbit/s, {round_trip} ms, clumps of {clump:?}");
+                assert!(outcome.queue_ms < most, "{place}: {outcomes:#?}");
+                assert!(outcome.used > 0.93, "{place}: {outcomes:#?}");
+            }
+        }
+    }
+}
+/// Every probe left a part of its data in the queue. Now the draining phase ends when it is empty.
+#[test]
+fn bbr3_drains_what_its_probes_leave_behind() {
+    for (rate, round_trip) in [(50.0, 20), (50.0, 40), (200.0, 10)] {
+        for clump in [0, 2, 5] {
+            let path = Link {
+                clump: Duration::from_millis(clump),
+                settle: 0.0,
+                ..link(round_trip, 3_000.0, 8)
+            };
+            // The path was faster before, so the queue starts full.
+            let mut phases = vec![steady(230.0, 0.0)];
+            phases.extend([Phase { seconds: 2.0, ..steady(rate, 0.0) }; 4]);
+            for outcome in &path.run(Algorithm::Bbr3, &phases)[2..] {
+                let place = format!("{rate} Mbit/s, {round_trip} ms, clumps of {clump} ms");
+                assert!(outcome.queue_ms < 10.0, "{place}: {outcome:?}");
+                assert!(outcome.used > 0.95, "{place}: {outcome:?}");
+            }
+        }
     }
 }

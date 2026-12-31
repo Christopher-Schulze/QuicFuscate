@@ -90,12 +90,20 @@ pub struct Bbr3 {
     queue_watch: QueueWatch,
     /// Minimum RTT that a queue of several cycles called into question.
     doubted_min_rtt: Option<Duration>,
+    /// A measurement that confirmed the minimum RTT answers all doubts until then.
+    trusted_until: Option<Instant>,
     min_rtt: Duration,
     rtt: Duration,
     /// EWMA RTT variance propagated from recovery (RFC 6298 `rttvar`).
     rtt_var: Duration,
     min_rtt_window: Duration,
     min_rtt_expired: bool,
+    /// Expired minimum RTT. The model keeps it until PROBE_RTT has emptied the queue: the sample
+    /// that replaces it could contain a standing queue, and a model built on that would keep the
+    /// queue and let it grow with every window.
+    expired_min_rtt: Option<Duration>,
+    /// Smallest RTT while the window is reduced to measure it.
+    probed_min_rtt: Option<Duration>,
     // Loss tracking
     loss_acked: f32,
     loss_lost: f32,
@@ -114,7 +122,6 @@ pub struct Bbr3 {
     extra_acked: usize,
     epoch_start: bool,
     idle_restart: bool,
-    probe_rtt_min_us: u64,
     probe_rtt_min_stamp: Instant,
     delivered: u64,
     delivered_time: Instant,
@@ -186,11 +193,14 @@ impl Bbr3 {
             round_use: SendUse::new(now),
             queue_watch: QueueWatch::new(now),
             doubted_min_rtt: None,
+            trusted_until: None,
             min_rtt: INITIAL_RTT,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
             min_rtt_window: configured_min_rtt_window_with_snapshot(environment),
             min_rtt_expired: false,
+            expired_min_rtt: None,
+            probed_min_rtt: None,
             loss_acked: 0.0,
             loss_lost: 0.0,
             loss_alpha: 0.1,
@@ -207,7 +217,6 @@ impl Bbr3 {
             extra_acked: 0,
             epoch_start: false,
             idle_restart: false,
-            probe_rtt_min_us: 200_000,
             probe_rtt_min_stamp: now,
             delivered: 0,
             delivered_time: now,
@@ -222,6 +231,11 @@ impl Bbr3 {
         }
     }
 
+    /// Minimum RTT that the model builds on.
+    fn model_rtt(&self) -> Duration {
+        self.expired_min_rtt.unwrap_or(self.min_rtt)
+    }
+
     /// Mark the minimum-RTT sample stale without exposing an unbounded BDP.
     fn refresh_min_rtt_window(&mut self, now: Instant) -> bool {
         if self.min_rtt_expired {
@@ -230,7 +244,6 @@ impl Bbr3 {
         if now.saturating_duration_since(self.probe_rtt_min_stamp) < self.min_rtt_window {
             return false;
         }
-        self.min_rtt = self.rtt;
         self.min_rtt_expired = true;
         true
     }
@@ -308,7 +321,7 @@ impl Bbr3 {
                 }
             }
             State::Drain => {
-                let bdp = (self.btlbw as f64 * self.min_rtt.as_secs_f64()) as usize;
+                let bdp = (self.btlbw as f64 * self.model_rtt().as_secs_f64()) as usize;
                 // An outdated minimum RTT makes the target too small to ever reach.
                 let overdue = now.saturating_duration_since(self.cycle_stamp) > self.rtt * 4;
                 if self.bytes_in_flight <= bdp || overdue {
@@ -324,7 +337,9 @@ impl Bbr3 {
                 }
             }
             State::ProbeBw => {
-                if now.duration_since(self.cycle_stamp) > self.min_rtt {
+                if now.duration_since(self.cycle_stamp) > self.model_rtt()
+                    && !self.has_queue_to_drain(now)
+                {
                     let next = (self.cycle_index + 1) % 8;
                     self.cycle_index = next;
                     if next == 0 {
@@ -333,39 +348,50 @@ impl Bbr3 {
                     self.pacing_gain = self.phase_gain(next);
                     self.cycle_stamp = now;
                 }
-                if self.queue_watch.doubts_min_rtt(self.rtt, now) {
-                    self.doubted_min_rtt = Some(self.min_rtt);
+                if self.queue_watch.doubts_min_rtt(self.rtt, now)
+                    && self.trusted_until.is_none_or(|until| now >= until)
+                {
+                    self.doubted_min_rtt = Some(self.model_rtt());
                     self.queue_watch = QueueWatch::new(now);
-                    self.min_rtt_expired = true;
                     self.enter_probe_rtt(now);
                 }
-                // PROBE_RTT shrinks cwnd to 4*MSS to re-measure min_rtt; doing
-                // that while the path is unstable (high EWMA variance) would
-                // sacrifice throughput without yielding a usable min sample.
-                // Defer entry until rttvar settles at or below min_rtt/8.
-                else if (min_rtt_expired
-                    || now.saturating_duration_since(self.probe_rtt_min_stamp)
-                        > std::cmp::max(
-                            self.min_rtt_window,
-                            Duration::from_micros(self.probe_rtt_min_us),
-                        ))
-                    && self.rtt_var <= self.min_rtt / 8
-                {
-                    self.enter_probe_rtt(now);
+                // PROBE_RTT shrinks the window to re-measure min_rtt. While the RTT varies a lot it
+                // would yield no usable sample, so it waits for a calmer moment, but not for ever:
+                // clumped ACKs alone keep the variance high.
+                else if min_rtt_expired || self.expired_min_rtt.is_some() {
+                    let waited = now.saturating_duration_since(self.probe_rtt_min_stamp);
+                    if self.rtt_var <= self.model_rtt() / 8 || waited > self.min_rtt_window / 2 {
+                        self.enter_probe_rtt(now);
+                    }
                 }
             }
             State::ProbeRtt => {
-                self.cwnd = self.mss * 4;
+                // A sample near the known minimum proves that the queue is empty and the path the
+                // same. Waiting longer would only cost bandwidth.
+                let known = self.model_rtt();
+                let confirmed = self
+                    .probed_min_rtt
+                    .is_some_and(|rtt| rtt <= known + (known / 16).max(Duration::from_millis(1)));
                 if let Some(done) = self.probe_rtt_done_stamp {
-                    if now >= done {
+                    if now >= done || confirmed {
                         self.state = State::ProbeBw;
                         self.cwnd = self.prior_cwnd;
                         self.probe_rtt_min_stamp = now;
                         self.min_rtt_expired = false;
+                        // Taking over a slightly larger sample would let the minimum creep upwards.
+                        self.min_rtt = match self.probed_min_rtt.take() {
+                            Some(probed) if !confirmed => probed,
+                            Some(probed) => probed.min(known),
+                            None => known,
+                        };
+                        self.expired_min_rtt = None;
+                        self.rate_window = rate_window(self.min_rtt);
                         self.probe_rtt_round_done = true;
                         let doubted = self.doubted_min_rtt.take();
                         if doubted.is_some_and(|before| rtt_has_grown(before, self.min_rtt)) {
                             self.restart_startup();
+                        } else {
+                            self.trusted_until = Some(now + self.min_rtt_window);
                         }
                     }
                 }
@@ -383,7 +409,7 @@ impl Bbr3 {
         // Update cwnd
         self.extra_acked = self.ack_epoch_acked.saturating_sub(self.cwnd);
         let burst_boost = ((self.extra_acked / self.mss).min(4)) * self.mss;
-        let mut target_cwnd = (self.cwnd_gain * self.btlbw as f64 * self.min_rtt.as_secs_f64())
+        let mut target_cwnd = (self.cwnd_gain * self.btlbw as f64 * self.model_rtt().as_secs_f64())
             as usize
             + burst_boost;
         // After persistent congestion the window first has to grow back.
@@ -394,9 +420,13 @@ impl Bbr3 {
             target_cwnd = target_cwnd.saturating_add(self.mss);
             self.epoch_start = false;
         }
-        let cwnd_floor =
-            if matches!(self.state, State::ProbeRtt) { self.mss * 4 } else { self.min_cwnd };
-        self.cwnd = std::cmp::max(target_cwnd, cwnd_floor);
+        self.cwnd = if matches!(self.state, State::ProbeRtt) {
+            // Half a bandwidth-delay product empties the queue and keeps the data flowing.
+            let bdp = (self.btlbw as f64 * self.model_rtt().as_secs_f64()) as usize;
+            (bdp / 2).max(self.mss * 4)
+        } else {
+            target_cwnd.max(self.min_cwnd)
+        };
 
         // Update pacing rate
         if self.bytes_in_flight == 0 {
@@ -424,19 +454,41 @@ impl Bbr3 {
         }
     }
 
+    /// Whether the draining phase has to go on. Ending it after a fixed time left a part of every
+    /// probe in the queue, until the window was full of it.
+    fn has_queue_to_drain(&self, now: Instant) -> bool {
+        let bdp = (self.btlbw as f64 * self.model_rtt().as_secs_f64()) as usize;
+        self.cycle_index == 1
+            && self.bytes_in_flight > bdp + ACK_ROOM_PACKETS * self.mss
+            && now.duration_since(self.cycle_stamp) < self.model_rtt() * 8
+    }
+
     fn end_path_cycle(&mut self, now: Instant) {
         self.cycle_loss = self.path_cycle.loss();
         let quiet = self.cycle_use.is_quiet(self.btlbw, now);
         self.cycle_use = SendUse::new(now);
-        let queued = self.queue_watch.end_cycle(self.min_rtt, quiet, now);
+        let queued = self.queue_watch.end_cycle(self.model_rtt(), quiet, now);
+        if !queued && !quiet {
+            // The queue emptied by itself and showed the known round trip. That is all a probe
+            // could find out, so none is due.
+            self.min_rtt = self.model_rtt();
+            self.expired_min_rtt = None;
+            self.min_rtt_expired = false;
+            self.probe_rtt_min_stamp = now;
+        }
         self.btlbw = self.path_cycle.finish(self.btlbw, queued, self.mss);
     }
 
     fn enter_probe_rtt(&mut self, now: Instant) {
         self.state = State::ProbeRtt;
+        self.probed_min_rtt = None;
         self.prior_cwnd = self.cwnd;
-        // What is still in the queue needs one round trip before the measurement counts.
-        self.probe_rtt_done_stamp = Some(now + PROBE_RTT_DURATION.max(self.rtt * 2));
+        // What is still in the queue needs one round trip before the measurement counts. A regular
+        // probe lasts long enough to overlap with those of other senders. A doubt only asks about
+        // this path.
+        let shortest =
+            if self.doubted_min_rtt.is_some() { Duration::ZERO } else { PROBE_RTT_DURATION };
+        self.probe_rtt_done_stamp = Some(now + shortest.max(self.rtt * 2));
     }
 
     /// Look for the bandwidth of a changed path from the current estimate on.
@@ -452,14 +504,24 @@ impl Bbr3 {
     fn update_rtt_at(&mut self, rtt: Duration, now: Instant) {
         self.rtt = rtt;
         self.queue_watch.record(rtt);
-        let window_expired =
-            now.saturating_duration_since(self.probe_rtt_min_stamp) >= self.min_rtt_window;
-        if self.min_rtt_expired || window_expired || rtt < self.min_rtt {
+        if matches!(self.state, State::ProbeRtt) {
+            self.probed_min_rtt = Some(self.probed_min_rtt.map_or(rtt, |min| min.min(rtt)));
+        }
+        let age = now.saturating_duration_since(self.probe_rtt_min_stamp);
+        if rtt <= self.model_rtt() {
+            self.min_rtt = rtt;
+            self.expired_min_rtt = None;
+            self.probe_rtt_min_stamp = now;
+            self.min_rtt_expired = false;
+        } else if self.expired_min_rtt.is_some() {
+            self.min_rtt = self.min_rtt.min(rtt);
+        } else if self.min_rtt_expired || age >= self.min_rtt_window {
+            self.expired_min_rtt = Some(self.min_rtt);
             self.min_rtt = rtt;
             self.probe_rtt_min_stamp = now;
             self.min_rtt_expired = false;
         }
-        self.rate_window = rate_window(self.min_rtt);
+        self.rate_window = rate_window(self.model_rtt());
     }
 }
 
@@ -567,6 +629,9 @@ impl CongestionController for Bbr3 {
             self.btlbw = 0;
             self.path_cycle = PathCycle::default();
             self.min_rtt = event.validation_rtt;
+            self.expired_min_rtt = None;
+            self.probed_min_rtt = None;
+            self.trusted_until = None;
             self.rtt = event.validation_rtt;
             self.rtt_var = event.validation_rtt / 2;
             self.loss_acked = 0.0;
