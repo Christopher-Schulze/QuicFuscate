@@ -35,6 +35,8 @@ const STARTUP_LOSS_THRESH: f64 = 0.02;
 const PROBE_BW_UP_GAIN: f64 = 1.25;
 /// ProbeBW DOWN phase pacing gain.
 const PROBE_BW_DOWN_GAIN: f64 = 0.90;
+/// Round trips after which DOWN ends although data of the probe is still in the queue.
+const DOWN_ROUNDS: u32 = 8;
 /// ProbeBW CRUISE phase pacing gain.
 const PROBE_BW_CRUISE_GAIN: f64 = 1.0;
 /// ProbeBW UP phase cwnd gain (headroom for probing).
@@ -146,6 +148,13 @@ pub struct Bbr2 {
     queue_watch: QueueWatch,
     /// Minimum RTT that a queue of several cycles called into question.
     doubted_min_rtt: Option<Duration>,
+    /// A measurement that confirmed the minimum RTT answers all doubts until then.
+    trusted_until: Option<Instant>,
+    /// Expired minimum RTT. The model keeps it until ProbeRTT has emptied the queue, because the
+    /// sample that replaces it could contain a standing queue.
+    expired_min_rtt: Option<Duration>,
+    /// Smallest RTT while the window is reduced to measure it.
+    probed_min_rtt: Option<Duration>,
     // RTT tracking
     min_rtt: Duration,
     rtt: Duration,
@@ -247,6 +256,9 @@ impl Bbr2 {
             cycle_use: SendUse::new(now),
             queue_watch: QueueWatch::new(now),
             doubted_min_rtt: None,
+            trusted_until: None,
+            expired_min_rtt: None,
+            probed_min_rtt: None,
             min_rtt: INITIAL_RTT,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
@@ -292,9 +304,14 @@ impl Bbr2 {
         MIN_PIPE_CWND_PKTS * self.mss
     }
 
+    /// Minimum RTT that the model builds on.
+    fn model_rtt(&self) -> Duration {
+        self.expired_min_rtt.unwrap_or(self.min_rtt)
+    }
+
     /// Bandwidth-delay product.
     fn bdp(&self) -> usize {
-        (self.max_bw as f64 * self.min_rtt.as_secs_f64()) as usize
+        (self.max_bw as f64 * self.model_rtt().as_secs_f64()) as usize
     }
 
     /// Mark the minimum-RTT sample stale without exposing an unbounded BDP.
@@ -305,7 +322,6 @@ impl Bbr2 {
         if now.saturating_duration_since(self.min_rtt_stamp) < self.min_rtt_window {
             return false;
         }
-        self.min_rtt = self.rtt;
         self.min_rtt_expired = true;
         true
     }
@@ -408,6 +424,7 @@ impl Bbr2 {
         self.cwnd_gain = PROBE_RTT_CWND_GAIN;
         self.prior_cwnd = self.cwnd;
         self.probe_rtt_done_stamp = None;
+        self.probed_min_rtt = None;
     }
 
     fn update_state_machine(&mut self, now: Instant) {
@@ -438,7 +455,7 @@ impl Bbr2 {
         let elapsed = now.duration_since(self.cycle_stamp);
 
         // Check if the minimum-RTT sample has expired.
-        if min_rtt_expired {
+        if min_rtt_expired || self.expired_min_rtt.is_some() {
             self.enter_probe_rtt();
             return;
         }
@@ -446,7 +463,7 @@ impl Bbr2 {
         match phase {
             ProbeBwPhase::Up => {
                 // Exit UP after one min_rtt or if inflight is above target
-                if elapsed > self.min_rtt || self.bytes_in_flight > self.target_inflight() {
+                if elapsed > self.model_rtt() || self.bytes_in_flight > self.target_inflight() {
                     self.state = State::ProbeBW(ProbeBwPhase::Down);
                     self.pacing_gain = PROBE_BW_DOWN_GAIN;
                     self.cwnd_gain = DEFAULT_CWND_GAIN;
@@ -456,7 +473,7 @@ impl Bbr2 {
             ProbeBwPhase::Down => {
                 // Exit DOWN once inflight drained below BDP. ACKs that are still on their way
                 // can keep it above on a short path, so the phase is bounded as well.
-                if elapsed > self.min_rtt * 4 || self.bytes_in_flight <= self.bdp() {
+                if elapsed > self.model_rtt() * DOWN_ROUNDS || self.bytes_in_flight <= self.bdp() {
                     self.state = State::ProbeBW(ProbeBwPhase::Cruise);
                     self.pacing_gain = PROBE_BW_CRUISE_GAIN;
                     self.cwnd_gain = DEFAULT_CWND_GAIN;
@@ -465,18 +482,25 @@ impl Bbr2 {
             }
             ProbeBwPhase::Cruise => {
                 // Probe again after six cycles of one min_rtt each
-                if elapsed > self.min_rtt {
+                if elapsed > self.model_rtt() {
                     self.cycle_stamp = now;
                     self.cycle_count += 1;
                 }
                 if self.cycle_count >= 6 {
                     let quiet = self.cycle_use.is_quiet(self.max_bw, now);
                     self.cycle_use = SendUse::new(now);
-                    self.queue_watch.end_cycle(self.min_rtt, quiet, now);
-                    if self.queue_watch.doubts_min_rtt(self.rtt, now) {
+                    let queued = self.queue_watch.end_cycle(self.model_rtt(), quiet, now);
+                    if !queued && !quiet {
+                        // The queue emptied by itself and showed the known round trip. That is all
+                        // a probe could find out, so none is due.
+                        self.min_rtt = self.model_rtt();
+                        self.min_rtt_stamp = now;
+                    }
+                    if self.queue_watch.doubts_min_rtt(self.rtt, now)
+                        && self.trusted_until.is_none_or(|until| now >= until)
+                    {
                         self.queue_watch = QueueWatch::new(now);
-                        self.doubted_min_rtt = Some(self.min_rtt);
-                        self.min_rtt_expired = true;
+                        self.doubted_min_rtt = Some(self.model_rtt());
                         self.enter_probe_rtt();
                         return;
                     }
@@ -490,25 +514,46 @@ impl Bbr2 {
     }
 
     fn update_probe_rtt(&mut self, now: Instant) {
-        // Reduce cwnd to minimum
-        self.cwnd = self.min_pipe_cwnd();
+        // Half a bandwidth-delay product empties the queue and keeps the data flowing.
+        let reduced = (self.bdp() / 2).max(self.min_pipe_cwnd());
+        self.cwnd = reduced;
 
-        if self.probe_rtt_done_stamp.is_none() && self.bytes_in_flight <= self.min_pipe_cwnd() {
-            // Inflight drained, start the timer
-            // What is still in the queue needs one round trip before the measurement counts.
-            self.probe_rtt_done_stamp = Some(now + PROBE_RTT_DURATION.max(self.rtt * 2));
+        if self.probe_rtt_done_stamp.is_none() && self.bytes_in_flight <= reduced {
+            // What is still in the queue needs one round trip before the measurement counts. A
+            // doubt only asks about this path, so it need not overlap with other senders.
+            let shortest =
+                if self.doubted_min_rtt.is_some() { Duration::ZERO } else { PROBE_RTT_DURATION };
+            self.probe_rtt_done_stamp = Some(now + shortest.max(self.rtt * 2));
         }
 
+        // A sample near the known minimum proves that the queue is empty and the path the same.
+        let known = self.model_rtt();
+        let confirmed = self
+            .probed_min_rtt
+            .is_some_and(|rtt| rtt <= known + (known / 16).max(Duration::from_millis(1)));
+        if confirmed && self.probe_rtt_done_stamp.is_none() {
+            self.probe_rtt_done_stamp = Some(now);
+        }
         if let Some(done) = self.probe_rtt_done_stamp {
-            if now >= done {
+            if now >= done || confirmed {
                 // Restore cwnd and return to ProbeBW
                 self.min_rtt_stamp = now;
                 self.min_rtt_expired = false;
+                // Taking over a slightly larger sample would let the minimum creep upwards.
+                self.min_rtt = match self.probed_min_rtt.take() {
+                    Some(probed) if !confirmed => probed,
+                    Some(probed) => probed.min(known),
+                    None => known,
+                };
+                self.expired_min_rtt = None;
+                self.rate_window = rate_window(self.min_rtt);
                 self.cwnd = max(self.prior_cwnd, self.min_pipe_cwnd());
                 self.enter_probe_bw(now);
                 let doubted = self.doubted_min_rtt.take();
                 if doubted.is_some_and(|before| rtt_has_grown(before, self.min_rtt)) {
                     self.restart_startup();
+                } else {
+                    self.trusted_until = Some(now + self.min_rtt_window);
                 }
             }
         }
@@ -607,14 +652,24 @@ impl Bbr2 {
 
     fn update_rtt_at(&mut self, rtt: Duration, now: Instant) {
         self.rtt = rtt;
-        let window_expired =
-            now.saturating_duration_since(self.min_rtt_stamp) >= self.min_rtt_window;
-        if self.min_rtt_expired || window_expired || rtt < self.min_rtt {
+        if matches!(self.state, State::ProbeRTT) {
+            self.probed_min_rtt = Some(self.probed_min_rtt.map_or(rtt, |min| min.min(rtt)));
+        }
+        let age = now.saturating_duration_since(self.min_rtt_stamp);
+        if rtt <= self.model_rtt() {
+            self.min_rtt = rtt;
+            self.expired_min_rtt = None;
+            self.min_rtt_stamp = now;
+            self.min_rtt_expired = false;
+        } else if self.expired_min_rtt.is_some() {
+            self.min_rtt = self.min_rtt.min(rtt);
+        } else if self.min_rtt_expired || age >= self.min_rtt_window {
+            self.expired_min_rtt = Some(self.min_rtt);
             self.min_rtt = rtt;
             self.min_rtt_stamp = now;
             self.min_rtt_expired = false;
         }
-        self.rate_window = rate_window(self.min_rtt);
+        self.rate_window = rate_window(self.model_rtt());
         self.queue_watch.record(rtt);
     }
 }
@@ -746,6 +801,9 @@ impl CongestionController for Bbr2 {
             self.max_bw_filter = MaxBwFilter::new();
             self.max_bw = 0;
             self.min_rtt = event.validation_rtt;
+            self.expired_min_rtt = None;
+            self.probed_min_rtt = None;
+            self.trusted_until = None;
             self.rtt = event.validation_rtt;
             self.rtt_var = event.validation_rtt / 2;
             self.min_rtt_stamp = event.now;
