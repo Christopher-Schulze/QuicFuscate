@@ -2,21 +2,6 @@ use super::*;
 
 const ASSIGNMENT_CLOSE_SEND_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Borrowed view of the TUN descriptor so `AsyncFd` can register it for
-/// readiness without taking ownership of the device.
-#[cfg(target_os = "linux")]
-struct TunFdRef(std::os::fd::RawFd);
-
-#[cfg(target_os = "linux")]
-impl std::os::fd::AsRawFd for TunFdRef {
-    fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        self.0
-    }
-}
-
-#[cfg(target_os = "linux")]
-type TunReadable = tokio::io::unix::AsyncFd<TunFdRef>;
-
 fn masque_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("QUICFUSCATE_MASQUE_TRACE").is_some())
@@ -174,7 +159,6 @@ impl IoDriver {
         })
     }
 
-    #[cfg(target_os = "linux")]
     fn reader_stopped_error(&self, component: &str, error: impl std::fmt::Display) -> EngineError {
         self.data_plane_error(DataPlaneFault::ReaderStopped {
             component: component.to_string(),
@@ -671,37 +655,33 @@ impl IoDriver {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
-    fn poll_connection_send(
+    /// Hand one packet of the TUN device to the tunnel. A packet that does not fit is answered with the size that does.
+    async fn forward_tun_packet(
         &self,
-        conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
-        out: &mut [u8],
-    ) -> Result<Option<usize>, EngineError> {
-        let mut conn_guard = conn.lock();
-        match conn_guard.send(out) {
-            Ok(0) => Ok(None),
-            Ok(written) => Ok(Some(written)),
-            Err(error) => Err(self.transport_send_error("client outbound connection send", error)),
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    async fn enqueue_tun_datagram(
-        &self,
+        tun: &TunInterface,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: &Arc<UdpSocket>,
         out: &mut [u8],
         tunnel_stream_id: u64,
         packet: &[u8],
     ) -> Result<(), EngineError> {
+        if !matches!(packet.first().map(|byte| byte >> 4), Some(4 | 6)) {
+            log::debug!("TUN packet of {} bytes is no IP packet and was dropped", packet.len());
+            return Ok(());
+        }
         loop {
-            let result = {
-                let mut conn_guard = conn.lock();
-                conn_guard.send_tunnel_packet(tunnel_stream_id, packet)
+            let sent = {
+                let mut conn = conn.lock();
+                let mtu = conn.effective_tunnel_mtu();
+                if packet.len() > mtu {
+                    Err(mtu)
+                } else {
+                    Ok(conn.send_tunnel_packet(tunnel_stream_id, packet))
+                }
             };
-            match result {
-                Ok(()) => return Ok(()),
-                Err(EngineError::Backpressure) => {
+            match sent {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(EngineError::Backpressure)) => {
                     if self.shutdown.load(Ordering::Relaxed) {
                         return Ok(());
                     }
@@ -712,341 +692,272 @@ impl IoDriver {
                     self.flush_outbound(conn, socket, out).await?;
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     return Err(self.transport_send_error("client TUN datagram enqueue", error));
+                }
+                Err(mtu) => {
+                    let response = packet_too_big_response(packet, mtu);
+                    return match tun.write(&response) {
+                        _ if response.is_empty() => Ok(()),
+                        Ok(_) => Ok(()),
+                        // The sender repeats the packet and gets the next answer.
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+                        Err(error) => Err(self.tun_write_error("client oversized packet", error)),
+                    };
                 }
             }
         }
     }
 
-    /// Idle wait that wakes as soon as the TUN device is readable or the
-    /// connection wants to emit (pacing/stealth/recovery deadline) - replaces
-    /// fixed-interval polling so the outbound loop does not burn CPU while
-    /// idle. A bounded cap keeps the shutdown flag responsive. Falls back to a
-    /// plain sleep when the backend exposes no file descriptor.
-    #[cfg(target_os = "linux")]
-    async fn wait_tun_idle(
+    /// Let the device follow the size that the path carries, up to the assigned one.
+    fn follow_path_mtu(
         &self,
+        tun: &TunInterface,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
-        fallback: Duration,
-        tun_readable: &Option<TunReadable>,
+        ceiling: u16,
+        refused: &mut Option<u16>,
     ) {
-        if let Some(async_fd) = tun_readable.as_ref() {
-            const MAX_IDLE_WAIT: Duration = Duration::from_millis(250);
-            let remaining = {
-                conn.lock()
-                    .next_send_deadline()
-                    .map(|deadline| deadline.saturating_duration_since(self.clock.now()))
-            }
-            .unwrap_or(MAX_IDLE_WAIT)
-            .min(MAX_IDLE_WAIT);
-            tokio::select! {
-                biased;
-                ready = async_fd.readable() => {
-                    if let Ok(mut guard) = ready {
-                        guard.clear_ready();
-                    }
-                }
-                _ = tokio::time::sleep(remaining) => {}
-            }
+        let carried = u16::try_from(conn.lock().effective_tunnel_mtu()).unwrap_or(u16::MAX);
+        let mtu = ceiling.min(carried);
+        if tun.mtu() == mtu || *refused == Some(mtu) {
             return;
         }
-        tokio::time::sleep(fallback).await;
+        match tun.set_mtu(mtu) {
+            Ok(()) => log::info!("Client TUN MTU updated to {mtu}"),
+            Err(error) => {
+                // Packets that are too large still get their answer one by one.
+                log::warn!("Client TUN MTU stays at {}, {mtu} was refused: {error}", tun.mtu());
+                *refused = Some(mtu);
+            }
+        }
     }
 
     /// Run the outbound loop (TUN -> QUIC).
     ///
-    /// Reads packets from TUN, processes through Stealth/FEC, sends via UDP.
+    /// Takes the packets that wait in the TUN device, passes them through Stealth and FEC and sends them together via
+    /// UDP. It sleeps until the device has more or the connection wants to send.
     pub async fn run_outbound(
         &self,
-        tun: Arc<parking_lot::Mutex<TunInterface>>,
+        tun: Arc<TunInterface>,
         conn: Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: Arc<UdpSocket>,
         tunnel_stream_id: u64,
+        mtu_ceiling: u16,
     ) -> Result<(), EngineError> {
+        /// Keeps the shutdown flag responsive.
+        const LONGEST_WAIT: Duration = Duration::from_millis(250);
+        const COMPONENT: &str = "client outbound TUN reader";
+        let mut uplink =
+            TunUplink::new(&tun).map_err(|error| self.reader_stopped_error(COMPONENT, error))?;
+        let mut send_buf = vec![0u8; 65_535];
         #[cfg(target_os = "linux")]
-        {
-            let read_contract = tun.lock().read_contract();
-            if read_contract != TunReadContract::NonBlocking {
-                return Err(self.reader_stopped_error(
-                    "client outbound TUN reader",
-                    std::io::Error::new(
-                        std::io::ErrorKind::Unsupported,
-                        "generic client I/O requires a nonblocking TUN backend; use an owned reader for blocking backends",
-                    ),
-                ));
+        let mut staging = UplinkStaging::new(self.normalized_batch_size());
+        let mut refused_mtu = None;
+        while !self.shutdown.load(Ordering::Relaxed) {
+            let mut taken = 0;
+            while taken < WAVE_PACKETS {
+                let packet = match uplink.try_next() {
+                    Ok(Some(packet)) => packet,
+                    Ok(None) => break,
+                    Err(error) => return Err(self.reader_stopped_error(COMPONENT, error)),
+                };
+                taken += 1;
+                self.stats.tun_packets_read.fetch_add(1, Ordering::Relaxed);
+                self.forward_tun_packet(
+                    &tun,
+                    &conn,
+                    &socket,
+                    &mut send_buf,
+                    tunnel_stream_id,
+                    packet.as_slice(),
+                )
+                .await?;
+            }
+            #[cfg(target_os = "linux")]
+            while !self.send_staged(&conn, &socket, &mut staging).await? {}
+            #[cfg(not(target_os = "linux"))]
+            self.flush_outbound(&conn, &socket, &mut send_buf).await?;
+            if taken == WAVE_PACKETS {
+                // There is probably more, but the other tasks have their turn too.
+                tokio::task::yield_now().await;
+                continue;
+            }
+            self.follow_path_mtu(&tun, &conn, mtu_ceiling, &mut refused_mtu);
+            let deadline = conn.lock().next_send_deadline();
+            let wait = deadline
+                .map_or(LONGEST_WAIT, |deadline| {
+                    deadline.saturating_duration_since(self.clock.now())
+                })
+                .clamp(Duration::from_millis(1), LONGEST_WAIT);
+            tokio::select! {
+                biased;
+                () = uplink.readable() => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
-        #[cfg(target_os = "linux")]
-        let mut send_buf = vec![0u8; 65535];
-        #[cfg(target_os = "linux")]
-        let batch_cap = self.normalized_batch_size();
-        // Flat staging: conn.send writes each datagram straight into the
-        // remaining window - no per-packet Vec, no staging copy. Sized to
-        // cover a full MTU batch (>=1 MiB bounds pathological 64 KiB packets).
-        #[cfg(target_os = "linux")]
-        let mut batch_flat: Vec<u8> = vec![0u8; (batch_cap * 2048).max(1 << 20)];
-        #[cfg(target_os = "linux")]
-        let mut batch_spans: Vec<(usize, usize)> = Vec::with_capacity(batch_cap);
-        #[cfg(target_os = "linux")]
-        let mut batch_sent: Vec<bool> = Vec::with_capacity(batch_cap);
-        // Event-driven idle wait: register the TUN descriptor with the runtime
-        // reactor once so the loop below sleeps until the device is readable
-        // instead of polling it on a fixed interval.
-        #[cfg(target_os = "linux")]
-        let tun_readable: Option<TunReadable> = {
-            let fd = { tun.lock().tun_raw_fd() };
-            // SAFETY: `fd` is the open descriptor owned by `tun`, which outlives
-            // this registration because `tun_readable` is dropped first.
-            // `TunFdRef` returns that same fixed descriptor on every call.
-            fd.and_then(|fd| unsafe { tokio::io::unix::AsyncFd::register(TunFdRef(fd)) }.ok())
-        };
-        #[cfg(target_os = "linux")]
-        while !self.shutdown.load(Ordering::Relaxed) {
-            // Read from the validated nonblocking TUN backend - returns (block, len).
-            let read_result = {
-                let tun_guard = tun.lock();
-                tun_guard.read_block()
-            };
-            match read_result {
-                Ok((block, len)) if len > 0 => {
-                    self.stats.tun_packets_read.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
 
-                    self.enqueue_tun_datagram(
-                        &conn,
-                        &socket,
-                        &mut send_buf,
-                        tunnel_stream_id,
-                        &block[..len],
-                    )
-                    .await?;
-
-                    let mut queued = 0usize;
-                    let mut watermark = 0usize;
-                    batch_spans.clear();
-                    while queued < batch_cap && watermark < batch_flat.len() {
-                        let written = {
-                            let mut conn_guard = conn.lock();
-                            match conn_guard.send(&mut batch_flat[watermark..]) {
-                                Ok(0) => break,
-                                Ok(written) => written,
-                                Err(e) => {
-                                    log::debug!("Connection send done: {:?}", e);
-                                    return Err(
-                                        self.transport_send_error("client TUN connection send", e)
-                                    );
-                                }
-                            }
-                        };
-                        batch_spans.push((watermark, written));
-                        watermark += written;
-                        queued += 1;
-                    }
-
-                    if queued == 0 {
-                        continue;
-                    }
-
-                    #[cfg(all(target_os = "linux", feature = "io_uring"))]
-                    let dispatch = { resolve_outbound_dispatch(queued, self.has_uring()) };
-                    #[cfg(target_os = "linux")]
-                    {
-                        batch_sent.clear();
-                        batch_sent.resize(queued, false);
-                    }
-                    #[cfg(target_os = "linux")]
-                    {
-                        use std::os::fd::AsRawFd;
-                        let socket_fd = socket.as_raw_fd();
-
-                        // io_uring batch path (preferred when available). The
-                        // staged slab is handed to the worker by value - the
-                        // sender adopts it in place (no second flattening copy)
-                        // and returns it intact so the sendmmsg/per-packet
-                        // fallback below can still resend the unsent tail.
-                        #[cfg(feature = "io_uring")]
-                        if matches!(dispatch, OutboundDispatch::IoUringBatch) {
-                            if let Some(worker) = self.uring_worker.as_ref() {
-                                let reply = worker
-                                    .send_batch_flat_with_disposition(
-                                        socket_fd,
-                                        std::mem::take(&mut batch_flat),
-                                        std::mem::take(&mut batch_spans),
-                                    )
-                                    .await;
-                                match reply.result {
-                                    Ok(result) => {
-                                        for (index, sent_slot) in batch_sent.iter_mut().enumerate()
-                                        {
-                                            *sent_slot = result.is_sent(index);
-                                        }
-                                        crate::telemetry::IO_URING_SUBMIT_PACKETS
-                                            .inc_by(result.sent_count() as u64);
-                                    }
-                                    Err(error)
-                                        if error.kind() == std::io::ErrorKind::WouldBlock =>
-                                    {
-                                        log::debug!(
-                                            "io_uring worker busy, falling back: {}",
-                                            error
-                                        );
-                                        crate::telemetry::IO_URING_FALLBACKS.inc();
-                                    }
-                                    Err(error) => {
-                                        return Err(self.transport_send_error(
-                                            "client io_uring blocking worker",
-                                            error,
-                                        ));
-                                    }
-                                }
-                                batch_flat = reply.flat;
-                                batch_spans = reply.spans;
-                            }
-                        }
-
-                        // sendmmsg receives only the slots not already accepted by
-                        // io_uring. Its contiguous prefix is therefore relative to
-                        // a retry subset, never to the original batch.
-                        let mut fallback_indices: smallvec::SmallVec<[usize; 256]> =
-                            smallvec::SmallVec::new();
-                        let mut fallback_refs: smallvec::SmallVec<[&[u8]; 256]> =
-                            smallvec::SmallVec::new();
-                        for (index, &(start, len)) in batch_spans.iter().enumerate() {
-                            if !batch_sent[index] {
-                                fallback_indices.push(index);
-                                fallback_refs.push(&batch_flat[start..start + len]);
-                            }
-                        }
-
-                        // sendmmsg batch path (fallback from io_uring, or primary).
-                        if fallback_refs.len() > 1 {
-                            match try_sendmmsg_batch(
-                                self.hotpath_adapter.as_ref(),
-                                socket_fd,
-                                OutboundDispatch::SendmmsgBatch,
-                                &fallback_refs,
-                            ) {
-                                Ok(n) => {
-                                    let sent_by_batch = n.min(fallback_indices.len());
-                                    for index in fallback_indices.iter().take(sent_by_batch) {
-                                        batch_sent[*index] = true;
-                                    }
-                                    crate::optimize::telemetry::IO_DRIVER_SENDMMSG_CALLS
-                                        .fetch_add(1, Ordering::Relaxed);
-                                    crate::optimize::telemetry::IO_DRIVER_SENDMMSG_PACKETS
-                                        .fetch_add(sent_by_batch as u64, Ordering::Relaxed);
-                                }
-                                Err(error)
-                                    if matches!(
-                                        error.kind(),
-                                        std::io::ErrorKind::InvalidData
-                                            | std::io::ErrorKind::WriteZero
-                                    ) =>
-                                {
-                                    return Err(self.transport_send_error(
-                                        "client UDP sendmmsg result",
-                                        error,
-                                    ));
-                                }
-                                Err(error) => {
-                                    log::debug!("sendmmsg batch fallback: {}", error);
-                                }
-                            }
-                        }
-                    }
-
-                    // Telemetry accumulates into locals across both passes and
-                    // lands as one atomic batch instead of three RMWs per span.
-                    let mut flush_bytes = 0u64;
-                    let mut flush_packets = 0u64;
-                    for (index, &(start, len)) in batch_spans.iter().enumerate() {
-                        if batch_sent[index] {
-                            continue;
-                        }
-                        let payload = &batch_flat[start..start + len];
-                        self.send_or_lose(&socket, payload, "client TUN UDP send").await?;
-                        flush_bytes += payload.len() as u64;
-                        flush_packets += 1;
-                    }
-                    for (index, &(_, len)) in batch_spans.iter().enumerate() {
-                        if !batch_sent[index] {
-                            continue;
-                        }
-                        flush_bytes += len as u64;
-                        flush_packets += 1;
-                    }
-                    if flush_packets > 0 {
-                        self.stats.udp_packets_sent.fetch_add(flush_packets, Ordering::Relaxed);
-                        let global = crate::instrumentation::global();
-                        global.transport.record_bytes_out(flush_bytes);
-                        global.transport.record_packets_out(flush_packets);
-                    }
+    /// Send one batch of what the connection has ready. Returns whether that was everything.
+    #[cfg(target_os = "linux")]
+    async fn send_staged(
+        &self,
+        conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
+        socket: &Arc<UdpSocket>,
+        staging: &mut UplinkStaging,
+    ) -> Result<bool, EngineError> {
+        let mut watermark = 0usize;
+        let mut is_drained = false;
+        staging.spans.clear();
+        while staging.spans.len() < staging.capacity && watermark < staging.flat.len() {
+            match conn.lock().send(&mut staging.flat[watermark..]) {
+                Ok(0) => {
+                    is_drained = true;
+                    break;
                 }
-                Ok(_) => {
-                    // No TUN data. Still flush pending transport packets (handshake/acks/pto)
-                    // so short-lived and no-tun clients can complete connection setup.
-                    if let Some(written) = self.poll_connection_send(&conn, &mut send_buf)? {
-                        if written > 0 {
-                            self.send_or_lose(
-                                &socket,
-                                &send_buf[..written],
-                                "client idle UDP flush",
-                            )
-                            .await?;
-                            self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
-                            let global = crate::instrumentation::global();
-                            global.transport.record_bytes_out(written as u64);
-                            global.transport.record_packet_out();
-                            continue;
-                        }
-                    }
-                    self.wait_tun_idle(
-                        &conn,
-                        Duration::from_micros(self.config.poll_interval_us),
-                        &tun_readable,
-                    )
-                    .await;
+                Ok(written) => {
+                    staging.spans.push((watermark, written));
+                    watermark += written;
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                    ) =>
+                // Too little room in the congestion window, the path MTU or the rest of the buffer. The next turn
+                // tries again.
+                Err(EngineError::Connection(reason))
+                    if reason == "Connection done" || reason == "Buffer too short" =>
                 {
-                    // A nonblocking or interrupted read is a retryable idle state.
-                    if let Some(written) = self.poll_connection_send(&conn, &mut send_buf)? {
-                        if written > 0 {
-                            self.send_or_lose(
-                                &socket,
-                                &send_buf[..written],
-                                "client read-error UDP flush",
-                            )
-                            .await?;
-                            self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
-                            let global = crate::instrumentation::global();
-                            global.transport.record_bytes_out(written as u64);
-                            global.transport.record_packet_out();
-                            continue;
-                        }
-                    }
-                    self.wait_tun_idle(&conn, Duration::from_millis(1), &tun_readable).await;
+                    is_drained = staging.spans.is_empty();
+                    break;
                 }
                 Err(error) => {
-                    return Err(self.reader_stopped_error("client outbound TUN reader", error));
+                    log::debug!("Connection send failed: {error:?}");
+                    return Err(self.transport_send_error("client TUN connection send", error));
+                }
+            }
+        }
+        let queued = staging.spans.len();
+        if queued == 0 {
+            return Ok(is_drained);
+        }
+
+        #[cfg(feature = "io_uring")]
+        let dispatch = { resolve_outbound_dispatch(queued, self.has_uring()) };
+        {
+            staging.sent.clear();
+            staging.sent.resize(queued, false);
+        }
+        {
+            use std::os::fd::AsRawFd;
+            let socket_fd = socket.as_raw_fd();
+
+            // io_uring batch path (preferred when available). The
+            // staged slab is handed to the worker by value - the
+            // sender adopts it in place (no second flattening copy)
+            // and returns it intact so the sendmmsg/per-packet
+            // fallback below can still resend the unsent tail.
+            #[cfg(feature = "io_uring")]
+            if matches!(dispatch, OutboundDispatch::IoUringBatch) {
+                if let Some(worker) = self.uring_worker.as_ref() {
+                    let reply = worker
+                        .send_batch_flat_with_disposition(
+                            socket_fd,
+                            std::mem::take(&mut staging.flat),
+                            std::mem::take(&mut staging.spans),
+                        )
+                        .await;
+                    match reply.result {
+                        Ok(result) => {
+                            for (index, sent_slot) in staging.sent.iter_mut().enumerate() {
+                                *sent_slot = result.is_sent(index);
+                            }
+                            crate::telemetry::IO_URING_SUBMIT_PACKETS
+                                .inc_by(result.sent_count() as u64);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            log::debug!("io_uring worker busy, falling back: {}", error);
+                            crate::telemetry::IO_URING_FALLBACKS.inc();
+                        }
+                        Err(error) => {
+                            return Err(
+                                self.transport_send_error("client io_uring blocking worker", error)
+                            );
+                        }
+                    }
+                    staging.flat = reply.flat;
+                    staging.spans = reply.spans;
+                }
+            }
+
+            // sendmmsg receives only the slots not already accepted by
+            // io_uring. Its contiguous prefix is therefore relative to
+            // a retry subset, never to the original batch.
+            let mut fallback_indices: smallvec::SmallVec<[usize; 256]> = smallvec::SmallVec::new();
+            let mut fallback_refs: smallvec::SmallVec<[&[u8]; 256]> = smallvec::SmallVec::new();
+            for (index, &(start, len)) in staging.spans.iter().enumerate() {
+                if !staging.sent[index] {
+                    fallback_indices.push(index);
+                    fallback_refs.push(&staging.flat[start..start + len]);
+                }
+            }
+
+            // sendmmsg batch path (fallback from io_uring, or primary).
+            if fallback_refs.len() > 1 {
+                match try_sendmmsg_batch(
+                    self.hotpath_adapter.as_ref(),
+                    socket_fd,
+                    OutboundDispatch::SendmmsgBatch,
+                    &fallback_refs,
+                ) {
+                    Ok(n) => {
+                        let sent_by_batch = n.min(fallback_indices.len());
+                        for index in fallback_indices.iter().take(sent_by_batch) {
+                            staging.sent[*index] = true;
+                        }
+                        crate::optimize::telemetry::IO_DRIVER_SENDMMSG_CALLS
+                            .fetch_add(1, Ordering::Relaxed);
+                        crate::optimize::telemetry::IO_DRIVER_SENDMMSG_PACKETS
+                            .fetch_add(sent_by_batch as u64, Ordering::Relaxed);
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::InvalidData | std::io::ErrorKind::WriteZero
+                        ) =>
+                    {
+                        return Err(self.transport_send_error("client UDP sendmmsg result", error));
+                    }
+                    Err(error) => {
+                        log::debug!("sendmmsg batch fallback: {}", error);
+                    }
                 }
             }
         }
 
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (tun, conn, socket, tunnel_stream_id);
-            Err(EngineError::Transport(
-                "outbound Linux TUN loop is only available on Linux".to_string(),
-            ))
+        // Telemetry accumulates into locals across both passes and
+        // lands as one atomic batch instead of three RMWs per span.
+        let mut flush_bytes = 0u64;
+        let mut flush_packets = 0u64;
+        for (index, &(start, len)) in staging.spans.iter().enumerate() {
+            if staging.sent[index] {
+                continue;
+            }
+            let payload = &staging.flat[start..start + len];
+            self.send_or_lose(socket, payload, "client TUN UDP send").await?;
+            flush_bytes += payload.len() as u64;
+            flush_packets += 1;
         }
-
-        #[cfg(target_os = "linux")]
-        Ok(())
+        for (index, &(_, len)) in staging.spans.iter().enumerate() {
+            if !staging.sent[index] {
+                continue;
+            }
+            flush_bytes += len as u64;
+            flush_packets += 1;
+        }
+        if flush_packets > 0 {
+            self.stats.udp_packets_sent.fetch_add(flush_packets, Ordering::Relaxed);
+            let global = crate::instrumentation::global();
+            global.transport.record_bytes_out(flush_bytes);
+            global.transport.record_packets_out(flush_packets);
+        }
+        Ok(is_drained)
     }
 
     /// Run the inbound loop (QUIC -> TUN).
@@ -1056,7 +967,7 @@ impl IoDriver {
     /// pre-posted RecvMsg SQEs and an eventfd bridge to Tokio.
     pub async fn run_inbound(
         &self,
-        tun: Arc<parking_lot::Mutex<TunInterface>>,
+        tun: Arc<TunInterface>,
         conn: Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: Arc<UdpSocket>,
         ingress: ClientTunnelIngress,
@@ -1079,7 +990,7 @@ impl IoDriver {
     /// Standard inbound path using Tokio async recv + try_recv drain loop.
     async fn run_inbound_standard(
         &self,
-        tun: Arc<parking_lot::Mutex<TunInterface>>,
+        tun: Arc<TunInterface>,
         conn: Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: Arc<UdpSocket>,
         ingress: ClientTunnelIngress,
@@ -1167,7 +1078,7 @@ impl IoDriver {
     #[cfg(all(target_os = "linux", feature = "io_uring"))]
     async fn run_inbound_uring(
         &self,
-        tun: Arc<parking_lot::Mutex<TunInterface>>,
+        tun: Arc<TunInterface>,
         conn: Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: Arc<UdpSocket>,
         ingress: ClientTunnelIngress,
@@ -1258,7 +1169,7 @@ impl IoDriver {
     fn process_uring_completions(
         &self,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
-        tun: &Arc<parking_lot::Mutex<TunInterface>>,
+        tun: &Arc<TunInterface>,
         ingress: &ClientTunnelIngress,
         completions: Vec<crate::optimize::uring_batch::RecvCompletion>,
     ) -> Result<(), EngineError> {
@@ -1468,7 +1379,7 @@ impl IoDriver {
 
     fn drain_ingress_to_tun(
         &self,
-        tun: &Arc<parking_lot::Mutex<TunInterface>>,
+        tun: &Arc<TunInterface>,
         ingress: &ClientTunnelIngress,
     ) -> Result<(), EngineError> {
         let mut drained = ingress.drain();
@@ -1476,8 +1387,7 @@ impl IoDriver {
             log::info!("client ingress drain packets={}", drained.len());
         }
         for (index, packet) in drained.iter().enumerate() {
-            let mut tun_guard = tun.lock();
-            if let Err(error) = tun_guard.write_packet(packet) {
+            if let Err(error) = tun.write(packet) {
                 // TODO-896: WouldBlock is transient kernel ring backpressure, not a
                 // data-plane fault. Re-queue this packet and everything after it so
                 // the next poll retries after the TUN fd becomes writable again.
@@ -1503,7 +1413,7 @@ impl IoDriver {
     fn process_inbound_batch(
         &self,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
-        tun: &Arc<parking_lot::Mutex<TunInterface>>,
+        tun: &Arc<TunInterface>,
         ingress: &ClientTunnelIngress,
         recv_flat: &mut [u8],
         spans: &[(usize, usize)],

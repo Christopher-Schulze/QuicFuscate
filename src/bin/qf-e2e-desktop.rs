@@ -3,13 +3,16 @@
 //! Uses the EngineConfig path (same as GUI) to validate QKey parsing,
 //! token propagation, connect, stats snapshot, and clean disconnect.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use quicfuscate::engine::{
     qkey, EngineConfig, EngineState, FecMode, QuicFuscateEngine, StealthMode,
 };
-use quicfuscate::interface::{register_tun_factory, TunConfig, TunDevice};
+use quicfuscate::interface::{
+    open_native_tun, register_tun_factory, TunConfig, TunDevice, TunReadContract,
+};
 
 fn parse_args() -> Result<(String, u64, u64, bool), String> {
     match parse_args_from(std::env::args().skip(1))? {
@@ -114,6 +117,59 @@ impl TunDevice for NullTun {
     fn write(&self, buf: &[u8]) -> std::io::Result<usize> {
         Ok(buf.len())
     }
+
+    fn wait_readable(&self, shutdown: &AtomicBool) -> std::io::Result<bool> {
+        std::thread::sleep(Duration::from_millis(10));
+        Ok(!shutdown.load(Ordering::Acquire))
+    }
+}
+
+/// The real device of this platform behind the interface that Wintun has: no descriptor, but a way to wait. It takes the
+/// engine through the path of the Windows application.
+struct WithoutDescriptor(Box<dyn TunDevice>);
+
+impl TunDevice for WithoutDescriptor {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn mtu(&self) -> u16 {
+        self.0.mtu()
+    }
+
+    fn read_contract(&self) -> TunReadContract {
+        TunReadContract::NonBlocking
+    }
+
+    fn set_mtu(&self, mtu: u16) -> std::io::Result<()> {
+        self.0.set_mtu(mtu)
+    }
+
+    fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+
+    fn write(&self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    #[cfg(unix)]
+    fn wait_readable(&self, shutdown: &AtomicBool) -> std::io::Result<bool> {
+        let fd = self.0.raw_fd().ok_or(std::io::ErrorKind::Unsupported)?;
+        while !shutdown.load(Ordering::Acquire) {
+            let mut entry = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: `entry` is one initialized element that outlives the call, and the device keeps `fd` open.
+            if unsafe { libc::poll(&mut entry, 1, 100) } > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(not(unix))]
+    fn wait_readable(&self, shutdown: &AtomicBool) -> std::io::Result<bool> {
+        self.0.wait_readable(shutdown)
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -126,6 +182,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = register_tun_factory(Box::new(|cfg: &TunConfig| {
             let name = cfg.name.clone().unwrap_or_else(|| "qf-null0".to_string());
             Ok(Box::new(NullTun { name, mtu: cfg.mtu, next_emit: Mutex::new(Instant::now()) }))
+        }));
+    } else if std::env::var_os("QF_E2E_WITHOUT_DESCRIPTOR").is_some() {
+        let _ = register_tun_factory(Box::new(|cfg: &TunConfig| {
+            let device = open_native_tun(cfg)
+                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+            Ok(Box::new(WithoutDescriptor(device)))
         }));
     }
 

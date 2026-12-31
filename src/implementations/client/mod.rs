@@ -28,6 +28,7 @@ mod runtime;
 mod subsystems;
 #[cfg(test)]
 mod tests;
+pub mod uplink;
 
 pub use circuit_runtime::{CircuitDiagnostics, CircuitHopDiagnostics, CircuitLifecycleState};
 pub use connection::*;
@@ -66,7 +67,7 @@ pub struct ClientRuntime {
     /// Memory pool for zero-copy I/O
     optimization_manager: Arc<OptimizationManager>,
     /// TUN interface handle
-    tun: Option<Arc<parking_lot::Mutex<TunInterface>>>,
+    tun: Option<Arc<TunInterface>>,
     /// Assignment accepted for the active authenticated connection.
     assignment: Option<crate::control_plane::ClientAssignment>,
     /// Monotonic client-side reconnect generation.
@@ -536,7 +537,7 @@ impl ClientRuntime {
 
         // Close TUN
         if let Some(tun) = self.tun.take() {
-            let name = tun.lock().name().to_string();
+            let name = tun.name().to_string();
             log::info!("Closing TUN interface: {}", name);
         }
 
@@ -700,7 +701,7 @@ impl ClientRuntime {
     fn spawn_transport_tasks(
         &self,
         prepared: &PreparedClientTransport,
-        tun: Arc<parking_lot::Mutex<TunInterface>>,
+        tun: Arc<TunInterface>,
         runtime: &runtime::SharedRuntime,
     ) -> Vec<JoinHandle<()>> {
         let shared_connection = prepared.connection.shared();
@@ -710,10 +711,12 @@ impl ClientRuntime {
             let connection = shared_connection.clone();
             let socket = prepared.socket.clone();
             let tunnel_stream_id = prepared.tunnel_stream_id;
+            let mtu_ceiling = prepared.assignment.mtu;
             let data_plane_fault = self.data_plane_fault.clone();
             async move {
-                if let Err(error) =
-                    io_driver.run_outbound(tun, connection, socket, tunnel_stream_id).await
+                if let Err(error) = io_driver
+                    .run_outbound(tun, connection, socket, tunnel_stream_id, mtu_ceiling)
+                    .await
                 {
                     log::warn!("Client outbound I/O task exited with error: {error:?}");
                     publish_data_plane_fault(&data_plane_fault, &io_driver, error);
@@ -743,7 +746,7 @@ impl ClientRuntime {
     fn install_transport(
         &mut self,
         prepared: PreparedClientTransport,
-        tun: Arc<parking_lot::Mutex<TunInterface>>,
+        tun: Arc<TunInterface>,
         runtime: &runtime::SharedRuntime,
     ) {
         let handles = self.spawn_transport_tasks(&prepared, tun, runtime);
@@ -773,7 +776,7 @@ impl ClientRuntime {
                 .unwrap_or(u16::MAX);
         tun_config.mtu = tun_config.mtu.min(effective_transport_mtu);
         let tun = match TunInterface::open(tun_config, self.optimization_manager.memory_pool()) {
-            Ok(tun) => Arc::new(parking_lot::Mutex::new(tun)),
+            Ok(tun) => Arc::new(tun),
             Err(error) => {
                 prepared.connection.close(0, b"TUN open failed");
                 return Err(EngineError::Tun(format!(
@@ -781,7 +784,7 @@ impl ClientRuntime {
                 )));
             }
         };
-        let tun_name = tun.lock().name().to_string();
+        let tun_name = tun.name().to_string();
         log::info!("TUN interface opened from server assignment: {tun_name}");
         let routes = if config.interface.split_tunnel {
             log::warn!("split tunnel: only the tunnel subnet is routed through {tun_name}");
@@ -954,7 +957,7 @@ impl ClientRuntime {
     fn validate_replacement_transport(
         &self,
         prepared: &mut PreparedClientTransport,
-    ) -> Result<Arc<parking_lot::Mutex<TunInterface>>, EngineError> {
+    ) -> Result<Arc<TunInterface>, EngineError> {
         let current_assignment = self.assignment.as_ref().ok_or_else(|| {
             EngineError::Connection("active circuit has no authenticated assignment".into())
         })?;
@@ -974,9 +977,9 @@ impl ClientRuntime {
 
     fn reconcile_replacement_tun_mtu(
         prepared: &mut PreparedClientTransport,
-        tun: &Arc<parking_lot::Mutex<TunInterface>>,
+        tun: &Arc<TunInterface>,
     ) -> Result<(), EngineError> {
-        let current_mtu = tun.lock().mtu();
+        let current_mtu = tun.mtu();
         let replacement_mtu = conservative_replacement_tun_mtu(
             current_mtu,
             prepared.connection.shared().lock().effective_tunnel_mtu(),
@@ -985,7 +988,7 @@ impl ClientRuntime {
         if replacement_mtu >= current_mtu {
             return Ok(());
         }
-        if let Err(error) = tun.lock().set_mtu(replacement_mtu) {
+        if let Err(error) = tun.set_mtu(replacement_mtu) {
             prepared.connection.close(0, b"Rotation MTU update failed");
             return Err(EngineError::Tun(format!(
                 "rotation target requires TUN MTU {replacement_mtu}, but the active TUN could not apply it: {error}"
@@ -1260,7 +1263,11 @@ impl ClientRuntime {
         self.assignment = None;
         self.loss_watchdog = None;
         if let Some(tun) = self.tun.take() {
-            log::info!("Closing TUN interface: {}", tun.lock().name());
+            log::info!("Closing TUN interface: {}", tun.name());
+            // A reader that is still blocked in the device would keep it open.
+            if let Err(error) = tun.request_reader_shutdown() {
+                log::warn!("TUN reader shutdown failed: {error}");
+            }
         }
 
         self.state = ClientState::Running;
@@ -1412,7 +1419,7 @@ impl ClientRuntime {
 
     /// Get TUN interface name (if open).
     pub fn tun_name(&self) -> Option<String> {
-        self.tun.as_ref().map(|t| t.lock().name().to_string())
+        self.tun.as_ref().map(|t| t.name().to_string())
     }
 
     /// Get memory pool reference.
@@ -1436,7 +1443,7 @@ impl ClientRuntime {
     }
 
     /// Get TUN handle (if open).
-    pub fn tun(&self) -> Option<Arc<parking_lot::Mutex<TunInterface>>> {
+    pub fn tun(&self) -> Option<Arc<TunInterface>> {
         self.tun.clone()
     }
 }

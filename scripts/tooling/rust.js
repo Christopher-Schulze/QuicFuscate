@@ -10,7 +10,7 @@ const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
 const INTERFACE_MANIFEST = "apps/dioxus/Cargo.toml";
 const SIMD = "rt-simd-selfcheck";
 const HISTOGRAM = "rt-histogram";
-const WINDOWS = "outer header on Windows";
+const WINDOWS = "what only Windows does";
 const LINUX = ["rt-transport-uring", "rt-io-hotpath-kernel-integration"];
 const SHARED = /^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/.*)$/;
 const INTEGRATION_INPUT = /^(?:build\.rs$|src\/|crates\/|config\/|scripts\/tests\/(?:rust|fixtures)\/|tests\/)/;
@@ -147,7 +147,9 @@ export function verifyTestOutput(output, targets, integrationsOnly = true) {
   const required = {
     [SIMD]: ["varint_roundtrip_and_consistency", "congestion_aggregation_matches_scalar"],
     [HISTOGRAM]: process.arch === "x64" ? ["decay_histogram_x86_backends_match_scalar", "jensen_shannon_x86_backends_match_scalar"] : [],
-    [WINDOWS]: ["stealth::outer_header::tests::the_kernel_takes_over_the_header_of_every_persona", "stealth::outer_header::tests::disabled_fingerprint_policy_requests_nothing"],
+    [WINDOWS]: ["stealth::outer_header::tests::the_kernel_takes_over_the_header_of_every_persona", "stealth::outer_header::tests::disabled_fingerprint_policy_requests_nothing",
+      "implementations::client::uplink::tests::a_device_without_descriptor_delivers_everything_in_order_and_wakes_only_for_packets",
+      "implementations::client::uplink::tests::a_reader_ends_with_its_loop_and_leaves_the_device_to_the_next_one"],
     "it-privilege-boundary": [
       "unknown_and_root_identities_fail_closed", "capability_cli_json_is_clean_and_reports_each_target_lookup",
       "capability_report_is_serializable_and_readiness_is_fail_closed",
@@ -245,8 +247,8 @@ export async function runRustTests(args) {
   }
   if (scope === "windows") {
     if (filters.length > 0) throw new UsageError("test windows takes no filter");
-    if (process.platform !== "win32") throw new CheckFailure(["test windows needs a Windows machine: it reads the options back from a real socket"]);
-    const output = await runHeavy(["cargo", "test", "--locked", "-p", PRODUCT, "--lib", "--features", "tun-windows,rust-tests", "--", "outer_header"], { capture: true });
+    if (process.platform !== "win32") throw new CheckFailure(["test windows needs a Windows machine: it tests real sockets and the way without a TUN descriptor"]);
+    const output = await runHeavy(["cargo", "test", "--locked", "-p", PRODUCT, "--lib", "--features", "tun-windows,rust-tests", "--", "outer_header", "client::uplink"], { capture: true });
     console.log(output.trim());
     verifyTestOutput(output, [WINDOWS], false);
     return;

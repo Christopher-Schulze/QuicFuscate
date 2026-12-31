@@ -254,7 +254,7 @@ jobs:
       - name: Build the client
         run: cargo build --locked --bin quicfuscate --features tun-windows
 
-      - name: Outer header of the persona on a real socket
+      - name: Outer header on a real socket and the uplink without a descriptor
         run: bun scripts/qf.js test windows
 
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.

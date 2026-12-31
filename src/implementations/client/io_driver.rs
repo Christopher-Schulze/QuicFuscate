@@ -10,9 +10,8 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
 use crate::implementations::client::circuit_runtime::ClientDataPlane;
+use crate::implementations::client::uplink::{packet_too_big_response, TunUplink, WAVE_PACKETS};
 use crate::interface::TunInterface;
-#[cfg(target_os = "linux")]
-use crate::interface::TunReadContract;
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{DataPlaneFault, EngineError};
 
@@ -374,6 +373,28 @@ pub struct IoDriver {
     wide_batch_cpu: bool,
     #[cfg(test)]
     assignment_receive_barrier: Option<Arc<tokio::sync::Notify>>,
+}
+
+/// Datagrams of the outbound loop on their way to the socket, one behind the other in `flat`.
+#[cfg(target_os = "linux")]
+struct UplinkStaging {
+    capacity: usize,
+    flat: Vec<u8>,
+    spans: Vec<(usize, usize)>,
+    sent: Vec<bool>,
+}
+
+#[cfg(target_os = "linux")]
+impl UplinkStaging {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            // Room for a full batch at any usual MTU, and for a few datagrams of the largest size.
+            flat: vec![0; (capacity * 2048).max(1 << 20)],
+            spans: Vec::with_capacity(capacity),
+            sent: Vec::with_capacity(capacity),
+        }
+    }
 }
 
 /// Flat staging buffer + packet span table for `IoDriver::flush_outbound`.

@@ -97,11 +97,12 @@ test("included features share one compile, others get their own and unavailable 
 
 test("the Windows proof needs its named cases, not just a green summary", () => {
   const names = ["the_kernel_takes_over_the_header_of_every_persona", "disabled_fingerprint_policy_requests_nothing"];
-  const lines = names.map((name) => `test stealth::outer_header::tests::${name} ... ok`);
-  const report = [...lines, "test result: ok. 2 passed; 0 failed;"].join("\r\n");
-  verifyTestOutput(report, ["outer header on Windows"], false);
-  expect(() => verifyTestOutput("test result: ok. 0 passed; 0 failed;", ["outer header on Windows"], false)).toThrow(names[0]);
-  expect(() => verifyTestOutput(report.replace(`${names[0]} ... ok`, `${names[0]} ... ignored`), ["outer header on Windows"], false)).toThrow(names[0]);
+  const uplink = ["a_device_without_descriptor_delivers_everything_in_order_and_wakes_only_for_packets", "a_reader_ends_with_its_loop_and_leaves_the_device_to_the_next_one"];
+  const lines = [...names.map((name) => `test stealth::outer_header::tests::${name} ... ok`), ...uplink.map((name) => `test implementations::client::uplink::tests::${name} ... ok`)];
+  const report = [...lines, "test result: ok. 4 passed; 0 failed;"].join("\r\n");
+  verifyTestOutput(report, ["what only Windows does"], false);
+  expect(() => verifyTestOutput("test result: ok. 0 passed; 0 failed;", ["what only Windows does"], false)).toThrow(names[0]);
+  expect(() => verifyTestOutput(report.replace(`${names[0]} ... ok`, `${names[0]} ... ignored`), ["what only Windows does"], false)).toThrow(names[0]);
 });
 
 test("a green libtest summary cannot hide zero cases, a renamed case, a duplicate or a missing integration", () => {

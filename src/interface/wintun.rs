@@ -17,6 +17,8 @@
 //! returns `TunError::Unsupported`, so the public API and its unit tests stay
 //! portable.
 
+#[cfg(target_os = "windows")]
+use crate::interface::TunReadContract;
 use crate::interface::{TunConfig, TunDevice, TunError};
 use std::io;
 use std::sync::Arc;
@@ -1044,6 +1046,10 @@ mod imp {
 
         fn mtu(&self) -> u16 {
             self.mtu.load(Ordering::Acquire)
+        }
+
+        fn read_contract(&self) -> TunReadContract {
+            TunReadContract::NonBlocking
         }
 
         fn set_mtu(&self, mtu: u16) -> io::Result<()> {

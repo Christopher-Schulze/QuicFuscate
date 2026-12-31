@@ -698,12 +698,9 @@ impl TunInterface {
 
     /// Waits until the device is readable or shutdown is requested.
     #[cfg(unix)]
-    fn wait_for_readable(&self, shutdown: &AtomicBool) -> io::Result<bool> {
+    pub(crate) fn wait_for_readable(&self, shutdown: &AtomicBool) -> io::Result<bool> {
         let Some(fd) = self.dev.raw_fd() else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "TUN backend returned WouldBlock without a raw file descriptor",
-            ));
+            return self.dev.wait_readable(shutdown);
         };
         let mut pollfd =
             libc::pollfd { fd, events: libc::POLLIN | libc::POLLERR | libc::POLLHUP, revents: 0 };
@@ -735,7 +732,7 @@ impl TunInterface {
     }
 
     #[cfg(not(unix))]
-    fn wait_for_readable(&self, shutdown: &AtomicBool) -> io::Result<bool> {
+    pub(crate) fn wait_for_readable(&self, shutdown: &AtomicBool) -> io::Result<bool> {
         self.dev.wait_readable(shutdown)
     }
 
@@ -1028,6 +1025,13 @@ impl TunReadSource {
 /// ```
 pub fn register_tun_factory(factory: TunFactory) -> bool {
     qf_transport_types::register_tun_factory(factory)
+}
+
+/// The device that this platform opens without a factory, so that the engine probe can wrap it.
+#[cfg(feature = "engine-probe")]
+#[doc(hidden)]
+pub fn open_native_tun(config: &TunConfig) -> Result<Box<dyn TunDevice>, TunError> {
+    open_platform_tun(config)
 }
 
 mod segments;

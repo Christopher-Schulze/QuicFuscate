@@ -755,31 +755,7 @@ fn derive_ipv6_client_pool_for_tun(
     None
 }
 
-pub(super) fn client_packet_too_big_response(packet: &[u8], tunnel_mtu: usize) -> Vec<u8> {
-    match packet.first().map(|byte| byte >> 4) {
-        Some(4) if packet.len() >= 20 => {
-            let destination = Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]);
-            quicfuscate::implementations::server::icmp::build_icmpv4_error(
-                packet,
-                destination,
-                quicfuscate::implementations::server::icmp::icmp_type::DESTINATION_UNREACHABLE,
-                quicfuscate::implementations::server::icmp::icmp_code::FRAGMENTATION_NEEDED,
-                u16::try_from(tunnel_mtu).ok(),
-            )
-        }
-        Some(6) if packet.len() >= 40 => {
-            let destination =
-                Ipv6Addr::from(<[u8; 16]>::try_from(&packet[24..40]).unwrap_or([0; 16]));
-            quicfuscate::implementations::server::icmp::build_icmpv6_error(
-                packet,
-                destination,
-                quicfuscate::implementations::server::icmp::icmpv6_type::PACKET_TOO_BIG,
-                Some(tunnel_mtu.min(u32::MAX as usize) as u32),
-            )
-        }
-        _ => Vec::new(),
-    }
-}
+pub(super) use quicfuscate::implementations::client::uplink::packet_too_big_response as client_packet_too_big_response;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ClientTunPacketError {

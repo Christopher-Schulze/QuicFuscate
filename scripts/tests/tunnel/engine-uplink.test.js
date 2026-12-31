@@ -1,0 +1,38 @@
+// The engine of the desktop application takes packets from every kind of device. On Linux and macOS the event loop watches a
+// descriptor, on Windows a thread waits for the driver. Both ways carry the same traffic here.
+import { expect, test } from "bun:test";
+import { executable, waitFor } from "../../tooling/product.js";
+import { TUNNEL, withNetwork } from "../../tooling/netns.js";
+
+const [SERVER, CLIENT] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
+/** Name that the engine gives its device. */
+const DEVICE = "quicfuse0";
+/** @type {Record<string, Record<string, string>>} */
+const WAYS = { "with a descriptor": {}, "with a reader thread": { QF_E2E_WITHOUT_DESCRIPTOR: "1" } };
+
+test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => withNetwork(async (net) => {
+  const { server, client } = await net.standard();
+  const vpn = await net.startServer(server);
+  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "60000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...way });
+  net.products.push({ node: client, role: "engine", process: engine });
+  const needs = [engine, vpn.process];
+  await waitFor("the engine", async () => engine.output.includes("connected bytes_sent="), { timeout: 30_000, needs });
+  await waitFor("the tunnel", () => client.reaches(SERVER, ["-I", DEVICE]), { timeout: 10_000, needs });
+
+  await Promise.all([client.serve([CLIENT]), server.serve([SERVER])]);
+  const [up, down] = [await client.tcp(SERVER, 10_000_000, 60_000), await server.tcp(CLIENT, 10_000_000, 60_000)];
+  console.log(`10 MB up in ${up.seconds.toFixed(2)} s, down in ${down.seconds.toFixed(2)} s`);
+  const { loss, corrupted, duplicates, reordered } = await client.udp(SERVER, { count: 1000, rate: 1000 });
+  expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);
+
+  // A packet that the tunnel cannot carry is answered, and everything goes on.
+  await client.run(["ip", "link", "set", "dev", DEVICE, "mtu", "1500"]);
+  const answers = await client.capture(DEVICE, "icmp or icmp6");
+  await client.reaches(SERVER, ["-I", DEVICE, "-s", "1472", "-M", "do"]);
+  await answers.until("the answer to an oversized packet", (packets) => packets.some(({ version, protocol, payload }) => version === 4 && protocol === 1 && payload[0] === 3 && payload[1] === 4));
+  await answers.stop();
+  expect(await client.reaches(SERVER, ["-I", DEVICE])).toBe(true);
+  await client.tcp(SERVER, 1_000_000, 60_000);
+  expect(engine.output).not.toContain("disconnected");
+  expect(engine.child.exitCode).toBeNull();
+}));

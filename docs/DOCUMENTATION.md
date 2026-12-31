@@ -1161,6 +1161,8 @@ Only the browser tests need `bun install`.
 
 The interface is `apps/dioxus/desktop/`. The native host is `apps/tauri/src-tauri/` (Tauri 2, Rust). It runs the QuicFuscate client engine inside the desktop process; there is no sidecar.
 
+The engine carries traffic the same way on all three systems: up to 32 packets at once from the TUN device into the tunnel. On Linux and macOS the event loop watches the descriptor of the device, on Windows a thread waits for the driver. A packet that is too large for the path is answered with the size that fits, and the device follows the path.
+
 ```bash
 cd apps/tauri && bun run tauri build     # builds the interface first
 ```
