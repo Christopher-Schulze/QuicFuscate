@@ -3854,7 +3854,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "specta",
  "sysinfo",
  "toml 0.8.2",
 ]
@@ -3991,7 +3990,6 @@ dependencies = [
  "qf-transport-types",
  "rand 0.9.3",
  "serde",
- "specta",
  "toml 0.8.2",
  "zeroize",
 ]
@@ -4097,6 +4095,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "qf-ui-contracts"
+version = "0.6.1"
+dependencies = [
+ "qf-engine-types",
+ "qf-stealth",
+ "serde",
+ "serde_json",
+ "specta",
+ "specta-typescript",
+]
+
+[[package]]
 name = "quicfuscate"
 version = "0.6.1"
 dependencies = [
@@ -4175,6 +4185,7 @@ dependencies = [
  "arboard",
  "keyring",
  "log",
+ "qf-ui-contracts",
  "quicfuscate",
  "serde",
  "serde_json",

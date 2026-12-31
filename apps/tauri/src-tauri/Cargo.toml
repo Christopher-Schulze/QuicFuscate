@@ -11,7 +11,8 @@ tauri-build = { version = "2.5.5", features = [] }
 tauri = { version = "2.10.2", features = ["tray-icon", "image-png", "specta"] }
 tauri-plugin-updater = "2.10.0"
 tauri-plugin-autostart = "2.5.1"
-quicfuscate = { path = "../../../", features = ["specta"] }
+qf-ui-contracts = { path = "../../../crates/qf-ui-contracts", features = ["engine", "specta"] }
+quicfuscate = { path = "../../../" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

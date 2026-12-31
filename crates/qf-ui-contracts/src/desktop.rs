@@ -1,5 +1,8 @@
 //! Messages between the desktop interface and its Tauri host.
-use serde::{Deserialize, Deserializer, Serialize};
+#[cfg(feature = "engine")]
+mod engine;
+
+use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// JSON has no form for a number that could not be measured. It arrives as `null` and counts as zero.
@@ -9,6 +12,7 @@ fn null_as_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Er
 
 /// State of the engine. `state` is its name, for example `Connected`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
     pub state: String,
@@ -18,23 +22,34 @@ pub struct EngineStatus {
 
 /// Counters of the running connection since it was opened. Bytes are those inside of the tunnel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionStats {
     #[serde(deserialize_with = "null_as_zero")]
+    #[cfg_attr(feature = "specta", specta(type = f64))]
     pub latency_ms: f64,
     #[serde(deserialize_with = "null_as_zero")]
+    #[cfg_attr(feature = "specta", specta(type = f64))]
     pub loss_percent: f64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub bytes_in: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub bytes_out: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub packets_in: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub packets_out: u64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub uptime_secs: u64,
     pub fec_mode: String,
     pub stealth_mode: String,
     #[serde(deserialize_with = "null_as_zero")]
+    #[cfg_attr(feature = "specta", specta(type = f64))]
     pub fec_activity_percent: f64,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub fec_recovered_packets: u64,
     pub current_sni: Option<String>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub circuit_generation: u64,
     pub circuit_state: String,
     pub effective_tunnel_mtu: u16,
@@ -42,18 +57,22 @@ pub struct ConnectionStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitHopStats {
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub index: usize,
     pub role: String,
     pub established: bool,
     #[serde(deserialize_with = "null_as_zero")]
+    #[cfg_attr(feature = "specta", specta(type = f64))]
     pub latency_ms: f64,
     pub datagram_budget: u16,
 }
 
 /// Content of a QKey that may be shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ParsedQKey {
     pub qkey_id: String,
@@ -67,10 +86,13 @@ pub struct ParsedQKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct BufferedLogLine {
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub seq: u64,
     /// Unix time in milliseconds. Only meaningful when `timestamp_valid` is set.
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub ts_ms: u64,
     #[serde(default)]
     pub timestamp_valid: bool,
@@ -84,15 +106,18 @@ pub struct BufferedLogLine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct LogsResponse {
     /// Pass this to the next request to get only newer lines.
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub cursor: u64,
     pub lines: Vec<BufferedLogLine>,
 }
 
 /// A saved tunnel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedTunnel {
     pub id: String,
@@ -102,6 +127,7 @@ pub struct PersistedTunnel {
     pub sni: String,
     pub qkey: String,
     /// Unix time in milliseconds. Zero comes from old files and is repaired by the host.
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub created_at: u64,
     #[serde(default)]
     pub country_code: Option<String>,
@@ -120,6 +146,7 @@ pub struct PersistedTunnel {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedCircuit {
     pub hops: Vec<PersistedCircuitHop>,
@@ -135,6 +162,7 @@ pub struct PersistedCircuit {
 
 /// In which respects all hops have to differ.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersistedDiversityPolicy {
     pub provider: bool,
@@ -145,6 +173,7 @@ pub struct PersistedDiversityPolicy {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedCircuitHop {
     pub id: String,
@@ -168,8 +197,10 @@ pub struct PersistedCircuitHop {
     #[serde(default)]
     pub ca_file: String,
     #[serde(default = "default_connect_timeout_ms")]
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub connect_timeout_ms: u64,
     #[serde(default = "default_idle_timeout_ms")]
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub idle_timeout_ms: u64,
     #[serde(default)]
     pub policy: PersistedHopPolicy,
@@ -178,6 +209,7 @@ pub struct PersistedCircuitHop {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "kebab-case")]
 pub enum HopRole {
     Relay,
@@ -185,6 +217,7 @@ pub enum HopRole {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum FecMode {
     Off,
@@ -192,6 +225,7 @@ pub enum FecMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum BrowserProfile {
     #[serde(alias = "Chrome")]
@@ -205,6 +239,7 @@ pub enum BrowserProfile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum OsProfile {
     #[serde(alias = "Windows")]
@@ -220,23 +255,26 @@ pub enum OsProfile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
-pub struct HopPersona {
+pub struct HopPersonaConfig {
     pub browser: BrowserProfile,
     pub os: OsProfile,
 }
 
 /// Deviations of one hop from the settings of the engine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersistedHopPolicy {
-    pub persona: Option<HopPersona>,
+    pub persona: Option<HopPersonaConfig>,
     pub fec_mode: Option<FecMode>,
     pub enable_traffic_padding: Option<bool>,
     pub enable_timing_obfuscation: Option<bool>,
     /// Written by releases up to 0.6.1. Old profiles must still load.
     #[serde(rename = "enableCoverPing", skip_serializing)]
-    pub removed_cover_ping: Option<bool>,
+    #[cfg_attr(feature = "specta", specta(skip))]
+    pub removed_cover_ping: Option<IgnoredAny>,
 }
 
 const fn default_max_hops() -> u8 {
@@ -261,16 +299,19 @@ const fn default_idle_timeout_ms() -> u64 {
 
 /// Everything the desktop application remembers. Older settings files stay readable as `settings` has no fixed form.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedState {
     pub schema_version: u32,
     pub tunnels: Vec<PersistedTunnel>,
     pub selected_tunnel_id: Option<String>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Unknown))]
     pub settings: Value,
 }
 
 /// Arguments of `engine_connect`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct EngineConnectRequest {
     pub tunnel_id: String,
@@ -278,6 +319,7 @@ pub struct EngineConnectRequest {
     pub sni_override: Option<String>,
     pub circuit: Option<PersistedCircuit>,
     pub alternate_circuit: Option<PersistedCircuit>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Unknown))]
     pub settings: Option<Value>,
 }
 
@@ -403,7 +445,7 @@ mod tests {
         );
         assert_eq!(
             hop.policy.persona,
-            Some(HopPersona { browser: BrowserProfile::Chrome, os: OsProfile::MacOS })
+            Some(HopPersonaConfig { browser: BrowserProfile::Chrome, os: OsProfile::MacOS })
         );
         assert!(!serde_json::to_string(&circuit).unwrap().contains("enableCoverPing"));
     }

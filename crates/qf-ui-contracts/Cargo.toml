@@ -6,6 +6,15 @@ authors.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Both are only for the program behind an interface, never for the interface itself.
+engine = ["dep:qf-engine-types", "dep:qf-stealth"]
+specta = ["dep:specta", "dep:specta-typescript"]
+
 [dependencies]
+qf-engine-types = { path = "../qf-engine-types", optional = true }
+qf-stealth = { path = "../qf-stealth", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"], optional = true }
+specta-typescript = { version = "0.0.12", features = ["serde"], optional = true }

@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use qf_ui_contracts::desktop::{
+    BufferedLogLine, CircuitHopStats, ConnectionStats, EngineConnectRequest, EngineStatus, HopRole,
+    LogsResponse, ParsedQKey, PersistedCircuit, PersistedState, PersistedTunnel,
+};
 use quicfuscate::engine::qkey;
 use quicfuscate::engine::{DisconnectReason, EngineConfig, EngineState, QuicFuscateEngine};
 use serde::{Deserialize, Serialize};
@@ -107,211 +111,6 @@ impl<'de> Deserialize<'de> for JsonUnknown {
     {
         serde_json::Value::deserialize(deserializer).map(Self)
     }
-}
-
-// ---------------------------------------------------------------------------
-// Types (mirroring frontend)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionStats {
-    pub latency_ms: f64,
-    pub loss_percent: f64,
-    #[specta(type = specta_typescript::Number)]
-    pub bytes_in: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub bytes_out: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub packets_in: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub packets_out: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub uptime_secs: u64,
-    pub fec_mode: String,
-    pub stealth_mode: String,
-    pub fec_activity_percent: f64,
-    #[specta(type = specta_typescript::Number)]
-    pub fec_recovered_packets: u64,
-    pub current_sni: Option<String>,
-    #[specta(type = specta_typescript::Number)]
-    pub circuit_generation: u64,
-    pub circuit_state: String,
-    pub effective_tunnel_mtu: u16,
-    pub hops: Vec<CircuitHopStats>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CircuitHopStats {
-    #[specta(type = specta_typescript::Number)]
-    pub index: usize,
-    pub role: String,
-    pub established: bool,
-    pub latency_ms: f64,
-    pub datagram_budget: u16,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedTunnel {
-    pub id: String,
-    pub name: String,
-    pub remote: String,
-    pub sni: String,
-    pub qkey: String,
-    /// Unix epoch milliseconds. Zero is a legacy disk sentinel repaired by
-    /// `sanitize_persisted_state()` before this value reaches the frontend.
-    #[specta(type = specta_typescript::Number)]
-    pub created_at: u64,
-    #[serde(default)]
-    pub country_code: Option<String>,
-    #[serde(default)]
-    pub location: Option<String>,
-    #[serde(default)]
-    pub has_token: bool,
-    #[serde(default)]
-    pub debug_sni_override: Option<String>,
-    #[serde(default)]
-    pub circuit: Option<PersistedCircuit>,
-    #[serde(default)]
-    pub alternate_circuit: Option<PersistedCircuit>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedCircuit {
-    pub hops: Vec<PersistedCircuitHop>,
-    #[serde(default = "default_circuit_max_hops")]
-    pub max_hops: u8,
-    #[serde(default = "default_parallel_circuits")]
-    pub max_parallel_circuits: u8,
-    #[serde(default)]
-    pub allow_single_hop_fallback: bool,
-    #[serde(default)]
-    pub diversity: PersistedDiversityPolicy,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct PersistedDiversityPolicy {
-    pub provider: bool,
-    pub region: bool,
-    pub jurisdiction: bool,
-    #[serde(alias = "failure_domain")]
-    pub failure_domain: bool,
-}
-
-impl From<PersistedDiversityPolicy> for quicfuscate::engine::CircuitDiversityPolicy {
-    fn from(value: PersistedDiversityPolicy) -> Self {
-        Self {
-            provider: value.provider,
-            region: value.region,
-            jurisdiction: value.jurisdiction,
-            failure_domain: value.failure_domain,
-        }
-    }
-}
-
-impl From<quicfuscate::engine::CircuitDiversityPolicy> for PersistedDiversityPolicy {
-    fn from(value: quicfuscate::engine::CircuitDiversityPolicy) -> Self {
-        Self {
-            provider: value.provider,
-            region: value.region,
-            jurisdiction: value.jurisdiction,
-            failure_domain: value.failure_domain,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedCircuitHop {
-    pub id: String,
-    pub label: String,
-    pub remote: String,
-    pub sni: String,
-    #[serde(default)]
-    pub qkey_id: String,
-    pub qkey: String,
-    pub role: quicfuscate::engine::HopRole,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub region: Option<String>,
-    #[serde(default)]
-    pub jurisdiction: Option<String>,
-    #[serde(default)]
-    pub failure_domain: Option<String>,
-    #[serde(default = "default_verify_peer")]
-    pub verify_peer: bool,
-    #[serde(default)]
-    pub ca_file: String,
-    #[serde(default = "default_connect_timeout_ms")]
-    #[specta(type = specta_typescript::Number)]
-    pub connect_timeout_ms: u64,
-    #[serde(default = "default_idle_timeout_ms")]
-    #[specta(type = specta_typescript::Number)]
-    pub idle_timeout_ms: u64,
-    #[serde(default)]
-    pub policy: PersistedHopPolicy,
-    #[serde(default)]
-    pub has_token: bool,
-}
-
-#[derive(Debug, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-struct EngineConnectRequest {
-    tunnel_id: String,
-    qkey_data: String,
-    sni_override: Option<String>,
-    circuit: Option<PersistedCircuit>,
-    alternate_circuit: Option<PersistedCircuit>,
-    #[specta(type = specta_typescript::Unknown)]
-    settings: Option<serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct PersistedHopPolicy {
-    pub persona: Option<quicfuscate::engine::HopPersonaConfig>,
-    pub fec_mode: Option<quicfuscate::engine::FecMode>,
-    pub enable_traffic_padding: Option<bool>,
-    pub enable_timing_obfuscation: Option<bool>,
-    /// Written by releases up to 0.6.1. Old profiles must still load.
-    #[serde(rename = "enableCoverPing", skip_serializing)]
-    #[specta(skip)]
-    pub removed_cover_ping: Option<serde::de::IgnoredAny>,
-}
-
-fn default_circuit_max_hops() -> u8 {
-    quicfuscate::engine::DEFAULT_PRODUCT_HOPS
-}
-
-fn default_parallel_circuits() -> u8 {
-    2
-}
-
-fn default_verify_peer() -> bool {
-    true
-}
-
-fn default_connect_timeout_ms() -> u64 {
-    10_000
-}
-
-fn default_idle_timeout_ms() -> u64 {
-    30_000
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PersistedState {
-    pub schema_version: u32,
-    pub tunnels: Vec<PersistedTunnel>,
-    pub selected_tunnel_id: Option<String>,
-    #[specta(type = specta_typescript::Unknown)]
-    pub settings: serde_json::Value,
 }
 
 // ---------------------------------------------------------------------------
@@ -427,12 +226,7 @@ fn sanitize_persisted_circuit(mut circuit: PersistedCircuit) -> Option<Persisted
             || !hop.qkey_id.bytes().all(|byte| byte.is_ascii_hexdigit())
             || char_count(&hop.qkey) > MAX_QKEY_CHARS
             || char_count(&hop.ca_file) > MAX_REMOTE_CHARS
-            || hop.role
-                != if index == last {
-                    quicfuscate::engine::HopRole::Exit
-                } else {
-                    quicfuscate::engine::HopRole::Relay
-                }
+            || hop.role != if index == last { HopRole::Exit } else { HopRole::Relay }
         {
             return None;
         }
@@ -454,19 +248,14 @@ fn sanitize_persisted_circuit(mut circuit: PersistedCircuit) -> Option<Persisted
                 ca_file: hop.ca_file.clone(),
                 qkey_id: hop.qkey_id.clone(),
                 qkey_token_ref: format!("desktop-keychain:{}", hop.id),
-                role: hop.role,
+                role: hop.role.into(),
                 provider: hop.provider.clone(),
                 region: hop.region.clone(),
                 jurisdiction: hop.jurisdiction.clone(),
                 failure_domain: hop.failure_domain.clone(),
                 connect_timeout_ms: hop.connect_timeout_ms,
                 idle_timeout_ms: hop.idle_timeout_ms,
-                policy: quicfuscate::engine::HopPolicyOverrides {
-                    persona: hop.policy.persona,
-                    fec_mode: hop.policy.fec_mode,
-                    enable_traffic_padding: hop.policy.enable_traffic_padding,
-                    enable_timing_obfuscation: hop.policy.enable_timing_obfuscation,
-                },
+                policy: hop.policy.clone().into(),
                 ..quicfuscate::engine::HopConfig::default()
             })
             .collect(),
@@ -606,55 +395,6 @@ fn sanitize_persisted_state(mut state: PersistedState) -> Result<PersistedState,
     }
 
     Ok(state)
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ParsedQKey {
-    pub qkey_id: String,
-    pub remote: String,
-    pub sni: String,
-    pub has_token: bool,
-    pub stealth: Option<String>,
-    pub fec: Option<String>,
-    pub extra: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct EngineStatus {
-    pub state: String,
-    pub active_tunnel_id: Option<String>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct BufferedLogLine {
-    #[specta(type = specta_typescript::Number)]
-    pub seq: u64,
-    /// Unix epoch milliseconds. Zero is meaningful only when `timestamp_valid`
-    /// is false and `timestamp_error` explains why wall-clock capture failed.
-    #[specta(type = specta_typescript::Number)]
-    pub ts_ms: u64,
-    /// Explicit validity metadata for the serialized `ts_ms` value.
-    #[serde(default)]
-    pub timestamp_valid: bool,
-    /// Backend-owned diagnostic for an unavailable wall-clock timestamp.
-    #[serde(default)]
-    pub timestamp_error: Option<String>,
-    pub level: String,
-    pub message: String,
-    #[serde(default)]
-    pub target: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LogsResponse {
-    #[specta(type = specta_typescript::Number)]
-    pub cursor: u64,
-    pub lines: Vec<BufferedLogLine>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1354,19 +1094,14 @@ fn build_client_engine_config_with_circuit(
                 qkey_token: Some(quicfuscate::engine::qkey::QKeyToken::new(
                     normalize_token_hex_32(token)?,
                 )),
-                role: hop.role,
+                role: hop.role.into(),
                 provider: hop.provider.clone(),
                 region: hop.region.clone(),
                 jurisdiction: hop.jurisdiction.clone(),
                 failure_domain: hop.failure_domain.clone(),
                 connect_timeout_ms: hop.connect_timeout_ms,
                 idle_timeout_ms: hop.idle_timeout_ms,
-                policy: quicfuscate::engine::HopPolicyOverrides {
-                    persona: hop.policy.persona,
-                    fec_mode: hop.policy.fec_mode,
-                    enable_traffic_padding: hop.policy.enable_traffic_padding,
-                    enable_timing_obfuscation: hop.policy.enable_timing_obfuscation,
-                },
+                policy: hop.policy.clone().into(),
                 ..quicfuscate::engine::HopConfig::default()
             });
         }
@@ -2552,6 +2287,10 @@ fn exit_cleanly_on_signal(app: tauri::AppHandle) {
 mod tests {
     use super::*;
     use crate::secrets::SecretStore;
+    use qf_ui_contracts::desktop::{
+        BrowserProfile, FecMode, HopPersonaConfig, OsProfile, PersistedCircuitHop,
+        PersistedDiversityPolicy, PersistedHopPolicy,
+    };
 
     #[tokio::test]
     async fn qkey_parse_rejects_empty() {
@@ -3089,7 +2828,7 @@ mod tests {
                     sni: sni.to_string(),
                     qkey_id: qkey::id(&qkey),
                     qkey,
-                    role: quicfuscate::engine::HopRole::Exit,
+                    role: HopRole::Exit,
                     provider: Some(id.to_string()),
                     region: Some(id.to_string()),
                     jurisdiction: Some(id.to_string()),
@@ -3099,11 +2838,11 @@ mod tests {
                     connect_timeout_ms: 4_321,
                     idle_timeout_ms: 12_345,
                     policy: PersistedHopPolicy {
-                        persona: Some(quicfuscate::engine::HopPersonaConfig {
-                            browser: quicfuscate::stealth::BrowserProfile::Chrome,
-                            os: quicfuscate::stealth::OsProfile::Linux,
+                        persona: Some(HopPersonaConfig {
+                            browser: BrowserProfile::Chrome,
+                            os: OsProfile::Linux,
                         }),
-                        fec_mode: Some(quicfuscate::engine::FecMode::Off),
+                        fec_mode: Some(FecMode::Off),
                         enable_traffic_padding: Some(false),
                         enable_timing_obfuscation: Some(true),
                         removed_cover_ping: None,

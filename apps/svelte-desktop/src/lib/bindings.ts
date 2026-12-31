@@ -27,7 +27,7 @@ export const commands = {
 	circuitGeneration: number,
 	circuitState: string,
 	effectiveTunnelMtu: number,
-	hops: CircuitHopStats[],
+	hops: CircuitHopStats_Serialize[],
 } | null, string>(__TAURI_INVOKE("engine_stats")),
 	engineLogsSince: (cursor: number) => typedError<LogsResponse, string>(__TAURI_INVOKE("engine_logs_since", { cursor })),
 	engineLogsClear: () => typedError<null, string>(__TAURI_INVOKE("engine_logs_clear")),
@@ -44,56 +44,27 @@ export const commands = {
 };
 
 /* Types */
-/**  Defines the target browser for fingerprint spoofing. */
 export type BrowserProfile = BrowserProfile_Serialize | BrowserProfile_Deserialize;
 
-/**  Defines the target browser for fingerprint spoofing. */
-export type BrowserProfile_Deserialize = 
-/**  Google Chrome fingerprint (Chromium-based). */
-"chrome" | 
-/**  Google Chrome fingerprint (Chromium-based). */
-"Chrome" | 
-/**  Mozilla Firefox fingerprint. */
-"firefox" | 
-/**  Mozilla Firefox fingerprint. */
-"Firefox" | 
-/**  Apple Safari fingerprint. */
-"safari" | 
-/**  Apple Safari fingerprint. */
-"Safari" | 
-/**  Microsoft Edge fingerprint (Chromium-based with Edge-specific tweaks). */
-"edge" | 
-/**  Microsoft Edge fingerprint (Chromium-based with Edge-specific tweaks). */
-"Edge";
+export type BrowserProfile_Deserialize = "chrome" | "Chrome" | "firefox" | "Firefox" | "safari" | "Safari" | "edge" | "Edge";
 
-/**  Defines the target browser for fingerprint spoofing. */
-export type BrowserProfile_Serialize = 
-/**  Google Chrome fingerprint (Chromium-based). */
-"chrome" | 
-/**  Mozilla Firefox fingerprint. */
-"firefox" | 
-/**  Apple Safari fingerprint. */
-"safari" | 
-/**  Microsoft Edge fingerprint (Chromium-based with Edge-specific tweaks). */
-"edge";
+export type BrowserProfile_Serialize = "chrome" | "firefox" | "safari" | "edge";
 
 export type BufferedLogLine = {
 	seq: number,
-	/**
-	 *  Unix epoch milliseconds. Zero is meaningful only when `timestamp_valid`
-	 *  is false and `timestamp_error` explains why wall-clock capture failed.
-	 */
+	/**  Unix time in milliseconds. Only meaningful when `timestamp_valid` is set. */
 	tsMs: number,
-	/**  Explicit validity metadata for the serialized `ts_ms` value. */
 	timestampValid?: boolean,
-	/**  Backend-owned diagnostic for an unavailable wall-clock timestamp. */
+	/**  Why the clock could not be read. */
 	timestampError?: string | null,
 	level: string,
 	message: string,
 	target?: string | null,
 };
 
-export type CircuitHopStats = {
+export type CircuitHopStats = CircuitHopStats_Serialize | CircuitHopStats_Deserialize;
+
+export type CircuitHopStats_Deserialize = {
 	index: number,
 	role: string,
 	established: boolean,
@@ -101,7 +72,19 @@ export type CircuitHopStats = {
 	datagramBudget: number,
 };
 
-export type ConnectionStats = {
+export type CircuitHopStats_Serialize = {
+	index: number,
+	role: string,
+	established: boolean,
+	latencyMs: number | null,
+	datagramBudget: number,
+};
+
+/**  Counters of the running connection since it was opened. Bytes are those inside of the tunnel. */
+export type ConnectionStats = ConnectionStats_Serialize | ConnectionStats_Deserialize;
+
+/**  Counters of the running connection since it was opened. Bytes are those inside of the tunnel. */
+export type ConnectionStats_Deserialize = {
 	latencyMs: number | null,
 	lossPercent: number | null,
 	bytesIn: number,
@@ -117,11 +100,33 @@ export type ConnectionStats = {
 	circuitGeneration: number,
 	circuitState: string,
 	effectiveTunnelMtu: number,
-	hops: CircuitHopStats[],
+	hops: CircuitHopStats_Deserialize[],
 };
 
+/**  Counters of the running connection since it was opened. Bytes are those inside of the tunnel. */
+export type ConnectionStats_Serialize = {
+	latencyMs: number | null,
+	lossPercent: number | null,
+	bytesIn: number,
+	bytesOut: number,
+	packetsIn: number,
+	packetsOut: number,
+	uptimeSecs: number,
+	fecMode: string,
+	stealthMode: string,
+	fecActivityPercent: number | null,
+	fecRecoveredPackets: number,
+	currentSni: string | null,
+	circuitGeneration: number,
+	circuitState: string,
+	effectiveTunnelMtu: number,
+	hops: CircuitHopStats_Serialize[],
+};
+
+/**  Arguments of `engine_connect`. */
 export type EngineConnectRequest = EngineConnectRequest_Serialize | EngineConnectRequest_Deserialize;
 
+/**  Arguments of `engine_connect`. */
 export type EngineConnectRequest_Deserialize = {
 	tunnelId: string,
 	qkeyData: string,
@@ -131,6 +136,7 @@ export type EngineConnectRequest_Deserialize = {
 	settings: unknown,
 };
 
+/**  Arguments of `engine_connect`. */
 export type EngineConnectRequest_Serialize = {
 	tunnelId: string,
 	qkeyData: string,
@@ -140,95 +146,42 @@ export type EngineConnectRequest_Serialize = {
 	settings: unknown,
 };
 
+/**  State of the engine. `state` is its name, for example `Connected`. */
 export type EngineStatus = {
 	state: string,
 	activeTunnelId: string | null,
 	lastError: string | null,
 };
 
-/**  FEC mode exposed by the engine configuration contract. */
-export type FecMode = 
-/**  FEC disabled entirely. */
-"off" | 
-/**  Adaptive FEC that selects a bounded runtime policy from measured loss. */
-"auto";
+export type FecMode = "off" | "auto";
 
-/**  Browser and operating-system persona frozen for one hop generation. */
 export type HopPersonaConfig = HopPersonaConfig_Serialize | HopPersonaConfig_Deserialize;
 
-/**  Browser and operating-system persona frozen for one hop generation. */
 export type HopPersonaConfig_Deserialize = {
-	/**  Browser-shaped TLS, QUIC, and HTTP/3 profile. */
 	browser: BrowserProfile_Deserialize,
-	/**  Operating-system network fingerprint paired with the browser profile. */
 	os: OsProfile_Deserialize,
 };
 
-/**  Browser and operating-system persona frozen for one hop generation. */
 export type HopPersonaConfig_Serialize = {
-	/**  Browser-shaped TLS, QUIC, and HTTP/3 profile. */
 	browser: BrowserProfile_Serialize,
-	/**  Operating-system network fingerprint paired with the browser profile. */
 	os: OsProfile_Serialize,
 };
 
-/**  Function assigned to one authenticated circuit hop. */
-export type HopRole = 
-/**  Carries the next hop over an authenticated CONNECT-UDP association. */
-"relay" | 
-/**  Terminates the circuit through an authenticated CONNECT-IP tunnel. */
-"exit";
+export type HopRole = "relay" | "exit";
 
 export type LogsResponse = {
+	/**  Pass this to the next request to get only newer lines. */
 	cursor: number,
 	lines: BufferedLogLine[],
 };
 
-/**  Defines the target operating system for fingerprint spoofing. */
 export type OsProfile = OsProfile_Serialize | OsProfile_Deserialize;
 
-/**  Defines the target operating system for fingerprint spoofing. */
-export type OsProfile_Deserialize = 
-/**  Microsoft Windows platform fingerprint. */
-"windows" | 
-/**  Microsoft Windows platform fingerprint. */
-"Windows" | 
-/**  Apple macOS platform fingerprint. */
-"macos" | 
-/**  Apple macOS platform fingerprint. */
-"MacOS" | 
-/**  Apple macOS platform fingerprint. */
-"mac" | 
-/**  Apple macOS platform fingerprint. */
-"Mac" | 
-/**  Linux desktop/server platform fingerprint. */
-"linux" | 
-/**  Linux desktop/server platform fingerprint. */
-"Linux" | 
-/**  Apple iOS mobile platform fingerprint. */
-"ios" | 
-/**  Apple iOS mobile platform fingerprint. */
-"IOS" | 
-/**  Apple iOS mobile platform fingerprint. */
-"iOS" | 
-/**  Google Android mobile platform fingerprint. */
-"android" | 
-/**  Google Android mobile platform fingerprint. */
-"Android";
+export type OsProfile_Deserialize = "windows" | "Windows" | "macos" | "MacOS" | "mac" | "Mac" | "linux" | "Linux" | "ios" | "IOS" | "iOS" | "android" | "Android";
 
-/**  Defines the target operating system for fingerprint spoofing. */
-export type OsProfile_Serialize = 
-/**  Microsoft Windows platform fingerprint. */
-"windows" | 
-/**  Apple macOS platform fingerprint. */
-"macos" | 
-/**  Linux desktop/server platform fingerprint. */
-"linux" | 
-/**  Apple iOS mobile platform fingerprint. */
-"ios" | 
-/**  Google Android mobile platform fingerprint. */
-"android";
+export type OsProfile_Serialize = "windows" | "macos" | "linux" | "ios" | "android";
 
+/**  Content of a QKey that may be shown. */
 export type ParsedQKey = {
 	qkeyId: string,
 	remote: string,
@@ -236,6 +189,7 @@ export type ParsedQKey = {
 	hasToken: boolean,
 	stealth: string | null,
 	fec: string | null,
+	/**  More settings as JSON text. */
 	extra: string | null,
 };
 
@@ -299,8 +253,10 @@ export type PersistedCircuit_Serialize = {
 	diversity: PersistedDiversityPolicy_Serialize,
 };
 
+/**  In which respects all hops have to differ. */
 export type PersistedDiversityPolicy = PersistedDiversityPolicy_Serialize | PersistedDiversityPolicy_Deserialize;
 
+/**  In which respects all hops have to differ. */
 export type PersistedDiversityPolicy_Deserialize = {
 	provider?: boolean,
 	region?: boolean,
@@ -311,6 +267,7 @@ export type PersistedDiversityPolicy_Deserialize = {
 	failure_domain?: boolean,
 };
 
+/**  In which respects all hops have to differ. */
 export type PersistedDiversityPolicy_Serialize = {
 	provider: boolean,
 	region: boolean,
@@ -318,8 +275,10 @@ export type PersistedDiversityPolicy_Serialize = {
 	failureDomain: boolean,
 };
 
+/**  Deviations of one hop from the settings of the engine. */
 export type PersistedHopPolicy = PersistedHopPolicy_Serialize | PersistedHopPolicy_Deserialize;
 
+/**  Deviations of one hop from the settings of the engine. */
 export type PersistedHopPolicy_Deserialize = {
 	persona?: HopPersonaConfig_Deserialize | null,
 	fecMode?: FecMode | null,
@@ -327,6 +286,7 @@ export type PersistedHopPolicy_Deserialize = {
 	enableTimingObfuscation?: boolean | null,
 };
 
+/**  Deviations of one hop from the settings of the engine. */
 export type PersistedHopPolicy_Serialize = {
 	persona: HopPersonaConfig_Serialize | null,
 	fecMode: FecMode | null,
@@ -334,8 +294,10 @@ export type PersistedHopPolicy_Serialize = {
 	enableTimingObfuscation: boolean | null,
 };
 
+/**  Everything the desktop application remembers. Older settings files stay readable as `settings` has no fixed form. */
 export type PersistedState = PersistedState_Serialize | PersistedState_Deserialize;
 
+/**  Everything the desktop application remembers. Older settings files stay readable as `settings` has no fixed form. */
 export type PersistedState_Deserialize = {
 	schemaVersion: number,
 	tunnels: PersistedTunnel_Deserialize[],
@@ -343,6 +305,7 @@ export type PersistedState_Deserialize = {
 	settings: unknown,
 };
 
+/**  Everything the desktop application remembers. Older settings files stay readable as `settings` has no fixed form. */
 export type PersistedState_Serialize = {
 	schemaVersion: number,
 	tunnels: PersistedTunnel_Serialize[],
@@ -350,43 +313,46 @@ export type PersistedState_Serialize = {
 	settings: unknown,
 };
 
+/**  A saved tunnel. */
 export type PersistedTunnel = PersistedTunnel_Serialize | PersistedTunnel_Deserialize;
 
+/**  A saved tunnel. */
 export type PersistedTunnel_Deserialize = {
 	id: string,
 	name: string,
+	/**  `host:port` or `[ipv6]:port`. */
 	remote: string,
 	sni: string,
 	qkey: string,
-	/**
-	 *  Unix epoch milliseconds. Zero is a legacy disk sentinel repaired by
-	 *  `sanitize_persisted_state()` before this value reaches the frontend.
-	 */
+	/**  Unix time in milliseconds. Zero comes from old files and is repaired by the host. */
 	createdAt: number,
 	countryCode?: string | null,
 	location?: string | null,
 	hasToken?: boolean,
 	debugSniOverride?: string | null,
+	/**  Without a circuit the tunnel has one hop, described by the fields above. */
 	circuit?: PersistedCircuit_Deserialize | null,
+	/**  Stands by for a rotation. */
 	alternateCircuit?: PersistedCircuit_Deserialize | null,
 };
 
+/**  A saved tunnel. */
 export type PersistedTunnel_Serialize = {
 	id: string,
 	name: string,
+	/**  `host:port` or `[ipv6]:port`. */
 	remote: string,
 	sni: string,
 	qkey: string,
-	/**
-	 *  Unix epoch milliseconds. Zero is a legacy disk sentinel repaired by
-	 *  `sanitize_persisted_state()` before this value reaches the frontend.
-	 */
+	/**  Unix time in milliseconds. Zero comes from old files and is repaired by the host. */
 	createdAt: number,
 	countryCode: string | null,
 	location: string | null,
 	hasToken: boolean,
 	debugSniOverride: string | null,
+	/**  Without a circuit the tunnel has one hop, described by the fields above. */
 	circuit: PersistedCircuit_Serialize | null,
+	/**  Stands by for a rotation. */
 	alternateCircuit: PersistedCircuit_Serialize | null,
 };
 
