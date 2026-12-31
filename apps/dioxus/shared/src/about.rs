@@ -68,7 +68,7 @@ pub fn AboutContent(
                         }
                     }
                     div { class: "w-full h-px bg-edge mt-4" }
-                    p { class: "text-[10px] text-text-ghost/60 text-center leading-relaxed mt-3",
+                    p { class: "text-[10px] text-text-ghost text-center leading-relaxed mt-3",
                         "Censorship-resistant VPN tunneling"
                         br {}
                         "over obfuscated QUIC transport"

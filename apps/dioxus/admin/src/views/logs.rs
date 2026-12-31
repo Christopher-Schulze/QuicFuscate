@@ -407,7 +407,7 @@ fn LogRow(line: LogLine) -> Element {
     };
     rsx! {
         div { class: "flex items-start gap-3 px-2 py-[3px] rounded text-[11px] {row}",
-            span { class: "text-text-ghost/60 shrink-0 tabular-nums w-[64px] dashboard-heading-sans", "{clock(&line)}" }
+            span { class: "text-text-ghost shrink-0 tabular-nums w-[64px] dashboard-heading-sans", "{clock(&line)}" }
             span { class: "w-[40px] text-center text-[9px] font-medium py-0.5 rounded shrink-0 dashboard-heading-sans {level}", "{line.level.name()}" }
             span { class: "text-text-secondary flex-1 break-words dashboard-heading-sans", "{line.msg}" }
         }

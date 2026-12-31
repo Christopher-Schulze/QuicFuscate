@@ -13,7 +13,7 @@ test("runs a lane only when one of its inputs changed", () => {
   for (const path of ["src/core/connection.rs", "crates/qf-fec/Cargo.toml", "config/quicfuscate.toml", "Cargo.lock", "Cargo.toml", "scripts/tooling/rust.js", "scripts/tests/rust/rt-interface.rs"]) {
     expect(selectLanes(["docs/MAP.md", path])).toEqual({ rust: true, frontend: false });
   }
-  for (const path of ["scripts/tests/frontend/desktop/e2e/app.pw.ts", "scripts/tooling/ui-build.js", "assets/logo/QuicFuscate_clean.png", "bun.lock"]) {
+  for (const path of ["scripts/tests/frontend/desktop/e2e/app.pw.ts", "scripts/tooling/ui-build.js", "bun.lock"]) {
     expect(selectLanes([path])).toEqual({ rust: false, frontend: true });
   }
 });
@@ -63,7 +63,7 @@ test("every file the interfaces take from elsewhere selects their lane", () => {
   }
   // Files that the build copies are named by their path from the root.
   for (const [, path] of readFileSync(join(REPO_ROOT, "scripts/tooling/ui-build.js"), "utf8").matchAll(/"([\w-]+\/[^"]+\.\w+)"/g)) if (tracked.has(path)) imported.add(path);
-  expect(imported.has("assets/logo/QuicFuscate_clean.png")).toBe(true);
+  expect(imported.has("apps/dioxus/logo.png")).toBe(true);
   expect([...imported].filter((path) => !selectLanes([path]).frontend)).toEqual([]);
 });
 

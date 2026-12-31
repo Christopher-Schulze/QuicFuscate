@@ -136,7 +136,7 @@ fn ServerPolicy() -> Element {
     let locked = |label: &'static str| {
         rsx! {
             span { class: "text-[11px] font-semibold text-black dashboard-heading-sans", "{label}" }
-            div { class: "{FIELD} flex items-center !bg-black/[0.03] cursor-not-allowed select-none", "Policy Enforced" }
+            div { class: "{FIELD} flex items-center cursor-not-allowed select-none", style: "background-color: rgb(0 0 0 / 0.03)", "Policy Enforced" }
         }
     };
     rsx! {

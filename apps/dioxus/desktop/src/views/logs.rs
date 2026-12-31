@@ -106,7 +106,7 @@ fn LogRow(entry: LogEntry) -> Element {
     let (badge, message, row) = colors(entry.level);
     rsx! {
         div { class: "flex items-start gap-3 px-2 py-[3px] rounded text-[11px] qf-enter-fade {row}",
-            span { class: "text-text-ghost/60 shrink-0 tabular-nums w-[64px] dashboard-heading-sans", "{entry.time}" }
+            span { class: "text-text-ghost shrink-0 tabular-nums w-[64px] dashboard-heading-sans", "{entry.time}" }
             span { class: "w-[40px] text-center text-[9px] font-medium py-0.5 rounded shrink-0 dashboard-heading-sans {badge}", "{entry.level.name()}" }
             span { class: "leading-relaxed break-all select-text dashboard-heading-sans {message}", "{entry.message}" }
         }

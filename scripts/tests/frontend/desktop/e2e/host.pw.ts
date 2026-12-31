@@ -104,7 +104,13 @@ test.describe("saved state", () => {
   test("changes that follow each other are saved once and completely", async ({ page }) => {
     await open(page, state("tunnels"));
     await expect(card(page, "Berlin")).toBeVisible();
-    for (const name of ["Reykjavik", "A tunnel", "Reykjavik"]) await card(page, name).locator("button").first().click();
+    // In one go, because a slow computer would otherwise take longer than the pause before a save.
+    await page.evaluate(async (names) => {
+      for (const name of names) {
+        [...document.querySelectorAll("[data-tunnel-card]")].find((each) => each.textContent?.includes(name))?.querySelector("button")?.click();
+        await new Promise(requestAnimationFrame);
+      }
+    }, ["Reykjavik", "A tunnel", "Reykjavik"]);
     await expect.poll(async () => (await calls(page, "save_state")).length).toBe(1);
     await page.waitForTimeout(600);
     const saves = await calls(page, "save_state");

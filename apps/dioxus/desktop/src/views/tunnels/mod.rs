@@ -73,7 +73,7 @@ pub fn TunnelsView() -> Element {
                     div { class: "flex-1 min-h-0 overflow-y-auto overflow-x-hidden",
                         if shown.is_empty() {
                             div { class: "flex h-full flex-col items-center justify-center gap-1 px-4",
-                                span { class: "text-[32px] font-light text-text-ghost/30 leading-none tabular-nums", "0" }
+                                span { class: "text-[32px] font-light text-text-ghost leading-none tabular-nums", "0" }
                                 span { class: "text-[11px] font-semibold text-text-ghost dashboard-heading-sans", "Tunnels" }
                             }
                         } else {

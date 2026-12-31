@@ -24,7 +24,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .qf-refuse { animation-name: none !important; }
+  .qf-refuse[data-refusal] { animation-name: none; }
 }
 
 /* Addresses appear from above and shrink when they leave */

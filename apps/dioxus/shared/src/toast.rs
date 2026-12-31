@@ -104,7 +104,7 @@ pub fn Toasts() -> Element {
             "aria-live": "polite",
             "aria-atomic": "true",
             "data-testid": "toast-container",
-            class: "qf-notify-host fixed z-[120] pointer-events-none",
+            class: "fixed z-[120] pointer-events-none",
             style: "{place}",
             if let Some(Toast { id, message, tone, .. }) = shown {
                 div {
@@ -116,7 +116,7 @@ pub fn Toasts() -> Element {
                     },
                     div {
                         "data-testid": "toast",
-                        class: "qf-notify-card qf-toast-card relative isolate overflow-hidden inline-flex items-center h-[32px] min-h-[32px] rounded-[11px] px-3.5 dashboard-heading-sans",
+                        class: "qf-toast-card relative isolate overflow-hidden inline-flex items-center h-[32px] min-h-[32px] rounded-[11px] px-3.5 dashboard-heading-sans",
                         style: style(tone).card,
                         span {
                             "aria-hidden": "true",
@@ -134,8 +134,8 @@ pub fn Toasts() -> Element {
                         }
                         span {
                             "data-testid": "toast-message",
-                            class: "qf-notify-text relative z-[1] whitespace-nowrap text-[11px] font-semibold tracking-[-0.01em] leading-none",
-                            style: "--qf-notify-color: {style(tone).color}; color: {style(tone).color};",
+                            class: "relative z-[1] whitespace-nowrap text-[11px] font-semibold tracking-[-0.01em] leading-none",
+                            style: "color: {style(tone).color}",
                             "{message}"
                         }
                     }

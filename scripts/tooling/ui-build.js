@@ -7,10 +7,10 @@ import { REPO_ROOT } from "./repo.js";
 import { installTool } from "./tools.js";
 
 const WORKSPACE = join(REPO_ROOT, "apps/dioxus");
-/** Files that go into the build unchanged, by the name they get there. */
+/** Files that go into the build unchanged, by the name they get there. The logo is `assets/logo/QuicFuscate_clean.png` in four times its largest size on the page. */
 const APPS = {
-  admin: { "index.html": "apps/dioxus/admin/index.html", "start.js": "apps/dioxus/admin/start.js", "logo.png": "assets/logo/QuicFuscate_clean.png", "favicon.png": "apps/dioxus/favicon.png" },
-  desktop: { "index.html": "apps/dioxus/desktop/index.html", "start.js": "apps/dioxus/desktop/start.js", "logo.png": "assets/logo/QuicFuscate_clean.png", "favicon.png": "apps/dioxus/favicon.png" },
+  admin: { "index.html": "apps/dioxus/admin/index.html", "start.js": "apps/dioxus/admin/start.js", "logo.png": "apps/dioxus/logo.png", "favicon.png": "apps/dioxus/favicon.png" },
+  desktop: { "index.html": "apps/dioxus/desktop/index.html", "start.js": "apps/dioxus/desktop/start.js", "logo.png": "apps/dioxus/logo.png", "favicon.png": "apps/dioxus/favicon.png" },
 };
 /** @typedef {keyof typeof APPS} Interface */
 export const INTERFACES = /** @type {Interface[]} */ (Object.keys(APPS));

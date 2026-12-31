@@ -13,7 +13,8 @@ const TABS: [(Tab, &str, IconShape); 4] = [
     (Tab::Logs, "Logs", IconShape::Terminal),
     (Tab::About, "About", IconShape::Info),
 ];
-const ENTRY: &str = "relative w-full px-3 py-2 rounded-md text-left text-[12px] flex items-center gap-2 transition-colors z-[1]";
+const LINE: &str = "w-full px-3 text-left text-[12px] flex items-center gap-2 transition-colors";
+const ENTRY: &str = "relative z-[1] py-2 rounded-md";
 pub const PILL_STYLE: &str = "background: rgba(255,255,255,0.65); backdrop-filter: blur(24px) saturate(200%); -webkit-backdrop-filter: blur(24px) saturate(200%); border: 1px solid rgba(255,255,255,0.60); box-shadow: inset 0 1px 0.5px rgba(255,255,255,0.55), 0 3px 10px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.03);";
 
 async fn log_out() {
@@ -45,7 +46,7 @@ pub fn Sidebar() -> Element {
                 // As high as an entry, and moved down by its own height and the gap for each one above.
                 div {
                     "aria-hidden": "true",
-                    class: "{ENTRY} !absolute left-0 right-0 !rounded-lg !py-[calc(var(--spacing)*2-1px)] pointer-events-none !z-0",
+                    class: "{LINE} absolute z-0 left-0 right-0 rounded-lg py-[calc(var(--spacing)*2-1px)] pointer-events-none",
                     style: "transition: transform 340ms cubic-bezier(0.22, 1.36, 0.38, 1); will-change: top, opacity; {PILL_STYLE} transform: translateY(calc({index} * (100% + var(--spacing))))",
                     span { class: "invisible", "\u{a0}" }
                 }
@@ -59,7 +60,7 @@ pub fn Sidebar() -> Element {
                                 leave_unsaved("Leave without saving?", "Leave", Callback::new(move |()| *ACTIVE_TAB.write() = tab));
                             }
                         },
-                        class: "{ENTRY} cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                        class: "{LINE} {ENTRY} cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                         class: if tab == active { "text-text-primary font-semibold" } else { "text-text-secondary" },
                         Icon {
                             shape,
@@ -75,7 +76,7 @@ pub fn Sidebar() -> Element {
                             spawn_forever(log_out());
                         }));
                     },
-                    class: "{ENTRY} cursor-pointer text-text-secondary",
+                    class: "{LINE} {ENTRY} cursor-pointer text-text-secondary",
                     Icon { shape: IconShape::Power, class: "h-[14px] w-[14px] opacity-80" }
                     span { "Logout" }
                 }

@@ -14,10 +14,6 @@
   padding-bottom: 1.25rem;
 }
 
-.pane-heading-gap {
-  margin-bottom: 1.25rem;
-}
-
 .pane-first-item-offset {
   padding-top: 0.5rem;
 }
@@ -57,10 +53,6 @@
   min-height: 88px;
 }
 
-.tunnel-card-header {
-  min-height: 64px;
-}
-
 .tunnel-card-indicator {
   display: block;
   width: 14px;
@@ -70,51 +62,36 @@
   pointer-events: none;
 }
 
-/* Metric accent override */
-.metric-value-accent {
-  color: var(--color-accent) !important;
-  font-weight: 700 !important;
-}
-
-/* Typography classes */
+/* Typography. An area sets the colors and fonts of everything inside it, so no text has to be corrected afterwards. */
 .content-typography {
   font-family: var(--font-content);
   color: var(--color-text-primary);
 }
 
-.content-typography .text-text-primary,
-.content-typography .text-text-secondary,
-.content-typography .text-text-tertiary,
-.content-typography .text-text-ghost,
-.content-typography [class*="text-text-primary"],
-.content-typography [class*="text-text-secondary"],
-.content-typography [class*="text-text-tertiary"],
-.content-typography [class*="text-text-ghost"] {
-  color: #000000 !important;
+.content-typography > *,
+.dialog-typography {
+  --color-text-primary: #000000;
+  --color-text-secondary: #000000;
+  --color-text-tertiary: #000000;
+  --color-text-ghost: #000000;
+}
+
+/* The configuration view is a little softer */
+.config-black-text > * {
+  --color-text-primary: #0f1012;
+  --color-text-secondary: #0f1012;
+  --color-text-tertiary: #0f1012;
+  --color-text-ghost: #0f1012;
 }
 
 .content-typography :is(button, [role="button"], input, select, textarea) {
   font-family: var(--font-sans);
 }
 
-/* Dialog typography - force sans-serif and black text inside dialogs */
 .dialog-typography {
-  font-family: var(--font-sans) !important;
-}
-
-.dialog-typography * {
-  font-family: var(--font-sans) !important;
-}
-
-.dialog-typography .text-text-primary,
-.dialog-typography .text-text-secondary,
-.dialog-typography .text-text-tertiary,
-.dialog-typography .text-text-ghost,
-.dialog-typography [class*="text-text-primary"],
-.dialog-typography [class*="text-text-secondary"],
-.dialog-typography [class*="text-text-tertiary"],
-.dialog-typography [class*="text-text-ghost"] {
-  color: #000000 !important;
+  --font-content: var(--font-sans);
+  --font-mono: var(--font-sans);
+  font-family: var(--font-sans);
 }
 
 .dashboard-heading-sans {
@@ -173,31 +150,4 @@
 
 .ip-scroll-col:hover::-webkit-scrollbar-thumb {
   background: rgba(0, 0, 0, 0.12);
-}
-
-/* Toast notification - prevent global style leaking into toast card */
-.qf-notify-host :is(div, p, svg, path) {
-  color: inherit !important;
-}
-
-.qf-notify-card {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
-.qf-notify-host .qf-notify-card .qf-notify-text {
-  color: var(--qf-notify-color) !important;
-}
-
-.qf-notify-icon,
-.qf-notify-icon * {
-  color: currentColor !important;
-}
-
-/* Force near-black text for configuration panel readability */
-.config-black-text .text-text-primary,
-.config-black-text .text-text-secondary,
-.config-black-text .text-text-tertiary,
-.config-black-text .text-text-ghost {
-  color: #0f1012 !important;
 }
