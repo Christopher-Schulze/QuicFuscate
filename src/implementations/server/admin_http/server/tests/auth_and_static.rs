@@ -939,3 +939,31 @@ fn static_assets_serves_index_for_spa_routes() {
     assert!(resp.contains("<html>index</html>"));
     server.join().expect("SPA server stopped");
 }
+
+#[test]
+fn a_missing_file_is_never_answered_with_the_start_page() {
+    let web_root = static_web_root("<html>index</html>");
+    std::fs::create_dir(web_root.path().join("assets")).expect("assets directory");
+    std::fs::write(web_root.path().join("assets/app-new.js"), "run()").expect("script");
+    let missing =
+        ["/assets/app-old.js", "/assets/app-old", "/app.wasm", "/_app/version", "/theme.css?v=2"];
+    let (addr, server) =
+        start_short_unauth_server(missing.len() + 3, web_root.path().to_path_buf());
+    let get =
+        |path: &str| send_req(addr, &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+
+    for path in missing {
+        let response = get(path);
+        assert_eq!(parse_status(&response), 404, "{path}");
+        assert!(!response.contains("<html>"), "{path}");
+        // The file may come back with a rollback.
+        assert!(response.to_ascii_lowercase().contains("cache-control: no-store"), "{path}");
+    }
+    assert!(get("/assets/app-new.js").contains("run()"));
+    for page in ["/clients", "/settings/security?tab=1"] {
+        let response = get(page);
+        assert_eq!(parse_status(&response), 200, "{page}");
+        assert!(response.contains("<html>index</html>"), "{page}");
+    }
+    server.join().expect("server stopped");
+}

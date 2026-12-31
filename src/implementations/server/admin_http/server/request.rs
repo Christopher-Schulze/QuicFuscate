@@ -119,6 +119,11 @@ fn sanitize_asset_path(req_path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Whether the path names a file and not a page of the app. No page has a dot in its name.
+fn is_file_request(path: &Path) -> bool {
+    path.extension().is_some() || path.starts_with("assets") || path.starts_with("_app")
+}
+
 /// Convert a hyper Request into our internal HttpRequest representation.
 /// This preserves compatibility with all existing helper functions
 /// (get_cookie, header_value, authorize, validate_csrf, etc.).
@@ -503,6 +508,7 @@ fn handle_http_request_sync(
     let Some(rel_path) = sanitize_asset_path(&req.path) else {
         return text_response(403, "Forbidden");
     };
+    let names_file = is_file_request(&rel_path);
     let full_path = web_root.join(rel_path);
     if full_path.is_file() {
         let rel = full_path.strip_prefix(web_root).unwrap_or(&full_path);
@@ -518,6 +524,17 @@ fn handle_http_request_sync(
         };
         let extra = vec![("Cache-Control".to_string(), cache.to_string())];
         return file_response(&full_path, &extra);
+    }
+    // A page of an older version asks for scripts and styles that an update removed. Answering with
+    // the start page would make the browser run HTML as a script and keep it as that file.
+    if names_file {
+        let extra = [("Cache-Control".to_string(), "no-store".to_string())];
+        return build_response_with_headers(
+            404,
+            "text/plain; charset=utf-8",
+            b"Not Found".to_vec(),
+            &extra,
+        );
     }
     // SPA fallback: serve index.html for non-file routes (browser refresh on /logs etc.)
     let index = web_root.join("index.html");
