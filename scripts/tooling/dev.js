@@ -63,7 +63,8 @@ export async function runBrowserTests(args) {
   const [app, ...options] = args;
   if (app === "server") {
     if (options.length > 0) throw new UsageError("Usage: bun scripts/qf.js e2e server");
-    return runHeavy([process.execPath, "test", "--timeout", "120000", "./scripts/tests/frontend/real-server.test.js"], { space: 3_000_000_000 });
+    await runHeavy([process.execPath, "test", "--timeout", "120000", "./scripts/tests/frontend/real-server.test.js"], { space: 3_000_000_000 });
+    return;
   }
   if (!isApp(app)) throw new UsageError("Usage: bun scripts/qf.js e2e server | e2e <admin|desktop> [--build=FOLDER] [playwright option...]");
   const build = options[0]?.startsWith("--build=") ? resolve(/** @type {string} */ (options.shift()).slice("--build=".length)) : null;
