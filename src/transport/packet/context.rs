@@ -1,14 +1,18 @@
 use super::*;
 
+/// The AES-128 key inside of the 32 derived bytes, borrowed so that no copy stays behind.
+fn aes128_key(key: &[u8; 32]) -> &[u8; 16] {
+    &key.as_chunks::<16>().0[0]
+}
+
 fn standard_aes128_gcm(
     key: &[u8; 32],
     iv: &[u8; 12],
 ) -> Result<(crate::crypto::PacketAeadSeal, crate::crypto::PacketAeadOpen), ConnectionError> {
-    let mut key16 = [0u8; 16];
-    key16.copy_from_slice(&key[..16]);
+    let key16 = aes128_key(key);
     Ok((
-        crate::crypto::PacketAeadSeal::dynamic(Box::new(RingAesGcm128::from_arrays(&key16, iv)?)),
-        crate::crypto::PacketAeadOpen::dynamic(Box::new(RingAesGcm128::from_arrays(&key16, iv)?)),
+        crate::crypto::PacketAeadSeal::dynamic(Box::new(RingAesGcm128::from_arrays(key16, iv)?)),
+        crate::crypto::PacketAeadOpen::dynamic(Box::new(RingAesGcm128::from_arrays(key16, iv)?)),
     ))
 }
 
@@ -225,10 +229,8 @@ impl CryptoContext {
     /// Install AES-GCM for Handshake packets (compatibility path)
     pub fn install_aes_gcm_handshake(&mut self, secret: &[u8]) -> Result<(), ConnectionError> {
         let (key, iv) = derive_key_iv(secret)?;
-        let mut k16 = [0u8; 16];
-        k16.copy_from_slice(&key[..16]);
-        let seal = RingAesGcm128::from_arrays(&k16, &iv)?;
-        let open = RingAesGcm128::from_arrays(&k16, &iv)?;
+        let seal = RingAesGcm128::from_arrays(aes128_key(&key), &iv)?;
+        let open = RingAesGcm128::from_arrays(aes128_key(&key), &iv)?;
         self.seal_handshake = Some(Box::new(seal));
         self.open_handshake = Some(Box::new(open));
         self.refresh_transport_handshake_snapshot();
@@ -439,7 +441,8 @@ impl CryptoContext {
         else {
             return Ok(false);
         };
-        let next = crate::crypto::kdf::derive_next_secret(secret.as_slice())?;
+        let next =
+            zeroize::Zeroizing::new(crate::crypto::kdf::derive_next_secret(secret.as_slice())?);
         let (key, iv) = derive_key_iv(&next)?;
         keys.next = Some(Arc::new(standard_aes128_gcm(&key, &iv)?.1));
         Ok(true)
@@ -635,9 +638,8 @@ impl crate::crypto::aead::KeyScheduleHooks for CryptoContext {
             crate::crypto::aead::Level::Initial => {
                 match alg {
                     crate::crypto::aead::Algorithm::AES128_GCM => {
-                        let mut k16 = [0u8; 16];
-                        k16.copy_from_slice(&key[..16]);
-                        self.open_initial = Some(Box::new(RingAesGcm128::from_arrays(&k16, &iv)?));
+                        self.open_initial =
+                            Some(Box::new(RingAesGcm128::from_arrays(aes128_key(&key), &iv)?));
                     }
                 }
                 let hp_key = derive_hp_key(secret)?;
@@ -646,10 +648,8 @@ impl crate::crypto::aead::KeyScheduleHooks for CryptoContext {
             crate::crypto::aead::Level::Handshake => {
                 match alg {
                     crate::crypto::aead::Algorithm::AES128_GCM => {
-                        let mut k16 = [0u8; 16];
-                        k16.copy_from_slice(&key[..16]);
                         self.open_handshake =
-                            Some(Box::new(RingAesGcm128::from_arrays(&k16, &iv)?));
+                            Some(Box::new(RingAesGcm128::from_arrays(aes128_key(&key), &iv)?));
                     }
                 }
                 let hp_key = derive_hp_key(secret)?;
@@ -690,9 +690,8 @@ impl crate::crypto::aead::KeyScheduleHooks for CryptoContext {
             crate::crypto::aead::Level::Initial => {
                 match alg {
                     crate::crypto::aead::Algorithm::AES128_GCM => {
-                        let mut k16 = [0u8; 16];
-                        k16.copy_from_slice(&key[..16]);
-                        self.seal_initial = Some(Box::new(RingAesGcm128::from_arrays(&k16, &iv)?));
+                        self.seal_initial =
+                            Some(Box::new(RingAesGcm128::from_arrays(aes128_key(&key), &iv)?));
                     }
                 }
                 let hp_key = derive_hp_key(secret)?;
@@ -701,10 +700,8 @@ impl crate::crypto::aead::KeyScheduleHooks for CryptoContext {
             crate::crypto::aead::Level::Handshake => {
                 match alg {
                     crate::crypto::aead::Algorithm::AES128_GCM => {
-                        let mut k16 = [0u8; 16];
-                        k16.copy_from_slice(&key[..16]);
                         self.seal_handshake =
-                            Some(Box::new(RingAesGcm128::from_arrays(&k16, &iv)?));
+                            Some(Box::new(RingAesGcm128::from_arrays(aes128_key(&key), &iv)?));
                     }
                 }
                 let hp_key = derive_hp_key(secret)?;

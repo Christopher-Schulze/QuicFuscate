@@ -15,14 +15,19 @@ pub use qf_transport_crypto_stream::CryptoStream;
 // no direct varint helpers used here
 
 /// Derive 16-byte header protection key from TLS secret (RFC 9001 compliant)
-pub fn derive_hp_key(secret: &[u8]) -> Result<[u8; 16], ConnectionError> {
+pub fn derive_hp_key(secret: &[u8]) -> Result<zeroize::Zeroizing<[u8; 16]>, ConnectionError> {
     derive_hp_key_for_version(secret, crate::transport::PROTOCOL_VERSION)
 }
 
 /// Derives a version-specific 16-byte header protection key.
-pub fn derive_hp_key_for_version(secret: &[u8], version: u32) -> Result<[u8; 16], ConnectionError> {
-    let hp_vec = crate::crypto::kdf::derive_hdr_key_for_version(secret, 16, version)?;
-    let mut hp = [0u8; 16];
+pub fn derive_hp_key_for_version(
+    secret: &[u8],
+    version: u32,
+) -> Result<zeroize::Zeroizing<[u8; 16]>, ConnectionError> {
+    let hp_vec = zeroize::Zeroizing::new(crate::crypto::kdf::derive_hdr_key_for_version(
+        secret, 16, version,
+    )?);
+    let mut hp = zeroize::Zeroizing::new([0u8; 16]);
     hp.copy_from_slice(&hp_vec);
     Ok(hp)
 }

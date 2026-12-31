@@ -1409,3 +1409,15 @@ fn packet_wire_span_walks_coalesced_datagram() {
     short_tail.truncate(first_end - 10);
     assert_eq!(packet_wire_span(&short_tail, 0), short_tail.len());
 }
+
+/// The keys of a connection exist once, in the object that uses them.
+#[test]
+fn derived_packet_keys_erase_themselves() {
+    fn erases_itself<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+    let secret = [0x42u8; 32];
+    let (key, _) = derive_key_iv(&secret).expect("valid secret");
+    erases_itself(&key);
+    let header_key = derive_hp_key(&secret).expect("valid secret");
+    erases_itself(&header_key);
+    assert_ne!(key[..16], header_key[..]);
+}

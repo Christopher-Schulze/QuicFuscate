@@ -371,6 +371,27 @@ fn build_packet_data_aead(key: &[u8; 16], iv: &[u8; 12]) -> (PacketAeadSeal, Pac
     )
 }
 
+/// Key and IV of exactly the lengths that AEAD `name` needs. They stay borrowed: a copy on the stack
+/// would outlive its owner, which erases itself.
+fn exact_key_iv<'a, const KEY: usize, const IV: usize>(
+    name: &'static str,
+    key: &'a [u8],
+    iv: &'a [u8],
+) -> Result<(&'a [u8; KEY], &'a [u8; IV]), crate::crypto::aead::KeyMaterialError> {
+    crate::crypto::aead::require_exact_key_iv(name, key, KEY, iv, IV)?;
+    let wrong = |material, expected, actual| crate::crypto::aead::KeyMaterialError::Length {
+        algorithm: name,
+        material,
+        expected,
+        actual,
+        minimum: false,
+    };
+    Ok((
+        key.try_into().map_err(|_| wrong("key", KEY, key.len()))?,
+        iv.try_into().map_err(|_| wrong("iv", IV, iv.len()))?,
+    ))
+}
+
 /// Constructs a boxed seal/open pair for the libaegis benchmark backend.
 #[cfg(feature = "benches")]
 pub fn build_data_aead_for_benches(
@@ -378,13 +399,9 @@ pub fn build_data_aead_for_benches(
     key: &[u8],
     iv: &[u8],
 ) -> Result<BoxedDataAeadPair, crate::crypto::aead::KeyMaterialError> {
-    crate::crypto::aead::require_exact_key_iv("data-plane AEAD", key, 16, iv, 12)?;
-    let mut k16 = [0u8; 16];
-    k16.copy_from_slice(key);
-    let mut iv12 = [0u8; 12];
-    iv12.copy_from_slice(iv);
+    let (key, iv) = exact_key_iv("data-plane AEAD", key, iv)?;
     let _ = backend;
-    Ok(build_data_aead(&k16, &iv12))
+    Ok(build_data_aead(key, iv))
 }
 
 /// Returns the libaegis seal/open pair. This is not the ship-default packet owner.
@@ -392,21 +409,13 @@ pub fn select_data_aead(
     key: &[u8],
     iv: &[u8],
 ) -> Result<BoxedDataAeadPair, crate::crypto::aead::KeyMaterialError> {
-    crate::crypto::aead::require_exact_key_iv("data-plane AEAD", key, 16, iv, 12)?;
-    let mut k16 = [0u8; 16];
-    k16.copy_from_slice(key);
-    let mut iv12 = [0u8; 12];
-    iv12.copy_from_slice(iv);
-    Ok(build_data_aead(&k16, &iv12))
+    let (key, iv) = exact_key_iv("data-plane AEAD", key, iv)?;
+    Ok(build_data_aead(key, iv))
 }
 
 /// Returns the libaegis packet owner. This is not the ship-default packet owner.
 pub fn select_packet_data_aead(key: &[u8; 32], iv: &[u8; 12]) -> (PacketAeadSeal, PacketAeadOpen) {
-    let mut k16 = [0u8; 16];
-    k16.copy_from_slice(&key[..16]);
-    let mut iv12 = [0u8; 12];
-    iv12.copy_from_slice(iv);
-    build_packet_data_aead(&k16, &iv12)
+    build_packet_data_aead(&key.as_chunks::<16>().0[0], iv)
 }
 
 /// Product-level private packet-AEAD family exposed to the authenticated negotiation layer.
@@ -454,18 +463,8 @@ pub fn select_private_packet_data_aead(
     key: &[u8],
     iv: &[u8],
 ) -> Result<(PacketAeadSeal, PacketAeadOpen), crate::error::ConnectionError> {
-    crate::crypto::aead::require_exact_key_iv(
-        family.as_str(),
-        key,
-        PrivateAeadFamily::KEY_LEN,
-        iv,
-        PrivateAeadFamily::IV_LEN,
-    )?;
-    let mut key16 = [0u8; PrivateAeadFamily::KEY_LEN];
-    key16.copy_from_slice(key);
-    let mut iv12 = [0u8; PrivateAeadFamily::IV_LEN];
-    iv12.copy_from_slice(iv);
-    Ok(build_packet_data_aead(&key16, &iv12))
+    let (key, iv) = exact_key_iv(family.as_str(), key, iv)?;
+    Ok(build_packet_data_aead(key, iv))
 }
 
 pub use libaegis_aead::LibAegis128Variant;

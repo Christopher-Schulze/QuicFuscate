@@ -1,7 +1,8 @@
 use super::*;
+use zeroize::Zeroizing;
 
 /// HKDF-based key/iv derivation for AEAD from TLS secrets (RFC 9001 compliant)
-pub fn derive_key_iv(secret: &[u8]) -> Result<([u8; 32], [u8; 12]), ConnectionError> {
+pub fn derive_key_iv(secret: &[u8]) -> Result<(Zeroizing<[u8; 32]>, [u8; 12]), ConnectionError> {
     derive_key_iv_for_version(secret, crate::transport::PROTOCOL_VERSION)
 }
 
@@ -9,10 +10,11 @@ pub fn derive_key_iv(secret: &[u8]) -> Result<([u8; 32], [u8; 12]), ConnectionEr
 pub fn derive_key_iv_for_version(
     secret: &[u8],
     version: u32,
-) -> Result<([u8; 32], [u8; 12]), ConnectionError> {
-    let key_vec = crate::crypto::kdf::derive_pkt_key_for_version(secret, 32, version)?;
+) -> Result<(Zeroizing<[u8; 32]>, [u8; 12]), ConnectionError> {
+    let key_vec =
+        Zeroizing::new(crate::crypto::kdf::derive_pkt_key_for_version(secret, 32, version)?);
     let iv_vec = crate::crypto::kdf::derive_pkt_iv_for_version(secret, 12, version)?;
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&key_vec);
     let mut iv = [0u8; 12];
     iv.copy_from_slice(&iv_vec);

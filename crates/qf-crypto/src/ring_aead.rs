@@ -4,8 +4,8 @@
 //! and QKey-registry at-rest envelopes use these types.
 
 use crate::aead::{
-    require_exact_key_iv, require_exact_length, require_minimum_length, AeadOpen, AeadSeal,
-    HeaderProtector, KeyMaterialError, PacketHeaderProtector,
+    require_exact_length, require_minimum_length, AeadOpen, AeadSeal, HeaderProtector,
+    KeyMaterialError, PacketHeaderProtector,
 };
 use crate::error::ConnectionError;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM, CHACHA20_POLY1305, NONCE_LEN};
@@ -57,21 +57,14 @@ pub struct RingAesGcm128 {
 impl RingAesGcm128 {
     /// Create AES-128-GCM from a 16-byte key and 12-byte IV.
     pub fn new(aead_key: &[u8], iv: &[u8]) -> Result<Self, KeyMaterialError> {
-        require_exact_key_iv("AES-128-GCM", aead_key, 16, iv, 12)?;
-        let mut key = [0u8; 16];
-        key.copy_from_slice(aead_key);
-        let mut iv_array = [0u8; 12];
-        iv_array.copy_from_slice(iv);
-        let cipher = Self::from_arrays(&key, &iv_array).map_err(|_| KeyMaterialError::Length {
+        let (key, iv) = crate::exact_key_iv("AES-128-GCM", aead_key, iv)?;
+        Self::from_arrays(key, iv).map_err(|_| KeyMaterialError::Length {
             algorithm: "AES-128-GCM",
             material: "key",
             expected: 16,
             actual: aead_key.len(),
             minimum: false,
-        })?;
-        key.zeroize();
-        iv_array.zeroize();
-        Ok(cipher)
+        })
     }
 
     /// Create AES-128-GCM from typed key and IV arrays.
@@ -132,22 +125,14 @@ pub struct RingChaCha20Poly1305 {
 impl RingChaCha20Poly1305 {
     /// Create ChaCha20-Poly1305 from a 32-byte key and 12-byte IV.
     pub fn new(key: &[u8], iv: &[u8]) -> Result<Self, KeyMaterialError> {
-        require_exact_key_iv("ChaCha20-Poly1305", key, 32, iv, 12)?;
-        let mut key_array = [0u8; 32];
-        key_array.copy_from_slice(key);
-        let mut iv_array = [0u8; 12];
-        iv_array.copy_from_slice(iv);
-        let cipher =
-            Self::from_arrays(&key_array, &iv_array).map_err(|_| KeyMaterialError::Length {
-                algorithm: "ChaCha20-Poly1305",
-                material: "key",
-                expected: 32,
-                actual: key.len(),
-                minimum: false,
-            })?;
-        key_array.zeroize();
-        iv_array.zeroize();
-        Ok(cipher)
+        let (key, iv) = crate::exact_key_iv("ChaCha20-Poly1305", key, iv)?;
+        Self::from_arrays(key, iv).map_err(|_| KeyMaterialError::Length {
+            algorithm: "ChaCha20-Poly1305",
+            material: "key",
+            expected: 32,
+            actual: key.len(),
+            minimum: false,
+        })
     }
 
     /// Create ChaCha20-Poly1305 from typed key and IV arrays.

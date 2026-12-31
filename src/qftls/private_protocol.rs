@@ -7,6 +7,7 @@
 use qf_common::secret::SecretBytes;
 use qf_crypto::{hkdf, PacketProtectionMode, PrivateAeadFamily};
 use std::fmt;
+use zeroize::Zeroizing;
 
 /// Private control capsule type reserved for the authenticated QuicFuscate packet-AEAD protocol.
 ///
@@ -189,10 +190,11 @@ impl PrivateEpochSchedule {
         info.extend_from_slice(direction.label());
         info.extend_from_slice(&epoch.to_be_bytes());
         info.extend_from_slice(&self.context_hash);
-        let prk = hkdf::hkdf_extract(EXPORTER_SALT, self.root.as_slice());
-        let material =
+        let prk = Zeroizing::new(hkdf::hkdf_extract(EXPORTER_SALT, self.root.as_slice()));
+        let material = Zeroizing::new(
             hkdf::hkdf_expand(&prk, &info, PrivateAeadFamily::KEY_LEN + PrivateAeadFamily::IV_LEN)
-                .map_err(|_| PrivateProtocolError::InvalidField("hkdf"))?;
+                .map_err(|_| PrivateProtocolError::InvalidField("hkdf"))?,
+        );
         let key =
             SecretBytes::new(material[..PrivateAeadFamily::KEY_LEN].to_vec(), "private_packet_key");
         let iv =

@@ -2,18 +2,19 @@ use super::hkdf::{hkdf_expand, hkdf_extract};
 
 const TRAFFIC_SECRET_LEN: usize = 32;
 
+use zeroize::Zeroize;
+
 fn traffic_secret_array(
     secret: &[u8],
-) -> Result<[u8; TRAFFIC_SECRET_LEN], super::aead::KeyMaterialError> {
-    super::aead::require_exact_length(
-        "QUIC KDF",
-        "traffic secret",
-        TRAFFIC_SECRET_LEN,
-        secret.len(),
-    )?;
-    let mut secret_array = [0u8; TRAFFIC_SECRET_LEN];
-    secret_array.copy_from_slice(secret);
-    Ok(secret_array)
+) -> Result<&[u8; TRAFFIC_SECRET_LEN], super::aead::KeyMaterialError> {
+    // Borrowed, so no copy of the secret stays behind on the stack.
+    secret.try_into().map_err(|_| super::aead::KeyMaterialError::Length {
+        algorithm: "QUIC KDF",
+        material: "traffic secret",
+        expected: TRAFFIC_SECRET_LEN,
+        actual: secret.len(),
+        minimum: false,
+    })
 }
 
 fn hkdf_expand_label(
@@ -68,7 +69,7 @@ pub fn derive_client_initial_secret(
     initial_secret: &[u8],
 ) -> Result<Vec<u8>, super::aead::KeyMaterialError> {
     let prk = traffic_secret_array(initial_secret)?;
-    hkdf_expand_label(&prk, b"client in", TRAFFIC_SECRET_LEN)
+    hkdf_expand_label(prk, b"client in", TRAFFIC_SECRET_LEN)
 }
 
 /// Derive server initial secret from an exact 32-byte initial secret.
@@ -76,7 +77,7 @@ pub fn derive_server_initial_secret(
     initial_secret: &[u8],
 ) -> Result<Vec<u8>, super::aead::KeyMaterialError> {
     let prk = traffic_secret_array(initial_secret)?;
-    hkdf_expand_label(&prk, b"server in", TRAFFIC_SECRET_LEN)
+    hkdf_expand_label(prk, b"server in", TRAFFIC_SECRET_LEN)
 }
 
 /// Derive packet protection key from an exact 32-byte traffic secret.
@@ -94,7 +95,7 @@ pub fn derive_pkt_key_for_version(
     version: u32,
 ) -> Result<Vec<u8>, super::aead::KeyMaterialError> {
     let prk = traffic_secret_array(secret)?;
-    hkdf_expand_label(&prk, packet_labels(version).0, key_len)
+    hkdf_expand_label(prk, packet_labels(version).0, key_len)
 }
 
 /// Derive packet protection IV from an exact 32-byte traffic secret.
@@ -112,7 +113,7 @@ pub fn derive_pkt_iv_for_version(
     version: u32,
 ) -> Result<Vec<u8>, super::aead::KeyMaterialError> {
     let prk = traffic_secret_array(secret)?;
-    hkdf_expand_label(&prk, packet_labels(version).1, iv_len)
+    hkdf_expand_label(prk, packet_labels(version).1, iv_len)
 }
 
 /// Derive header protection key from an exact 32-byte traffic secret.
@@ -130,7 +131,7 @@ pub fn derive_hdr_key_for_version(
     version: u32,
 ) -> Result<Vec<u8>, super::aead::KeyMaterialError> {
     let prk = traffic_secret_array(secret)?;
-    hkdf_expand_label(&prk, packet_labels(version).2, key_len)
+    hkdf_expand_label(prk, packet_labels(version).2, key_len)
 }
 
 /// Derive next secret for key update from an exact 32-byte traffic secret (RFC 9001, Section 6).
@@ -144,7 +145,7 @@ pub fn derive_next_secret_for_version(
     version: u32,
 ) -> Result<Vec<u8>, super::aead::KeyMaterialError> {
     let prk = traffic_secret_array(secret)?;
-    hkdf_expand_label(&prk, packet_labels(version).3, TRAFFIC_SECRET_LEN)
+    hkdf_expand_label(prk, packet_labels(version).3, TRAFFIC_SECRET_LEN)
 }
 
 /// Helper to derive all keys from a secret at once
@@ -156,6 +157,16 @@ pub struct DerivedKeys {
     /// Header protection key.
     pub hp: Vec<u8>,
 }
+
+impl Drop for DerivedKeys {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.iv.zeroize();
+        self.hp.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for DerivedKeys {}
 
 /// Derive all keys (key, iv, hp) from an exact 32-byte traffic secret.
 pub fn derive_keys(
@@ -542,6 +553,15 @@ mod tests {
         let key32 = derive_pkt_key(&secret, 32).expect("valid secret");
         assert_ne!(&key32[..16], key16.as_slice());
         assert_ne!(&key32[16..], &[0u8; 16], "extended key material must not be all zeros");
+    }
+
+    #[test]
+    fn derived_keys_erase_themselves() {
+        fn erases_itself<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        let keys = derive_keys(&[0x11u8; 32], 16, 12, 16).expect("valid secret");
+        erases_itself(&keys);
+        assert_eq!((keys.key.len(), keys.iv.len(), keys.hp.len()), (16, 12, 16));
+        assert!(derive_keys(&[0x11u8; 31], 16, 12, 16).is_err());
     }
 
     #[test]
