@@ -6,7 +6,7 @@ import { CheckFailure, UsageError } from "./errors.js";
 import { runHeavy } from "./heavy.js";
 import { CIRCUIT_EXIT, CIRCUIT_LINKS, circuit, relayTo } from "./circuit.js";
 import { PORT, SERVER_ADDRESS, TUNNEL, withNetwork } from "./netns.js";
-import { executable } from "./product.js";
+import { executable, waitFor } from "./product.js";
 
 /** @typedef {{ args?: string[], env?: Record<string, string> }} Arm */
 /** @typedef {{ mbits: number, client: number, server: number, median: number, p99: number }} Sample CPU in seconds per gigabyte, round trips in ms */
@@ -175,6 +175,37 @@ async function hops() {
   console.log(`added median per relay: ${medians.slice(1).map((value, index) => (value - medians[index]).toFixed(2)).join(" and ")} ms`);
 }
 
+/** CPU time of the engine inside of the desktop application, in both directions. */
+async function engine() {
+  const ticks = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
+  /** @type {Record<string, { mbits: number, cpu: number }[]>} */
+  const results = { download: [], upload: [] };
+  for (let run = 0; run < RUNS; run++) {
+    await withNetwork(async (net) => {
+      const { server, client } = await net.standard();
+      const vpn = await net.startServer(server);
+      const probe = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt") });
+      net.products.push({ node: client, role: "engine", process: probe });
+      const [gateway, address] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
+      await waitFor("the engine", async () => probe.output.includes("connected bytes_sent="), { timeout: 30_000, needs: [probe] });
+      await waitFor("the tunnel", () => server.reaches(address), { timeout: 10_000, needs: [probe] });
+      await Promise.all([client.serve([address]), server.serve([gateway])]);
+      const used = () => cpuSeconds(readFileSync(`/proc/${probe.child.pid}/stat`, "utf8"), ticks);
+      for (const [name, sender, target] of /** @type {const} */ ([["download", server, address], ["upload", client, gateway]])) {
+        await sender.tcp(target, TRANSFER_BYTES, 120_000);
+        const before = used();
+        let seconds = 0;
+        for (let index = 0; index < TRANSFERS; index++) seconds += (await sender.tcp(target, TRANSFER_BYTES, 120_000)).seconds;
+        const gigabytes = (TRANSFERS * TRANSFER_BYTES) / 1e9;
+        results[name].push({ mbits: (gigabytes * 8000) / seconds, cpu: (used() - before) / gigabytes });
+      }
+    });
+  }
+  for (const [name, samples] of Object.entries(results)) {
+    console.log(`${name}: ${median(samples.map(({ mbits }) => mbits)).toFixed(0)} Mbit/s, engine ${median(samples.map(({ cpu }) => cpu)).toFixed(1)} s/GB; ${samples.map(({ mbits, cpu }) => `${mbits.toFixed(0)}/${cpu.toFixed(1)}`).join(" ")}`);
+  }
+}
+
 /** How often a server without clients wakes up. */
 async function idle() {
   for (const shards of ["1", "4"]) {
@@ -221,7 +252,7 @@ async function clients() {
 }
 
 /** Measurements that compare no arms. @type {Record<string, () => Promise<void>>} */
-const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), hops, idle, clients };
+const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), hops, idle, clients, engine };
 
 /** @param {string[]} args */
 export async function runTunnelBenchmark(args) {
@@ -230,7 +261,10 @@ export async function runTunnelBenchmark(args) {
   if (process.platform !== "linux" || process.getuid?.() !== 0) throw new CheckFailure(["UNAVAILABLE: tunnels need Linux and root for network namespaces"]);
   // Names of functions change no instruction. The profile needs them, and a second setting would build everything twice.
   const symbols = { CARGO_PROFILE_RELEASE_STRIP: "none", CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only" };
-  const { executable } = await buildExecutable({ kind: "bin", name: "quicfuscate" }, { env: symbols });
+  const extra = comparison === "engine" ? ["--features", "engine-probe"] : [];
+  const { executable } = await buildExecutable({ kind: "bin", name: "quicfuscate" }, { env: symbols, extra });
+  // It lies beside the product, where the measurement looks for it.
+  if (comparison === "engine") await buildExecutable({ kind: "bin", name: "qf-e2e-desktop" }, { env: symbols, extra });
   await runHeavy([process.execPath, import.meta.path, comparison], { env: { QF_BINARY: executable }, benchmark: true });
 }
 

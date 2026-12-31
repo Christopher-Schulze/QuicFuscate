@@ -651,6 +651,11 @@ impl TunInterface {
         Ok(n)
     }
 
+    /// Whether [`TunWriteBatch`] keeps packets for a moment to join them.
+    pub(crate) fn joins_packets(&self) -> bool {
+        self.dev.segment_offload()
+    }
+
     /// Writes a frame that [`TunWriteBatch`] joined.
     fn write_segments(&self, header: segments::FrameHeader, frame: &[u8]) -> io::Result<()> {
         validate_tun_write_len(self.dev.write_segments(&header.encode(), frame)?, frame.len())?;
@@ -874,7 +879,7 @@ impl TunWriteBatch {
     /// Writes `packet` now or together with the ones that follow it. An error may also belong to
     /// packets that were kept before.
     pub fn write(&self, tun: &TunInterface, packet: &[u8]) -> io::Result<usize> {
-        if !tun.dev.segment_offload() {
+        if !tun.joins_packets() {
             return tun.write(packet);
         }
         let mut open = self.open.lock();

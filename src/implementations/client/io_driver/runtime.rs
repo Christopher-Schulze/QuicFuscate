@@ -54,6 +54,7 @@ impl IoDriver {
             #[cfg(target_os = "linux")]
             flush_scratch: tokio::sync::Mutex::new(FlushScratch::default()),
             send_order: tokio::sync::Mutex::new(()),
+            downlink: TunWriteBatch::default(),
             wide_batch_cpu,
             #[cfg(test)]
             assignment_receive_barrier: None,
@@ -1248,7 +1249,7 @@ impl IoDriver {
             }
         }
         flush_batch(batch_bytes, batch_packets);
-        Ok(())
+        self.finish_downlink(tun)
     }
 
     /// Try to initialise io_uring recv batch on the socket fd.
@@ -1390,12 +1391,17 @@ impl IoDriver {
             log::info!("client ingress drain packets={}", drained.len());
         }
         for (index, packet) in drained.iter().enumerate() {
-            if let Err(error) = tun.write(packet) {
+            if let Err(error) = self.downlink.write(tun, packet) {
                 // TODO-896: WouldBlock is transient kernel ring backpressure, not a
                 // data-plane fault. Re-queue this packet and everything after it so
                 // the next poll retries after the TUN fd becomes writable again.
                 if error.kind() == std::io::ErrorKind::WouldBlock {
                     self.stats.tun_write_backpressure.fetch_add(1, Ordering::Relaxed);
+                    if tun.joins_packets() {
+                        // The error belongs to earlier packets and this one is kept. A full device drops, as every
+                        // link does.
+                        continue;
+                    }
                     // `split_off` hands the unwritten suffix back without the
                     // `to_vec` copy; the already-written head buffers recycle.
                     let rest = drained.split_off(index);
@@ -1410,6 +1416,16 @@ impl IoDriver {
         }
         ingress.recycle(drained);
         Ok(())
+    }
+
+    /// Write what the last wave left for joining. Nothing may wait while the loop sleeps.
+    fn finish_downlink(&self, tun: &TunInterface) -> Result<(), EngineError> {
+        match self.downlink.flush(tun) {
+            Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => {
+                Err(self.tun_write_error("client H3/MASQUE downlink", error))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Process a batch of received inbound packets through QUIC, H3/MASQUE, and TUN.
@@ -1474,7 +1490,7 @@ impl IoDriver {
             }
         }
         flush_batch(batch_bytes, batch_packets);
-        Ok(())
+        self.finish_downlink(tun)
     }
 }
 

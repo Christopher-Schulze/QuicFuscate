@@ -11,7 +11,7 @@ use tokio::net::UdpSocket;
 
 use crate::implementations::client::circuit_runtime::ClientDataPlane;
 use crate::implementations::client::uplink::{packet_too_big_response, TunUplink, WAVE_PACKETS};
-use crate::interface::TunInterface;
+use crate::interface::{TunInterface, TunWriteBatch};
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{DataPlaneFault, EngineError};
 
@@ -373,6 +373,8 @@ pub struct IoDriver {
     /// Held from taking datagrams out of the connection until the socket has them. Both loops send, and a datagram that
     /// overtakes an earlier one looks like loss to the peer.
     send_order: tokio::sync::Mutex<()>,
+    /// Joins the TCP packets of one receive wave, so that they reach the device with one call.
+    downlink: TunWriteBatch,
     wide_batch_cpu: bool,
     #[cfg(test)]
     assignment_receive_barrier: Option<Arc<tokio::sync::Notify>>,
