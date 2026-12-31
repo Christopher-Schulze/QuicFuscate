@@ -171,6 +171,60 @@ pub fn delete_nft_table(family: &str, table: &str) -> Result<CleanupOutcome, Cle
     )
 }
 
+/// The rules of one iptables table as `iptables -S` prints them.
+///
+/// The whole table is read, because the messages for a missing chain differ between versions: 1.8.7 on Ubuntu 22.04
+/// calls it "incompatible", others "No chain/target/match by that name".
+#[cfg(any(target_os = "linux", test))]
+struct IptablesTable(Vec<String>);
+
+#[cfg(any(target_os = "linux", test))]
+impl IptablesTable {
+    fn parse(output: &str) -> Self {
+        Self(output.lines().map(|line| line.trim().to_owned()).collect())
+    }
+
+    fn has_chain(&self, chain: &str) -> bool {
+        self.0.iter().any(|line| {
+            let mut words = line.split(' ');
+            matches!(words.next(), Some("-P" | "-N")) && words.next() == Some(chain)
+        })
+    }
+
+    fn rules<'a>(&'a self, chain: &'a str) -> impl Iterator<Item = &'a str> {
+        self.0.iter().map(String::as_str).filter(move |line| {
+            line.strip_prefix("-A ").and_then(|rule| rule.split(' ').next()) == Some(chain)
+        })
+    }
+
+    /// How often `parent` leads to `owned`, and whether `owned` exists.
+    fn owned_state(&self, parent: &str, owned: &str) -> Result<(usize, bool), String> {
+        if !self.has_chain(parent) {
+            return Err(format!("parent chain {parent} is missing"));
+        }
+        let jump = format!("-A {parent} -j {owned}");
+        Ok((self.rules(parent).filter(|rule| **rule == jump).count(), self.has_chain(owned)))
+    }
+}
+
+/// Read a table, or nothing on a host without this program.
+#[cfg(target_os = "linux")]
+fn read_iptables(program: &str, table: &str) -> Result<Option<IptablesTable>, String> {
+    let output = match Command::new(program).args(["-t", table, "-S"]).output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{program} {table} table inspect: {error}")),
+    };
+    if output.status.success() {
+        return Ok(Some(IptablesTable::parse(&String::from_utf8_lossy(&output.stdout))));
+    }
+    Err(format!(
+        "{program} {table} table inspect returned status {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim(),
+    ))
+}
+
 #[cfg(target_os = "linux")]
 fn iptables_owned_state(
     program: &str,
@@ -178,48 +232,11 @@ fn iptables_owned_state(
     parent_chain: &str,
     owned_chain: &str,
 ) -> Result<(usize, bool), String> {
-    let parent_output = match Command::new(program).args(["-t", table, "-S", parent_chain]).output()
-    {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, false)),
-        Err(error) => return Err(format!("{program} parent-chain inspect: {error}")),
-    };
-    if !parent_output.status.success() {
-        return Err(format!(
-            "{} parent-chain inspect returned status {}: {}",
-            program,
-            parent_output.status,
-            String::from_utf8_lossy(&parent_output.stderr).trim(),
-        ));
-    }
-    let expected_jump = format!("-A {parent_chain} -j {owned_chain}");
-    let jump_count = String::from_utf8_lossy(&parent_output.stdout)
-        .lines()
-        .filter(|line| line.trim() == expected_jump)
-        .count();
-
-    let chain_output =
-        Command::new(program).args(["-t", table, "-S", owned_chain]).output().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                format!("{program} owned-chain inspect: command unavailable")
-            } else {
-                format!("{program} owned-chain inspect: {error}")
-            }
-        })?;
-    if chain_output.status.success() {
-        return Ok((jump_count, true));
-    }
-    let stderr = String::from_utf8_lossy(&chain_output.stderr);
-    let lowered = stderr.to_ascii_lowercase();
-    if lowered.contains("no chain/target/match") || lowered.contains("does not exist") {
-        Ok((jump_count, false))
-    } else {
-        Err(format!(
-            "{} owned-chain inspect returned status {}: {}",
-            program,
-            chain_output.status,
-            stderr.trim(),
-        ))
+    match read_iptables(program, table)? {
+        Some(rules) => rules
+            .owned_state(parent_chain, owned_chain)
+            .map_err(|error| format!("{program} {table} table inspect: {error}")),
+        None => Ok((0, false)),
     }
 }
 
@@ -239,33 +256,9 @@ pub fn iptables_chain_rules(
     table: &str,
     chain: &str,
 ) -> Result<Vec<String>, String> {
-    let output =
-        Command::new(program).args(["-t", table, "-S", chain]).output().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                format!("{program} chain inspect: command unavailable")
-            } else {
-                format!("{program} chain inspect: {error}")
-            }
-        })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let lowered = stderr.to_ascii_lowercase();
-        if lowered.contains("no chain/target/match") || lowered.contains("does not exist") {
-            return Ok(Vec::new());
-        }
-        return Err(format!(
-            "{program} chain inspect returned status {}: {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-    let prefix = format!("-A {chain}");
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with(&prefix))
-        .map(str::to_owned)
-        .collect())
+    let rules = read_iptables(program, table)?
+        .ok_or_else(|| format!("{program} chain inspect: command unavailable"))?;
+    Ok(rules.rules(chain).map(str::to_owned).collect())
 }
 
 #[cfg(target_os = "linux")]
@@ -937,6 +930,23 @@ impl FirewallOps for NftablesBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_tells_what_is_ours_without_reading_error_messages() {
+        let table = IptablesTable::parse(
+            "-P INPUT ACCEPT\n-P FORWARD DROP\n-N QUICFUSCATE_RT\n-N QUICFUSCATE_RT2\n\
+             -A FORWARD -j QUICFUSCATE_RT\n-A FORWARD -i eth0 -j QUICFUSCATE_RT\n\
+             -A FORWARD -j QUICFUSCATE_RT\n-A QUICFUSCATE_RT -i tun0 -j ACCEPT\n\
+             -A QUICFUSCATE_RT2 -j DROP\n",
+        );
+        assert_eq!(table.owned_state("FORWARD", "QUICFUSCATE_RT"), Ok((2, true)));
+        assert_eq!(table.owned_state("FORWARD", "QUICFUSCATE_KS"), Ok((0, false)));
+        assert_eq!(table.owned_state("FORWARD", "QUICFUSCATE"), Ok((0, false)));
+        assert!(table.owned_state("OUTPUT", "QUICFUSCATE_RT").is_err());
+        let rules: Vec<_> = table.rules("QUICFUSCATE_RT").collect();
+        assert_eq!(rules, ["-A QUICFUSCATE_RT -i tun0 -j ACCEPT"]);
+        assert_eq!(table.rules("QUICFUSCATE_KS").count(), 0);
+    }
 
     #[test]
     fn test_nft_available_does_not_panic() {
