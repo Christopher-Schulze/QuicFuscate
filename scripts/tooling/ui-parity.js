@@ -1,0 +1,147 @@
+// Compares two builds of an interface: the same states, the same pixels, the same accessible content and the same focus.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { CheckFailure, UsageError } from "./errors.js";
+import { REPO_ROOT } from "./repo.js";
+import { describe, differingPixels, finishAnimations, prepare } from "../tests/frontend/parity/page.js";
+
+const USAGE = "Usage: bun scripts/qf.js parity capture <desktop> <build directory> <output directory> [case...] | parity compare <reference> <candidate>";
+/** Every clock starts here, so ages, dates and intervals are the same in every run. */
+const NOW = new Date("2025-01-01T12:00:00Z");
+/** Divides every polling interval of the interfaces. */
+const CLOCK_STEP = 50;
+const WINDOW = { width: 900, height: 670 };
+const APPS = /** @type {const} */ ({ desktop: "apps/svelte-desktop" });
+
+/** @param {string} directory */
+function serve(directory) {
+  return Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(request) {
+      const path = join(directory, decodeURIComponent(new URL(request.url).pathname));
+      const file = Bun.file(path);
+      if (path.startsWith(directory) && !path.endsWith("/") && await file.exists()) return new Response(file);
+      return new Response(Bun.file(join(directory, "index.html")));
+    },
+  });
+}
+
+/** @param {keyof typeof APPS} app @returns {typeof import("playwright-core")} */
+const playwright = (app) => createRequire(join(REPO_ROOT, APPS[app], "package.json"))("@playwright/test");
+
+/**
+ * Images are decoded in the background, so take the first picture that repeats. The browser may also scale an image from
+ * a larger copy that is still in its cache, and edges depend on which parts were redrawn before, so the whole page is
+ * drawn once more when all copies are there. Endless animations are removed, because the browser keeps moving parts at
+ * whatever sharpness they had last. @param {import("playwright-core").Page} page */
+async function steadyScreenshot(page) {
+  await page.addStyleTag({ content: "*, ::before, ::after { animation: none !important; transition: none !important }" });
+  await page.evaluate(() => Promise.all([...document.images].map((image) => image.decode())));
+  await page.screenshot();
+  const hidden = await page.addStyleTag({ content: "* { visibility: hidden !important }" });
+  await page.screenshot();
+  await hidden.evaluate((style) => /** @type {Element} */ (style).remove());
+  let previous = await page.screenshot({ caret: "hide" });
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const next = await page.screenshot({ caret: "hide" });
+    if (next.equals(previous)) return next;
+    previous = next;
+  }
+  throw new Error("the page never stops changing");
+}
+
+/** @param {keyof typeof APPS} app @param {string} build @param {string} output @param {string[]} only */
+async function capture(app, build, output, only) {
+  const directory = resolve(build);
+  if (!existsSync(join(directory, "index.html"))) throw new UsageError(`no index.html in ${directory}`);
+  mkdirSync(output, { recursive: true });
+  if (readdirSync(output).length > 0) throw new UsageError(`${output} is not empty`);
+  const { CASES } = await import(`../tests/frontend/parity/${app}.js`);
+  const unknown = only.filter((name) => !CASES.some((/** @type {{ name: string }} */ each) => each.name === name));
+  if (unknown.length > 0) throw new UsageError(`unknown cases: ${unknown.join(", ")}`);
+  const server = serve(directory);
+  // Drawn by the processor: graphics hardware rounds blurred backgrounds differently from run to run.
+  const browser = await playwright(app).chromium.launch({ channel: "chromium", args: ["--disable-gpu"] });
+  try {
+    for (const { name, host, options = {}, steps } of /** @type {import("../tests/frontend/parity/desktop.js").ParityCase[]} */ (CASES)) {
+      if (only.length > 0 && !only.includes(name)) continue;
+      const context = await browser.newContext({
+        viewport: { width: options.width ?? WINDOW.width, height: options.height ?? WINDOW.height }, deviceScaleFactor: options.scale ?? 1,
+        locale: "en-US", timezoneId: "UTC", colorScheme: "light", reducedMotion: options.reducedMotion ?? "no-preference",
+      });
+      const page = await context.newPage();
+      /** @type {string[]} */
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      // Installed clocks keep running until they are paused.
+      await page.clock.install({ time: new Date(NOW.getTime() - 1_000) });
+      await page.clock.pauseAt(NOW);
+      await page.addInitScript(prepare, host ?? null);
+      // Everything is loaded before the clock moves for the first time.
+      await page.goto(server.url.href, { waitUntil: "networkidle" });
+      await page.locator('#qf-app-stage[data-hydrated="true"]').waitFor();
+      const settle = async (milliseconds = 600) => {
+        // Small steps: answers from the host arrive before the next timer, and no animation runs on real time.
+        for (let passed = 0; passed < milliseconds; passed += CLOCK_STEP) { await page.clock.runFor(CLOCK_STEP); await page.evaluate(finishAnimations); }
+        // A finished animation can start the next one or remove its element.
+        for (let round = 0; round < 3; round += 1) { await page.evaluate(finishAnimations); await page.clock.runFor(20); }
+      };
+      // Long enough for every poller of the application to have answered twice.
+      await settle(2_000);
+      await steps?.(page, settle);
+      await page.evaluate(() => document.fonts.ready.then(() => {}));
+      const content = { ...(await page.evaluate(describe)), accessible: (await page.locator("body").ariaSnapshot()).split("\n"), errors };
+      writeFileSync(join(output, `${name}.json`), `${JSON.stringify(content, null, 1)}\n`);
+      writeFileSync(join(output, `${name}.png`), await steadyScreenshot(page));
+      await context.close();
+      console.log(`captured ${name}`);
+    }
+  } finally {
+    await browser.close();
+    server.stop(true);
+  }
+}
+
+/** Lines that only one side has. @param {string[]} reference @param {string[]} candidate */
+export function changedLines(reference, candidate) {
+  const rest = [...candidate];
+  const missing = reference.filter((line) => { const at = rest.indexOf(line); if (at >= 0) rest.splice(at, 1); return at < 0; });
+  return [...missing.map((line) => `- ${line}`), ...rest.map((line) => `+ ${line}`)];
+}
+
+/** @param {string} reference @param {string} candidate */
+async function compare(reference, candidate) {
+  const names = (/** @type {string} */ directory) => readdirSync(directory).filter((name) => name.endsWith(".png")).map((name) => name.slice(0, -4)).sort();
+  const cases = names(reference);
+  if (cases.length === 0) throw new UsageError(`no captures in ${reference}`);
+  /** @type {string[]} */
+  const problems = changedLines(cases, names(candidate)).map((line) => `case ${line}`);
+  const browser = await playwright("desktop").chromium.launch({ channel: "chromium" });
+  try {
+    const page = await browser.newPage();
+    for (const name of cases) {
+      if (!existsSync(join(candidate, `${name}.png`))) continue;
+      const read = (/** @type {string} */ directory) => ({ image: readFileSync(join(directory, `${name}.png`)).toString("base64"), content: JSON.parse(readFileSync(join(directory, `${name}.json`), "utf8")) });
+      const [left, right] = [read(reference), read(candidate)];
+      const pixels = left.image === right.image ? null : await page.evaluate(differingPixels, /** @type {[string, string]} */ ([left.image, right.image]));
+      const lines = ["rows", "accessible", "motion", "errors"].flatMap((key) => changedLines(left.content[key], right.content[key]).slice(0, 12).map((line) => `  ${key} ${line}`));
+      if (left.content.focus !== right.content.focus) lines.push(`  focus - ${left.content.focus}`, `  focus + ${right.content.focus}`);
+      if (pixels) lines.unshift(`  ${pixels.count} pixels differ in ${pixels.area}`);
+      if (lines.length > 0) problems.push(`${name}\n${lines.join("\n")}`);
+    }
+  } finally {
+    await browser.close();
+  }
+  if (problems.length > 0) throw new CheckFailure(problems);
+  console.log(`PASS: ${cases.length} states are identical`);
+}
+
+/** @param {string[]} args */
+export async function runParity(args) {
+  const [action, ...rest] = args;
+  if (action === "compare" && rest.length === 2) return compare(rest[0], rest[1]);
+  const [app, build, output, ...only] = rest;
+  if (action !== "capture" || !Object.hasOwn(APPS, app ?? "") || !build || !output) throw new UsageError(USAGE);
+  return capture(/** @type {keyof typeof APPS} */ (app), build, output, only);
+}

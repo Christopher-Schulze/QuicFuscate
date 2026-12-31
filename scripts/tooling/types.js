@@ -22,6 +22,12 @@ const PACKAGES = [
     integrity: "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
   },
   {
+    // The version the browser tests use, see bun.lock.
+    name: "playwright-core",
+    url: "https://registry.npmjs.org/playwright-core/-/playwright-core-1.58.2.tgz",
+    integrity: "sha512-yZkEtftgwS8CsfYo7nm0KE8jsvm6i/PTgVtB8DL726wNf6H2IMsDuxCpJj59KDaxCtSnrWan2AeDqM7JBaultg==",
+  },
+  {
     name: "undici-types",
     url: "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
     integrity: "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==",
@@ -74,9 +80,9 @@ export async function runTypeCheck(args) {
       allowJs: true, checkJs: true, noEmit: true, strict: true, noUnusedLocals: true, noUnusedParameters: true,
       noImplicitReturns: true, skipLibCheck: true, target: "ESNext", module: "Preserve", lib: ["ESNext"],
       typeRoots: [cacheRoot], types: ["bun-types", "node"],
-      paths: { "undici-types": [join(cacheRoot, "undici-types/index.d.ts")] },
+      paths: { "undici-types": [join(cacheRoot, "undici-types/index.d.ts")], "playwright-core": [join(cacheRoot, "playwright-core/index.d.ts")] },
     },
-    include: [join(REPO_ROOT, "scripts/qf.js"), join(REPO_ROOT, "scripts/tooling/**/*.js"), join(REPO_ROOT, "scripts/tests/product/**/*.js"), join(REPO_ROOT, "scripts/tests/tunnel/**/*.js")],
+    include: [join(REPO_ROOT, "scripts/qf.js"), join(REPO_ROOT, "scripts/tooling/**/*.js"), join(REPO_ROOT, "scripts/tests/product/**/*.js"), join(REPO_ROOT, "scripts/tests/frontend/parity/**/*.js"), join(REPO_ROOT, "scripts/tests/tunnel/**/*.js")],
   });
   const directory = join(cacheRoot, createHash("sha256").update(contents).digest("hex").slice(0, 16));
   const config = join(directory, "tsconfig.json");

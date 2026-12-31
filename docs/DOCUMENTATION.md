@@ -3424,7 +3424,7 @@ bun scripts/qf.js help
 | Group | Commands | Purpose |
 |---|---|---|
 | Rust | `test`, `lint` | affected packages and integration targets, named selections or a whole group, formatting and strict Clippy |
-| Product | `test product`, `e2e`, `dev` | tests of the real server process, browser tests, local UI and server in one foreground command |
+| Product | `test product`, `e2e`, `parity`, `dev` | tests of the real server process, browser tests, pixel comparison of two interface builds, local UI and server in one foreground command |
 | Checks | `check ...` | docs, paths, product source rules, dependencies, pinned versions, tooling types, frontend bundle size and the private task register |
 | Measurement | `bench`, `fuzz` | named benchmarks against a baseline of the same host; all fuzz targets over seeds and generated inputs |
 | Packages | `package ...` | admin web assets, server bundle, source archive, pinned Windows tunnel driver |
