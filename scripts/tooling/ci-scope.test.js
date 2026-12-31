@@ -10,7 +10,7 @@ const both = { rust: true, frontend: true };
 test("runs a lane only when one of its inputs changed", () => {
   expect(selectLanes([])).toEqual({ rust: false, frontend: false });
   expect(selectLanes(["docs/DOCUMENTATION.md", "README.md", "scripts/tooling/docs-truth.js"])).toEqual({ rust: false, frontend: false });
-  for (const path of ["src/core/connection.rs", "crates/qf-fec/Cargo.toml", "config/quicfuscate.toml", "Cargo.lock", "Cargo.toml", "scripts/qf.js", "scripts/tooling/rust.js", "scripts/tests/rust/rt-interface.rs"]) {
+  for (const path of ["src/core/connection.rs", "crates/qf-fec/Cargo.toml", "config/quicfuscate.toml", "Cargo.lock", "Cargo.toml", "scripts/tooling/rust.js", "scripts/tests/rust/rt-interface.rs"]) {
     expect(selectLanes(["docs/MAP.md", path])).toEqual({ rust: true, frontend: false });
   }
   for (const path of ["apps/svelte-admin/src/app.css", "packages/ui/index.ts", "scripts/tests/frontend/shared-ui/unit/setup.ts", "bun.lock"]) {
@@ -21,6 +21,26 @@ test("runs a lane only when one of its inputs changed", () => {
 test("shared, unknown and undecidable changes run everything", () => {
   expect(selectLanes(null)).toEqual(both);
   for (const path of ["Cargo.toml#version", ".github/workflows/ci.yml", "scripts/tooling/ci-scope.js", "new-area/file.txt"]) expect(selectLanes([path])).toEqual(both);
+});
+
+test("a lane runs when any module of its own commands changed", () => {
+  /** @param {string[]} open every module that these load, with themselves */
+  const modules = (open) => {
+    const found = new Set(open);
+    for (const file of found) {
+      for (const [, target] of readFileSync(join(REPO_ROOT, file), "utf8").matchAll(/^import .* from "(\.[^"]+)";$/gm)) {
+        found.add(posix.join(posix.dirname(file), target));
+      }
+    }
+    return [...found];
+  };
+  // qf.js loads the command and, with QF_MEASURE, the observer only when it needs them.
+  const shared = ["scripts/qf.js", "scripts/tooling/measure.js"];
+  const rust = modules([...shared, "scripts/tooling/rust.js"]);
+  const frontend = modules([...shared, "scripts/tooling/frontend.js"]);
+  expect(frontend).toContain("scripts/tooling/heavy.js");
+  expect(rust.filter((path) => !selectLanes([path]).rust)).toEqual([]);
+  expect(frontend.filter((path) => !selectLanes([path]).frontend)).toEqual([]);
 });
 
 test("every Cargo target selects Rust, wherever its source lives", () => {
@@ -103,6 +123,11 @@ test("compares with a commit the shallow checkout does not have yet", () => {
     expect(changedSince(versions, feature)).toEqual(["Cargo.toml", "Cargo.toml#version"]);
     git(versions, "checkout", "-q", feature);
     expect(changedSince(versions, old)).toEqual(["Cargo.toml"]);
+    const indented = commit("Cargo.toml", '[workspace.package]\n  version = "1.0.1"\n');
+    const next = commit("Cargo.toml", '[workspace.package]\n  version = "1.0.2"\n');
+    git(versions, "fetch", "-q", "--depth=1", "origin", next);
+    git(versions, "checkout", "-q", next);
+    expect(changedSince(versions, indented)).toEqual(["Cargo.toml", "Cargo.toml#version"]);
     expect(changedSince(checkout, null)).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });

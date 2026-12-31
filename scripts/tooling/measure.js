@@ -43,16 +43,23 @@ export async function measure(command, options = {}) {
   const timer = setInterval(sample, SAMPLE_MS);
   await child.exited;
   clearInterval(timer);
-  const usage = child.resourceUsage();
-  const [userSeconds, systemSeconds] = [usage?.cpuTime.user, usage?.cpuTime.system].map((time) => Number(time ?? 0) / 1e6);
-  return { exitCode: child.exitCode, signal: child.signalCode, userSeconds, systemSeconds, elapsedSeconds: (performance.now() - start) / 1000, peakBytes };
+  const time = child.resourceUsage()?.cpuTime;
+  /** null when the system gave no answer */
+  const cpu = time ? { userSeconds: Number(time.user) / 1e6, systemSeconds: Number(time.system) / 1e6 } : null;
+  return { exitCode: child.exitCode, signal: child.signalCode, cpu, elapsedSeconds: (performance.now() - start) / 1000, peakBytes };
+}
+
+/** @param {{ userSeconds: number, systemSeconds: number } | null} cpu */
+export function cpuText(cpu) {
+  if (!cpu) return "no CPU time";
+  return `${(cpu.userSeconds + cpu.systemSeconds).toFixed(1)} CPU s (${cpu.userSeconds.toFixed(1)} user, ${cpu.systemSeconds.toFixed(1)} system)`;
 }
 
 /** @param {string[]} command @param {{ env?: Record<string, string | undefined> }} [options] */
 export async function runMeasured(command, options) {
   if (command.length === 0) throw new UsageError("Usage: bun scripts/qf.js measure <command> [argument...]");
-  const { exitCode, signal, userSeconds, systemSeconds, elapsedSeconds, peakBytes } = await measure(command, options);
+  const { exitCode, signal, cpu, elapsedSeconds, peakBytes } = await measure(command, options);
   const memory = peakBytes > 0 ? `peak memory ${(peakBytes / 1048576).toFixed(0)} MiB of the process tree, sampled every ${SAMPLE_MS} ms` : "no memory sample";
-  console.error(`MEASURED: ${(userSeconds + systemSeconds).toFixed(1)} CPU s (${userSeconds.toFixed(1)} user, ${systemSeconds.toFixed(1)} system), ${elapsedSeconds.toFixed(1)} s elapsed, ${memory}`);
+  console.error(`MEASURED: ${cpuText(cpu)}, ${elapsedSeconds.toFixed(1)} s elapsed, ${memory}`);
   if (exitCode !== 0 || signal) throw new CheckFailure([`${command.join(" ")} exited with ${signal ?? exitCode}`]);
 }

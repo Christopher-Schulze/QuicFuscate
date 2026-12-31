@@ -3,19 +3,20 @@ import { appendFileSync } from "node:fs";
 import { UsageError } from "./errors.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
+/** Both lanes start through these files. A test derives them from the imports of the commands. */
+const SHARED = /^scripts\/(?:qf|tooling\/(?:errors|heavy|measure|repo))\.js$/;
 /** Both frontends show the version in Cargo.toml and read nothing else there. */
 const VERSION = "Cargo.toml#version";
 const FRONTEND = /^(?:apps\/svelte-(?:admin|desktop)\/|packages\/|scripts\/tests\/frontend\/|assets\/logo\/|scripts\/tooling\/(?:direct-icons|frontend)\.js$|package\.json$|bun\.lock$|Cargo\.toml#version$)/;
-/** Includes the commands of the Rust lane itself. */
-const RUST = /^(?:src|crates|benches|examples|config|\.cargo)\/|^scripts\/tests\/(?:rust|fixtures|fuzz)\/|^scripts\/benchmarks\/.*\.rs$|^scripts\/(?:qf|tooling\/(?:rust|heavy|repo|errors))\.js$|^(?:build\.rs|Cargo\.(?:toml|toml#version|lock)|rust-toolchain\.toml|rustfmt\.toml|clippy\.toml)$/;
+const RUST = /^(?:src|crates|benches|examples|config|\.cargo)\/|^scripts\/tests\/(?:rust|fixtures|fuzz)\/|^scripts\/benchmarks\/.*\.rs$|^scripts\/tooling\/rust\.js$|^(?:build\.rs|Cargo\.(?:toml|toml#version|lock)|rust-toolchain\.toml|rustfmt\.toml|clippy\.toml)$/;
 /** No compiler, Rust test or frontend test reads these. The tooling lane checks them on every push. */
 const NEITHER = /^(?:docs\/|\.github\/(?:ISSUE_TEMPLATE\/|workflows\/(?!ci\.yml$))|scripts\/(?:tooling\/(?!ci-scope)|tests\/(?:tunnel|product)\/|install\/|benchmarks\/(?!.*\.rs$))|apps\/tauri\/|[^/]+\.md$|LICENSE$|\.gitignore$)/;
 
 /** @param {string[] | null} paths null means that no green run is known */
 export function selectLanes(paths) {
   if (!paths) return { rust: true, frontend: true };
-  const unknown = paths.some((path) => !FRONTEND.test(path) && !RUST.test(path) && !NEITHER.test(path));
-  return { rust: unknown || paths.some((path) => RUST.test(path)), frontend: unknown || paths.some((path) => FRONTEND.test(path)) };
+  const both = paths.some((path) => SHARED.test(path) || (!FRONTEND.test(path) && !RUST.test(path) && !NEITHER.test(path)));
+  return { rust: both || paths.some((path) => RUST.test(path)), frontend: both || paths.some((path) => FRONTEND.test(path)) };
 }
 
 /**
@@ -42,8 +43,9 @@ export function changedSince(root, base) {
   const fetched = Bun.spawnSync(["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", base], { cwd: root });
   if (fetched.exitCode !== 0) return null;
   const paths = gitPaths(root, ["diff", "--no-renames", "--name-only", base, "HEAD"]);
-  const manifest = Bun.spawnSync(["git", "diff", "--unified=0", base, "HEAD", "--", "Cargo.toml"], { cwd: root }).stdout.toString();
-  return /^[+-]version\s*=/m.test(manifest) ? [...paths, VERSION] : paths;
+  const manifest = Bun.spawnSync(["git", "diff", "--unified=0", base, "HEAD", "--", "Cargo.toml"], { cwd: root });
+  if (manifest.exitCode !== 0) return null;
+  return /^[+-]\s*version\s*=/m.test(manifest.stdout.toString()) ? [...paths, VERSION] : paths;
 }
 
 /** @param {string[]} args */
