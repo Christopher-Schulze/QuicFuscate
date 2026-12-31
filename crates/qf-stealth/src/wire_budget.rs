@@ -196,9 +196,27 @@ impl BudgetLedger {
         true
     }
 
+    /// Take back `bytes` that a queued repair paid but never put on the wire. They become
+    /// credit for the next repair. The windows keep the debit, so the caps still hold.
+    pub fn refund_repair(&mut self, bytes: u64) {
+        self.repair_credit = (self.repair_credit + bytes).min(self.budget.cap_bytes_per_burst);
+    }
+
+    /// Pay the tag of `bytes` that a protected packet carries, from what the same packet
+    /// earned with [`Self::note_protected_packet`].
+    pub fn spend_source_tag(&mut self, bytes: u64) {
+        self.repair_credit = self.repair_credit.saturating_sub(bytes);
+    }
+
     /// Atomically spend `bytes` for cover traffic from what repairs leave over.
     pub fn try_spend_cover(&mut self, bytes: u64, now: std::time::Instant) -> bool {
         bytes <= self.spare_allowance(now) && self.try_spend(bytes, now)
+    }
+
+    /// Undo the last spend of `bytes` because nothing of it was sent.
+    pub fn cancel_cover(&mut self, bytes: u64) {
+        self.sec_spent = self.sec_spent.saturating_sub(bytes);
+        self.burst_spent = self.burst_spent.saturating_sub(bytes);
     }
 
     /// Atomically spend `bytes` for a repair datagram or cover traffic.
@@ -248,6 +266,11 @@ impl BudgetLedger {
             .map(|size| size - packet_len)
             .filter(|&pad| pad <= max_pad && pad as u64 <= allowance)
             .unwrap_or(0)
+    }
+
+    /// Bytes that only repairs may use, visible to tests/metrics.
+    pub fn repair_credit(&self) -> u64 {
+        self.repair_credit
     }
 
     /// Remaining allowance visible to tests/metrics.
@@ -359,6 +382,22 @@ mod tests {
         let burst = burst + BURST_WINDOW;
         ledger.note_protected_packet(500, burst);
         assert_eq!(pad_all(&mut ledger, burst + BURST_WINDOW * 4 / 5), 9_000);
+    }
+
+    #[test]
+    fn refunded_bytes_pay_only_for_repairs_and_never_exceed_one_burst() {
+        let now = std::time::Instant::now();
+        let mut ledger = persona_ledger(1_000, 1_000);
+        assert!(ledger.try_spend_repair(1_000, now));
+        ledger.refund_repair(400);
+        assert_eq!(ledger.remaining(now), 0, "the window keeps the debit");
+        assert!(!ledger.try_spend_cover(1, now));
+        assert!(!ledger.try_spend_repair(401, now));
+        assert!(ledger.try_spend_repair(400, now));
+
+        ledger.refund_repair(5_000);
+        assert!(!ledger.try_spend_repair(1_001, now));
+        assert!(ledger.try_spend_repair(1_000, now));
     }
 
     #[test]

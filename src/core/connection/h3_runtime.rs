@@ -49,10 +49,17 @@ impl QuicFuscateConnection {
         headers
     }
 
-    /// Encoded byte estimate for a header list - the cover delta the wire
-    /// ledger is charged when persona headers ride an outer-hop request.
-    pub(super) fn h3_header_list_bytes(headers: &[crate::transport::h3::Header]) -> u64 {
-        headers.iter().map(|h| h.name().len() as u64 + h.value().len() as u64 + 8).sum()
+    /// Pay the wire budget for the browser headers of an outer request: the exact stream bytes
+    /// that `dressed` needs beyond `bare`. The packet around them belongs to the request, which
+    /// leaves either way. Returns what was paid, or `None` if the request has to go out bare.
+    pub(super) fn pay_for_persona_headers(
+        &mut self,
+        bare: &[crate::transport::h3::Header],
+        dressed: &[crate::transport::h3::Header],
+    ) -> Option<u64> {
+        let h3 = self.h3_conn.as_ref()?;
+        let extra = h3.request_len(dressed).ok()?.saturating_sub(h3.request_len(bare).ok()?);
+        self.conn.try_spend_wire_cover(extra as u64).then_some(extra as u64)
     }
 
     fn send_http3_request_headers(
@@ -63,21 +70,26 @@ impl QuicFuscateConnection {
         outer_hop: bool,
     ) -> Result<u64, crate::error::ConnectionError> {
         self.ensure_http3_initialized()?;
-        // Outer-hop requests may carry persona headers; their encoded delta
-        // is cover traffic paid from the shared wire budget. Inner tunnel
-        // streams never carry browser headers (TODO-1055).
+        // Outer-hop requests may carry persona headers, paid from the shared
+        // wire budget. Inner tunnel streams never carry browser headers.
         let persona = if outer_hop {
             self.stealth_manager.get_http3_header_list(&self.host_header, path)
         } else {
             None
         };
-        let persona = persona.filter(|list| {
-            let delta = Self::h3_header_list_bytes(list);
-            delta == 0 || self.conn.try_spend_wire_cover(delta)
-        });
-        let headers = self.build_http3_request_headers(method, path, persona);
+        let mut headers = self.build_http3_request_headers(method, path, None);
+        let mut paid = 0;
+        if persona.is_some() {
+            let dressed = self.build_http3_request_headers(method, path, persona);
+            if let Some(cost) = self.pay_for_persona_headers(&headers, &dressed) {
+                (headers, paid) = (dressed, cost);
+            }
+        }
         let h3 = self.h3_conn.as_mut().ok_or("h3 not initialized")?;
-        h3.send_request(&mut self.conn, &headers, fin).map_err(Into::into)
+        h3.send_request(&mut self.conn, &headers, fin).map_err(|error| {
+            self.conn.cancel_wire_cover(paid);
+            error.into()
+        })
     }
 
     fn poll_http3_event_loop<FH, FB>(

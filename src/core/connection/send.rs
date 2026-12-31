@@ -359,14 +359,7 @@ impl QuicFuscateConnection {
     /// Pay for one FEC frame from the shared wire budget and queue it. A frame
     /// that the budget or the queue bound denies is dropped.
     pub(super) fn queue_budgeted_fec_frame(&mut self, header: &[u8], body: &[u8]) -> bool {
-        // First byte, packet number and AEAD tag, then frame type and length.
-        const PACKET_OVERHEAD: usize = 1 + 4 + 16 + 2 + 2;
-        let connection_id_len = self.conn.destination_id().as_ref().len();
-        let wire_len = PACKET_OVERHEAD + connection_id_len + header.len() + body.len();
-        // Pay only for a frame that finds a place.
-        let queued = self.conn.can_queue_fec_frame()
-            && self.conn.try_spend_wire_repair(wire_len as u64)
-            && self.conn.queue_fec_frame(header, body);
+        let queued = self.conn.queue_paid_fec_frame(header, body);
         if !queued {
             crate::telemetry::FEC_REPAIRS_BUDGET_DROPPED.inc();
         }

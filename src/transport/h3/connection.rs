@@ -119,6 +119,21 @@ impl Connection {
         self.encoder.prepare(stream_id, headers)
     }
 
+    /// Bytes that [`Self::send_request`] would add to a packet for `headers` now, without the fixed
+    /// part of the STREAM frame. Changes nothing.
+    pub(crate) fn request_len(&self, headers: &[Header]) -> Result<usize, Error> {
+        let plan = self.prepare_headers_block(self.next_stream_id, headers)?;
+        let varint_len = |value: usize| {
+            let mut encoded = Vec::new();
+            Self::encode_varint(value as u64, &mut encoded);
+            encoded.len()
+        };
+        let section = plan.field_section.len();
+        let frame = 1 + varint_len(section) + section;
+        // The STREAM frame states the length once more.
+        Ok(varint_len(frame) + frame + plan.encoder_instructions.len())
+    }
+
     /// Creates a new HTTP/3 connection with proper initialization
     pub fn with_transport(
         conn: &mut super::super::Connection,

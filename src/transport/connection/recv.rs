@@ -1162,7 +1162,8 @@ impl Connection {
             return;
         };
         if entry.class == DatagramClass::Fec {
-            self.queued_fec_frames = self.queued_fec_frames.saturating_sub(1);
+            let cost = self.fec_frame_costs.remove(self.admitted_batch_dgram_skip);
+            self.refund_wire_repair(cost.unwrap_or(0).into());
         }
         Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
     }
@@ -1212,16 +1213,19 @@ impl Connection {
         Ok((off, None))
     }
 
-    /// Commits a previously staged DATAGRAM frame after packet sealing succeeds.
+    /// Commits a previously staged DATAGRAM frame after packet sealing succeeds. An FEC frame
+    /// paid for `packet_len` bytes at most and gets the rest back.
     #[inline(always)]
     pub(super) fn commit_staged_datagram_frame(
         &mut self,
+        packet_len: usize,
     ) -> Result<(), crate::error::ConnectionError> {
         let Some(entry) = self.dgram_send_queue.pop_front() else {
             return Err(crate::error::ConnectionError::InvalidState);
         };
         if entry.class == DatagramClass::Fec {
-            self.queued_fec_frames = self.queued_fec_frames.saturating_sub(1);
+            let cost = self.fec_frame_costs.pop_front().unwrap_or(0) as usize;
+            self.refund_wire_repair(cost.saturating_sub(packet_len) as u64);
         }
         Self::return_dgram_freelist(&mut self.dgram_send_freelist, entry.data);
         self.stats.dgram_sent = self.stats.dgram_sent.saturating_add(1);

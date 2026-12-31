@@ -627,35 +627,59 @@ fn outer_hop_request_headers_take_persona_and_rebuild_pseudo() {
     assert!(headers.iter().any(|h| h.name() == b":path" && h.value() == b"/assets"));
 }
 
+/// Send one outer request with a budget of `cap` bytes. Returns the UDP payload bytes that left
+/// and the bytes that the budget paid.
+fn outer_request_cost(cap: u64, connect_ip: bool) -> (u64, u64) {
+    let mut pair = FecPair::new(StealthConfig::stealth());
+    if connect_ip {
+        pair.client
+            .set_masque_datagram_cb(Arc::new(std::sync::Mutex::new(Box::new(|_: &[u8]| {}))));
+    }
+    pair.client.ensure_http3_initialized().expect("HTTP/3");
+    pair.settle();
+    // No packet sizes, so padding adds nothing.
+    let budget = qf_stealth::WireBudget { cap_bytes_per_sec: cap, cap_bytes_per_burst: cap };
+    let now = pair.client.clock.now();
+    pair.client.conn.set_wire_ledger(Some(qf_stealth::BudgetLedger::new(budget, &[], now)));
+    if connect_ip {
+        pair.client.ensure_masque_tunnel().expect("CONNECT-IP").expect("tunnel stream");
+    } else {
+        pair.client.send_http3_request("/").expect("request");
+    }
+    let sent = FecPair::drain(&pair.time, &mut pair.client).iter().map(Vec::len).sum::<usize>();
+    let ledger = pair.client.conn.wire_ledger_mut().expect("ledger");
+    (sent as u64, cap - ledger.remaining(now))
+}
+
 #[test]
 fn outer_hop_persona_header_delta_debits_wire_budget() {
-    let mut connection = test_connection_with(StealthConfig::stealth());
-    connection.conn.set_wire_ledger(
-        connection.stealth_manager.build_wire_ledger(crate::time_source::now_instant()),
-    );
-    let persona_len = {
-        let persona = connection
-            .stealth_manager
-            .get_http3_header_list("cdn.example.com", "/")
-            .expect("stealth persona header list");
-        QuicFuscateConnection::h3_header_list_bytes(&persona)
-    };
-    let now = crate::time_source::now_instant();
-    let before = connection
-        .conn
-        .wire_ledger_mut()
-        .map(|ledger| ledger.remaining(now))
-        .expect("wire ledger installed");
+    for connect_ip in [false, true] {
+        let (bare, nothing) = outer_request_cost(0, connect_ip);
+        let (dressed, paid) = outer_request_cost(10_000, connect_ip);
+        assert_eq!(nothing, 0);
+        assert!(paid > 50, "the request must carry browser headers, paid {paid}");
+        assert_eq!(dressed - bare, paid, "persona header bytes must debit the shared ledger");
+        // One byte less, and the request leaves bare instead of overdrawing.
+        assert_eq!(outer_request_cost(paid - 1, connect_ip), (bare, 0));
+    }
+}
 
-    // simulate the outer-hop spend path from send_http3_request_headers
-    assert!(connection.conn.try_spend_wire_cover(persona_len));
-
-    let after = connection
-        .conn
-        .wire_ledger_mut()
-        .map(|ledger| ledger.remaining(now))
-        .expect("wire ledger installed");
-    assert_eq!(after, before - persona_len, "persona header bytes must debit the shared ledger");
+#[test]
+fn a_refused_outer_request_pays_nothing() {
+    let mut pair = FecPair::new(StealthConfig::stealth());
+    pair.client.ensure_http3_initialized().expect("HTTP/3");
+    pair.server.ensure_http3_initialized().expect("HTTP/3");
+    // GOAWAY with identifier 0 on the control stream of the server.
+    pair.server.conn.stream_send(3, &[0x07, 0x01, 0x00], false).expect("GOAWAY");
+    pair.settle();
+    pair.client.poll_http3().expect("poll");
+    let now = pair.client.clock.now();
+    let ledger = pair.client.stealth_manager.build_wire_ledger(now);
+    pair.client.conn.set_wire_ledger(ledger);
+    let remaining = |pair: &mut FecPair| pair.client.conn.wire_ledger_mut().unwrap().remaining(now);
+    let before = remaining(&mut pair);
+    assert!(pair.client.send_http3_request("/").is_err());
+    assert_eq!(remaining(&mut pair), before);
 }
 
 #[test]

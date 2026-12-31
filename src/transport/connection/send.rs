@@ -1,7 +1,10 @@
 use super::state::AdmittedShortHeader;
 use super::*;
-use crate::fec::wire::{SourceTag, REPAIR_PACKET_GROWTH, SOURCE_PACKET_OVERHEAD};
+use crate::fec::wire::{SourceTag, REPAIR_PACKET_GROWTH, SOURCE_PACKET_OVERHEAD, SOURCE_TAG_LEN};
 use crate::transport::FecRole;
+
+/// Type and tag of the frame that a protected packet carries.
+const SOURCE_TAG_FRAME_LEN: u64 = 2 + SOURCE_TAG_LEN as u64;
 
 /// `BufferTooShort` carries no site context and surfaces across the entire
 /// send path, so each raise reports its caller location once under debug.
@@ -728,7 +731,7 @@ impl Connection {
         )?;
         off = padded_end;
         staged_wire_spend = staged_wire_spend.saturating_add(pad_spend);
-        let frame = AdmittedShortHeader {
+        let mut frame = AdmittedShortHeader {
             pn,
             pn_off,
             pn_len,
@@ -779,6 +782,7 @@ impl Connection {
             self.preflight_staged_stream_frames(&[(pn, stream_frame)])?;
         }
         off = self.seal_short_header_packet(out, pn, pn_off, pn_len, off)?;
+        frame.plaintext_end = off - self.tag_reserve_1rtt();
         self.commit_staged_short_header_effects(std::slice::from_ref(&frame))?;
         let info = self.account_admitted_short_header(off, &frame);
         Ok((off, info))
@@ -1115,8 +1119,11 @@ impl Connection {
             .collect();
         self.commit_staged_stream_frames(&staged_streams)?;
 
-        for _ in 0..staged_datagrams {
-            self.commit_staged_datagram_frame()?;
+        let tag_len = self.tag_reserve_1rtt();
+        for frame in frames.iter().filter(|frame| frame.staged_datagram) {
+            // Padding has its own debit.
+            let packet_len = frame.plaintext_end + tag_len - frame.staged_wire_spend as usize;
+            self.commit_staged_datagram_frame(packet_len)?;
         }
 
         for index in control_indices.into_iter().rev() {
@@ -1159,11 +1166,22 @@ impl Connection {
         }
     }
 
+    /// Take back what a queued repair paid but did not send.
+    pub(super) fn refund_wire_repair(&mut self, bytes: u64) {
+        if let Some(ledger) = self.wire_ledger.as_mut() {
+            ledger.refund_repair(bytes);
+        }
+    }
+
     /// Note one FEC protected packet of `bytes`. Tells whether a repair of that
     /// size may be sent now. No limit without a ledger.
     pub(crate) fn note_protected_wire_packet(&mut self, bytes: u64) -> bool {
         match self.wire_ledger.as_mut() {
-            Some(ledger) => ledger.note_protected_packet(bytes, self.clock.now()),
+            Some(ledger) => {
+                let affordable = ledger.note_protected_packet(bytes, self.clock.now());
+                ledger.spend_source_tag(SOURCE_TAG_FRAME_LEN);
+                affordable
+            }
             None => true,
         }
     }
@@ -1175,6 +1193,13 @@ impl Connection {
         match self.wire_ledger.as_mut() {
             Some(ledger) => ledger.try_spend_cover(bytes, self.clock.now()),
             None => true,
+        }
+    }
+
+    /// Take back a payment of [`Self::try_spend_wire_cover`] whose bytes were not sent.
+    pub(crate) fn cancel_wire_cover(&mut self, bytes: u64) {
+        if let Some(ledger) = self.wire_ledger.as_mut() {
+            ledger.cancel_cover(bytes);
         }
     }
 

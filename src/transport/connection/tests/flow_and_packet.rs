@@ -869,7 +869,7 @@ fn datagram_frame_reservation_matches_four_byte_length_varint() {
         c.maybe_stage_one_datagram_frame(&mut output, 0).expect("boundary DATAGRAM encode");
     assert_eq!(written, reserve);
     assert!(staged_class.is_some());
-    c.commit_staged_datagram_frame().expect("boundary DATAGRAM commit");
+    c.commit_staged_datagram_frame(0).expect("boundary DATAGRAM commit");
     assert_eq!(c.dgram_send_queue_len(), 0);
 }
 

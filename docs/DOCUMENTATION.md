@@ -1857,6 +1857,7 @@ The persona adds browser headers to requests outside the `/tun` stream: MASQUE C
 
 - The order is `:method`, `:scheme`, `:authority`, `:path`, then the persona headers.
 - Persona headers are charged to the wire budget. If the budget is empty, the request is sent without them.
+- The charge is the exact number of bytes that the browser headers add to the request, including the QPACK table updates. The packet itself belongs to the request, which leaves either way. A request that cannot be sent gets its charge back.
 - Known limit: Firefox header names keep capital letters. HTTP/3 requires lowercase names, so a strict peer can reject these requests, and the shape is not real Firefox.
 - In a circuit only the first hop sends persona headers, because nobody outside sees the others.
 
@@ -2506,6 +2507,8 @@ A QUIC packet that carries only bulk data is sent without FEC. Large UDP packets
 ### FEC Repairs and the Wire Budget
 
 Stealth modes with a shared wire budget ask it before a repair is computed. A repair that the budget cannot pay is not coded and counts in `quicfuscate_fec_repairs_budget_dropped_total`. `off` and `performance` have no such budget.
+
+A repair always has a packet of its own and costs exactly the UDP payload bytes of that packet. Padding in it is charged separately. A repair that leaves the queue without being sent is paid back as credit for the next one. Each protected packet also pays for the tag that it carries.
 
 While FEC is active, padding and cover leave half of each window to repairs. What repairs do not use returns to padding in the course of the same window.
 

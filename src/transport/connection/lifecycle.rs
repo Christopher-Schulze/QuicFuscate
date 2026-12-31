@@ -253,7 +253,7 @@ impl Connection {
             stats: Stats::default(),
             dgram_recv_queue: VecDeque::new(),
             dgram_send_queue: VecDeque::new(),
-            queued_fec_frames: 0,
+            fec_frame_costs: VecDeque::new(),
             fec_recv_queue: VecDeque::new(),
             received_fec_tag: None,
             dgram_recv_freelist: Vec::new(),

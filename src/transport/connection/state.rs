@@ -55,7 +55,8 @@ pub struct Connection {
     pub(super) dgram_recv_queue: DatagramQueue,
     pub(super) dgram_send_queue: DatagramSendQueue,
     /// FEC frames at the head of `dgram_send_queue`.
-    pub(super) queued_fec_frames: usize,
+    /// Wire bytes paid for each queued FEC frame. These frames lead `dgram_send_queue`.
+    pub(super) fec_frame_costs: VecDeque<u32>,
     /// Received FEC frames the core has not consumed yet.
     pub(super) fec_recv_queue: VecDeque<Vec<u8>>,
     /// Source tag of the packet received last.

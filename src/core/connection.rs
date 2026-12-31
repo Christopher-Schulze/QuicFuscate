@@ -798,23 +798,30 @@ impl QuicFuscateConnection {
             .unwrap_or_else(|| format!("{}:443", self.host_header));
 
         let mut extra_headers = self.build_masque_request_headers();
-        // TODO-1055: the MASQUE CONNECT request is the outer hop - the only
-        // place a middlebox could attribute HTTP/3. Persona headers ride it
-        // when masquerade is enabled; their encoded delta is cover traffic
-        // paid from the shared wire budget. Inner tunnel streams stay bare.
+        // The MASQUE CONNECT request is the outer hop - the only place a
+        // middlebox could attribute HTTP/3. Persona headers ride it when
+        // masquerade is enabled and are paid from the shared wire budget.
+        // Inner tunnel streams stay bare.
+        let mut paid = 0;
         if let Some(persona) =
             self.stealth_manager.get_http3_header_list(&proxy, "/.well-known/masque/ip/")
         {
-            let delta = Self::h3_header_list_bytes(&persona);
-            if self.conn.try_spend_wire_cover(delta) {
-                extra_headers.extend(persona.into_iter().filter(|h| !h.name().starts_with(b":")));
+            let mut dressed = extra_headers.clone();
+            dressed.extend(persona.into_iter().filter(|h| !h.name().starts_with(b":")));
+            let request =
+                |extra: &[_]| crate::transport::h3::Connection::connect_ip_headers(&proxy, extra);
+            let (bare, full) = (request(&extra_headers), request(&dressed));
+            if let Some(cost) = self.pay_for_persona_headers(&bare, &full) {
+                (extra_headers, paid) = (dressed, cost);
             }
         }
         let Some(ref mut h3) = self.h3_conn else {
             return Ok(None);
         };
 
-        let sid = h3.connect_ip_with_headers(&mut self.conn, &proxy, &extra_headers)?;
+        let sid = h3
+            .connect_ip_with_headers(&mut self.conn, &proxy, &extra_headers)
+            .inspect_err(|_| self.conn.cancel_wire_cover(paid))?;
         info!("MASQUE CONNECT-IP opened (proxy={}, sid={})", proxy, sid);
         crate::telemetry::MASQUE_ACTIVE.store(1, std::sync::atomic::Ordering::Relaxed);
 

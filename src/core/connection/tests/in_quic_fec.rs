@@ -467,6 +467,57 @@ fn thousands_of_losses_do_not_silence_the_acknowledgements() {
     }
 }
 
+/// Install a wire budget that never runs out in a test, and return its size.
+fn install_large_budget(pair: &mut FecPair) -> u64 {
+    const CAP: u64 = 10_000_000;
+    let budget = qf_stealth::WireBudget { cap_bytes_per_sec: CAP, cap_bytes_per_burst: CAP };
+    let now = pair.client.clock.now();
+    let ledger = qf_stealth::BudgetLedger::new(budget, &[40, 525, 1258], now);
+    pair.client.conn.set_wire_ledger(Some(ledger));
+    CAP
+}
+
+/// Bytes that the budget has paid for good.
+fn paid_bytes(pair: &mut FecPair, cap: u64) -> u64 {
+    let now = pair.client.clock.now();
+    let ledger = pair.client.conn.wire_ledger_mut().expect("ledger");
+    cap - ledger.remaining(now) - ledger.repair_credit()
+}
+
+#[test]
+fn repairs_and_their_padding_cost_exactly_what_leaves_the_socket() {
+    let mut pair = stealth_pair();
+    let cap = install_large_budget(&mut pair);
+    for sizes in [&[0usize, 1, 40, 63, 64, 500][..], &[1_000], &[300; 8]] {
+        let before = paid_bytes(&mut pair, cap);
+        for &size in sizes {
+            assert!(pair.client.queue_budgeted_fec_frame(&[], &vec![1; size]));
+        }
+        let packets = FecPair::drain(&pair.time, &mut pair.client);
+        assert_eq!(packets.len(), sizes.len(), "every repair has a packet of its own");
+        let on_the_wire: usize = packets.iter().map(Vec::len).sum();
+        assert_eq!(paid_bytes(&mut pair, cap) - before, on_the_wire as u64, "{sizes:?}");
+    }
+}
+
+#[test]
+fn repairs_that_never_leave_are_paid_back() {
+    let mut pair = stealth_pair();
+    let cap = install_large_budget(&mut pair);
+    let path_mtu = pair.client.conn.effective_path_mtu();
+    for size in [100, 700] {
+        assert!(pair.client.queue_budgeted_fec_frame(&[], &vec![1; size]));
+    }
+    assert!(paid_bytes(&mut pair, cap) > 800);
+    pair.client.set_fec_control_policy(FecControlPolicy::Off);
+    assert_eq!(paid_bytes(&mut pair, cap), 0, "a policy change drops queued repairs");
+
+    // Built for a larger path than the current one.
+    assert!(pair.client.queue_budgeted_fec_frame(&[], &vec![1; path_mtu]));
+    assert!(FecPair::drain(&pair.time, &mut pair.client).is_empty());
+    assert_eq!(paid_bytes(&mut pair, cap), 0, "the path takes no packet of this size");
+}
+
 /// A repair that finds the queue full must not cost budget that others could use.
 #[test]
 fn a_full_repair_queue_costs_no_budget() {

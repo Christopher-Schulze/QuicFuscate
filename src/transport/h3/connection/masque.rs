@@ -166,13 +166,8 @@ impl Connection {
         Ok(sid)
     }
 
-    /// Establish an RFC 9484 full-tunnel CONNECT-IP stream.
-    pub fn connect_ip_with_headers(
-        &mut self,
-        conn: &mut super::super::super::Connection,
-        proxy: &str,
-        extra_headers: &[Header],
-    ) -> Result<u64, Error> {
+    /// Request headers of a CONNECT-IP stream.
+    pub(crate) fn connect_ip_headers(proxy: &str, extra_headers: &[Header]) -> Vec<Header> {
         let mut headers = vec![
             Header::new(b":method", b"CONNECT"),
             Header::new(b":protocol", b"connect-ip"),
@@ -182,6 +177,17 @@ impl Connection {
             Header::new(b"capsule-protocol", b"?1"),
             Header::new(b"x-qf-flow-purpose", MasqueFlowPurpose::TunIp.as_header_value()),
         ];
+        headers.extend_from_slice(extra_headers);
+        headers
+    }
+
+    /// Establish an RFC 9484 full-tunnel CONNECT-IP stream.
+    pub fn connect_ip_with_headers(
+        &mut self,
+        conn: &mut super::super::super::Connection,
+        proxy: &str,
+        extra_headers: &[Header],
+    ) -> Result<u64, Error> {
         if proxy.is_empty()
             || extra_headers.iter().any(|header| {
                 header.name().eq_ignore_ascii_case(b"x-qf-flow-purpose")
@@ -190,7 +196,7 @@ impl Connection {
         {
             return Err(Error::FrameUnexpected);
         }
-        headers.extend_from_slice(extra_headers);
+        let headers = Self::connect_ip_headers(proxy, extra_headers);
         let stream_id = self.send_request(conn, &headers, false)?;
         if let Some(stream) = self.streams.get_mut(&stream_id) {
             stream._stream_type = StreamType::Masque;

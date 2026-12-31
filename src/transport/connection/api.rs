@@ -419,13 +419,33 @@ impl Connection {
 
     /// Whether [`Self::queue_fec_frame`] still accepts a frame.
     pub(crate) fn can_queue_fec_frame(&self) -> bool {
-        self.queued_fec_frames < Self::MAX_QUEUED_FEC_FRAMES
+        self.fec_frame_costs.len() < Self::MAX_QUEUED_FEC_FRAMES
     }
 
     /// Queue one FEC frame ahead of all application DATAGRAMs, behind earlier
     /// FEC frames. Returns `false` when the frame was dropped.
+    #[cfg(test)]
     pub(crate) fn queue_fec_frame(&mut self, header: &[u8], body: &[u8]) -> bool {
-        let position = self.queued_fec_frames;
+        self.insert_fec_frame(header, body, 0)
+    }
+
+    /// Pay for one FEC frame from the wire budget and queue it. Nothing is paid for a frame
+    /// that finds no place. What the packet does not need in the end is paid back.
+    pub(crate) fn queue_paid_fec_frame(&mut self, header: &[u8], body: &[u8]) -> bool {
+        // First byte and longest packet number, then frame type and length.
+        const HEADER_LEN: usize = 1 + crate::transport::packet::MAX_PKT_NUM_LEN + 2 + 2;
+        let cost = HEADER_LEN
+            + self.dcid.as_ref().len()
+            + header.len()
+            + body.len()
+            + self.tag_reserve_1rtt();
+        self.can_queue_fec_frame()
+            && self.try_spend_wire_repair(cost as u64)
+            && self.insert_fec_frame(header, body, cost as u32)
+    }
+
+    fn insert_fec_frame(&mut self, header: &[u8], body: &[u8], cost: u32) -> bool {
+        let position = self.fec_frame_costs.len();
         if !self.can_queue_fec_frame() {
             return false;
         }
@@ -436,14 +456,16 @@ impl Connection {
             DatagramSendEntry { data, class: DatagramClass::Fec }
         };
         self.dgram_send_queue.insert(position, entry);
-        self.queued_fec_frames += 1;
+        self.fec_frame_costs.push_back(cost);
         true
     }
 
     /// Drop all unsent FEC frames and return how many there were.
     pub(crate) fn discard_queued_fec_frames(&mut self) -> usize {
-        self.dgram_send_queue.drain(..self.queued_fec_frames);
-        std::mem::take(&mut self.queued_fec_frames)
+        let costs = std::mem::take(&mut self.fec_frame_costs);
+        self.dgram_send_queue.drain(..costs.len());
+        self.refund_wire_repair(costs.iter().map(|&cost| u64::from(cost)).sum());
+        costs.len()
     }
 
     pub(super) fn enqueue_received_fec_frame(&mut self, data: &[u8]) {
@@ -538,7 +560,7 @@ impl Connection {
     }
     fn is_dgram_send_queue_full(&self) -> bool {
         let lim = self.config.dgram_send_max_queue_len;
-        lim > 0 && self.dgram_send_queue.len() - self.queued_fec_frames >= lim
+        lim > 0 && self.dgram_send_queue.len() - self.fec_frame_costs.len() >= lim
     }
     /// Bounded spare-buffer list size per direction; larger backlogs drain
     /// through the queue itself, extra buffers are dropped.
