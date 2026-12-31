@@ -1,9 +1,9 @@
 // Local development: the running stack in one foreground command, browser tests and the disk cleanup.
-import { existsSync, realpathSync, rmSync, statfsSync, watch } from "node:fs";
+import { existsSync, realpathSync, rmSync, watch } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve, sep } from "node:path";
 import { CheckFailure, expectNoArguments, UsageError } from "./errors.js";
-import { acquireHeavyLock, runHeavy } from "./heavy.js";
+import { acquireHeavyLock, freeSpace, runHeavy, spaceProblem } from "./heavy.js";
 import { OwnedProcess, startServer, temporaryDirectory, wasInterrupted } from "./product.js";
 import { REPO_ROOT } from "./repo.js";
 import { buildInterface, INTERFACES, isInterface } from "./ui-build.js";
@@ -136,7 +136,6 @@ export async function runBrowserTests(args) {
 
 // ---- disk cleanup ----
 
-const MINIMUM_FREE = 10_000_000_000;
 const MANIFESTS = ["Cargo.toml", "apps/dioxus/Cargo.toml", "apps/tauri/src-tauri/Cargo.toml", "scripts/tests/fuzz/Cargo.toml"];
 
 /** Directories in which Cargo keeps the output of every workspace of this checkout. */
@@ -172,25 +171,26 @@ function acquireCargoLocks(outputs) {
 /** @param {string[]} args */
 export async function runClean(args) {
   expectNoArguments(args);
-  const free = () => {
-    const { bavail, bsize } = statfsSync(REPO_ROOT);
-    return bavail * bsize;
-  };
   /** @param {number} bytes */
   const gigabytes = (bytes) => `${(bytes / 1e9).toFixed(2)} GB`;
-  if (free() >= MINIMUM_FREE) {
-    console.log(`Nothing to clean: ${gigabytes(free())} free`);
-    return;
-  }
+  const isEnough = () => {
+    const free = freeSpace();
+    if (spaceProblem(free)) return false;
+    console.log(`Nothing to clean: ${gigabytes(free)} free`);
+    return true;
+  };
+  if (isEnough()) return;
   acquireHeavyLock();
+  // Another project may have made room meanwhile.
+  if (isEnough()) return;
   const outputs = cargoOutputs();
   requireOwned(REPO_ROOT, outputs);
   acquireCargoLocks(outputs);
   for (const path of outputs) {
-    const before = free();
+    const before = freeSpace();
     rmSync(path, { recursive: true, force: true });
-    console.log(`${new Date().toISOString()} deleted ${path}: ${gigabytes(free() - before)} freed`);
+    console.log(`${new Date().toISOString()} deleted ${path}: ${gigabytes(freeSpace() - before)} freed`);
   }
-  if (free() < MINIMUM_FREE) throw new CheckFailure([`only ${gigabytes(free())} free after the cleanup, ${gigabytes(MINIMUM_FREE)} needed`]);
-  console.log(`${gigabytes(free())} free`);
+  if (spaceProblem(freeSpace())) throw new CheckFailure([`only ${gigabytes(freeSpace())} free after the cleanup, the rest is not build output of this checkout`]);
+  console.log(`${gigabytes(freeSpace())} free`);
 }

@@ -12,7 +12,7 @@ export const LOCK_PATH = join(homedir(), ".cache", "heavy-build.lock");
 const HELD = "QF_HEAVY_LOCK_HELD";
 /** Nobody waits longer than this. The caller then does other work or uses another machine. */
 const MAXIMUM_WAIT_MS = 10 * 60_000;
-const MINIMUM_FREE_BYTES = 10_000_000_000;
+export const MINIMUM_FREE_BYTES = 10_000_000_000;
 
 /**
  * Wait a limited time for the machine-wide lock. The kernel releases it when this process ends, even after a crash.
@@ -51,11 +51,20 @@ export function acquireHeavyLock(path = LOCK_PATH, maximumWait = MAXIMUM_WAIT_MS
   throw busy();
 }
 
+/** Exact bytes that this user can still write on the volume of the checkout. */
+export function freeSpace() {
+  const { bavail, bsize } = statfsSync(REPO_ROOT);
+  return bavail * bsize;
+}
+
+/** What to do when `free` bytes are not enough, or nothing. At exactly the limit there is nothing to do. @param {number} free */
+export const spaceProblem = (free, minimum = MINIMUM_FREE_BYTES) =>
+  (free < minimum ? `only ${(free / 1e9).toFixed(2)} GB free, ${(minimum / 1e9).toFixed(1)} GB needed: run bun scripts/qf.js clean` : null);
+
 /** Stop before work that writes artifacts would fill the disk. Limit from AGENTS.md section 21. */
 export function requireFreeSpace(minimum = MINIMUM_FREE_BYTES) {
-  const { bavail, bsize } = statfsSync(REPO_ROOT);
-  const free = bavail * bsize;
-  if (free < minimum) throw new CheckFailure([`only ${(free / 1e9).toFixed(1)} GB free, ${(minimum / 1e9).toFixed(1)} GB needed: run cargo clean --release first, then cargo clean if that is not enough`]);
+  const problem = spaceProblem(freeSpace(), minimum);
+  if (problem) throw new CheckFailure([problem]);
 }
 
 /** @param {string[]} command */
@@ -111,6 +120,8 @@ export async function runHeavy(command, { cwd = REPO_ROOT, env = {}, benchmark =
     if (output) console.error(output.trimEnd());
     throw new CheckFailure([`${command.join(" ")} exited with ${child.signalCode ?? exitCode}`]);
   }
-  if (shared) requireFreeSpace(space);
+  // The result of this command stays valid. Only the next one has to wait for room.
+  const problem = shared ? spaceProblem(freeSpace(), space) : null;
+  if (problem) console.warn(`Before the next step: ${problem}`);
   return output;
 }
