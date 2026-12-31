@@ -29,6 +29,8 @@ pub fn Views() -> Element {
         if views.last().is_some_and(|view| view.tab == tab) {
             return;
         }
+        // Only the last view fades out, however fast the tabs change.
+        views.retain(|view| !view.leaving);
         for view in views.iter_mut() {
             view.leaving = true;
         }
@@ -41,6 +43,8 @@ pub fn Views() -> Element {
                     key: "{view.id}",
                     class: "absolute inset-0 flex flex-col",
                     class: if view.leaving { "qf-leave-fade" } else { "qf-enter-fade" },
+                    // It can be seen for a moment, but no longer used.
+                    inert: view.leaving.then_some("true"),
                     // Animations inside of the view arrive here as well.
                     onanimationend: move |event| {
                         if view.leaving && event.animation_name() == "qf-fade-out" {

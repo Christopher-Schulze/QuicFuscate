@@ -134,7 +134,7 @@ impl Plot {
         self.samples
             .iter()
             .enumerate()
-            .filter(|(index, _)| (last - index) % step == 0)
+            .filter(|(index, _)| (last - index).is_multiple_of(step))
             .map(position)
             .collect()
     }
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(plot.scale, 10.0);
         let (down, up) = (plot.points(|sample| sample.0), plot.points(|sample| sample.1));
         assert_eq!(down, up);
-        let Some(Some((x, y))) = down.last() else { panic!("the newest sample is drawn") };
+        let (x, y) = down.last().copied().flatten().unwrap_or_default();
         // The labels stand at 6 (10 Mbit/s), 56 (5) and 106 (0).
         assert!((x - 80.0).abs() < 1e-9 && (y - 56.0).abs() < 1e-6, "{x} {y}");
     }

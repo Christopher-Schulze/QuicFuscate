@@ -42,6 +42,27 @@ test("navigation switches views", async ({ page }) => {
   await expect(createButton(page)).toBeVisible();
 });
 
+test("fast switching never leaves an old view that can be used", async ({ page }) => {
+  await page.goto("/");
+  await waitForHydration(page);
+  const views = await page.evaluate(async () => {
+    const seen: [all: number, usable: number][] = [];
+    const buttons = [...document.querySelectorAll<HTMLElement>('nav[aria-label="Primary"] button')];
+    for (const index of [1, 0, 2, 0, 3, 0]) {
+      buttons[index].click();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const stage = [...document.querySelectorAll("main .absolute.inset-0.flex.flex-col")];
+      seen.push([stage.length, stage.filter((view) => !view.closest("[inert]")).length]);
+    }
+    return seen;
+  });
+  for (const [all, usable] of views) {
+    expect(all).toBeLessThanOrEqual(2);
+    expect(usable).toBe(1);
+  }
+});
+
 test("create tunnel manually (browser mode)", async ({ page }) => {
   await page.goto("/");
   await waitForHydration(page);
