@@ -21,38 +21,71 @@ pub const DEFAULT_GLOBAL_RATE_LIMIT_PPS: u64 = 50_000;
 /// This must leave headroom above normal tunnel packet rates so the abuse
 /// control cannot manufacture transport loss under legitimate throughput.
 pub const DEFAULT_PER_SOURCE_RATE_LIMIT_PPS: u64 = 10_000;
+#[cfg(any(test, feature = "rate_limiter"))]
 const MAX_BLACKLIST_CA_BUNDLE_BYTES: u64 = 1024 * 1024;
 /// Absolute maximum feed and serialized-cache body size.
+#[cfg(any(test, feature = "rate_limiter"))]
 pub const MAX_BLACKLIST_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Absolute maximum number of unique blocked addresses retained per feed.
+#[cfg(any(test, feature = "rate_limiter"))]
 pub const MAX_BLACKLIST_ENTRIES: usize = 250_000;
 /// Absolute maximum TTL for an externally synchronized address.
+#[cfg(any(test, feature = "rate_limiter"))]
 pub const MAX_BLACKLIST_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Absolute maximum interval between external synchronization attempts.
+#[cfg(any(test, feature = "rate_limiter"))]
 pub const MAX_BLACKLIST_SYNC_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Absolute maximum HTTPS request duration.
+#[cfg(any(test, feature = "rate_limiter"))]
 pub const MAX_BLACKLIST_REQUEST_TIMEOUT_SECS: u64 = 300;
 
 mod auth_policy;
+#[cfg(any(test, feature = "rate_limiter"))]
 mod blacklist;
+#[cfg(any(test, feature = "rate_limiter"))]
 mod ddos_policy;
+#[cfg(any(test, feature = "rate_limiter"))]
 mod geoip;
 mod rate_limit;
 pub use auth_policy::AuthPolicyConfig;
 pub(crate) use auth_policy::{
     AuthAdmission, AuthAttempt, AuthCompletion, AuthRateLimiter, AuthTerminal,
 };
+#[cfg(any(test, feature = "rate_limiter"))]
 pub use blacklist::BlacklistSync;
 #[cfg(test)]
 use blacklist::{current_epoch_secs, publish_blacklist_feed, BlacklistCache};
+#[cfg(any(test, feature = "rate_limiter"))]
 pub(crate) use blacklist::{BlacklistError, BlacklistSyncControl};
+#[cfg(any(test, feature = "rate_limiter"))]
 pub use ddos_policy::{DdosPolicyConfig, DdosTransition, EwmaAnomalyDetector};
-pub use geoip::{GeoIpBlocker, GeoIpConfig, GeoIpError, GeoIpLookupError, GeoIpStatus};
+#[cfg(any(test, feature = "rate_limiter"))]
+pub use geoip::{GeoIpBlocker, GeoIpConfig, GeoIpError, GeoIpLookupError};
 #[cfg(feature = "rate_limiter")]
 pub use rate_limit::load_rate_limit_config_from_env;
 #[cfg(test)]
 use rate_limit::TokenBucket;
 pub use rate_limit::{ConnectionLimiter, RateLimitConfig, RateLimiter};
+
+/// Actual GeoIP activation state exposed by runtime status and metrics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GeoIpStatus {
+    Disabled = 0,
+    Active = 1,
+    Failed = 2,
+}
+
+impl GeoIpStatus {
+    /// Stable status label for logs, JSON, and Prometheus labels.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Active => "active",
+            Self::Failed => "failed",
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Global rate limiter - server-wide PPS cap across ALL IPs.

@@ -1413,6 +1413,7 @@ impl AdminHttpHandler for ServerAdminHttpRuntimeHandler {
 
     fn handle_metrics_json(&self) -> AdminResponse {
         use std::sync::atomic::Ordering;
+        #[cfg_attr(not(feature = "rate_limiter"), allow(unused_mut))]
         let mut metrics = serde_json::json!({
                 "quicfuscate_up": u8::from(self.core.metrics().lifecycle_phase().is_up()),
                 "quicfuscate_lifecycle_phase": self.core.metrics().lifecycle_phase().as_str(),

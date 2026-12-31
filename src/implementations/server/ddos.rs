@@ -3,8 +3,11 @@
 use crate::crypto::hkdf::hmac_sha256;
 use crate::secret::SecretBytes;
 use crate::time_source::{ProtocolClock, WallClockError};
+#[cfg(any(test, feature = "rate_limiter"))]
 use crate::transport::packet::{append_retry_tag, format_header, parse_header, Header};
-use crate::transport::{PacketType, MAX_CONN_ID_LEN};
+#[cfg(any(test, feature = "rate_limiter"))]
+use crate::transport::PacketType;
+use crate::transport::MAX_CONN_ID_LEN;
 use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -54,10 +57,12 @@ impl fmt::Display for RetryTokenError {
     }
 }
 
+#[cfg(any(test, feature = "rate_limiter"))]
 pub(crate) struct RetryIssue {
     pub(crate) packet: Vec<u8>,
 }
 
+#[cfg(any(test, feature = "rate_limiter"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DdosDropReason {
     GlobalLimit,
@@ -68,6 +73,7 @@ pub(crate) enum DdosDropReason {
     InvalidRetry,
 }
 
+#[cfg(any(test, feature = "rate_limiter"))]
 pub(crate) enum IncomingDatagramAdmission {
     Allow,
     RetryValidated,
@@ -82,6 +88,7 @@ pub(crate) struct RetryTokenManager {
 }
 
 impl RetryTokenManager {
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn new_with_clock(
         lifetime: Duration,
         clock: &ProtocolClock,
@@ -98,6 +105,7 @@ impl RetryTokenManager {
         token.starts_with(RETRY_TOKEN_MAGIC)
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn issue_for_initial(
         &self,
         packet: &[u8],
@@ -153,6 +161,7 @@ impl RetryTokenManager {
         self.validate_at(token, source_ip, current_dcid, now_secs)
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     fn seal(
         &self,
         source_ip: IpAddr,

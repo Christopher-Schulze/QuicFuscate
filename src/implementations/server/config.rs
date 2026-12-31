@@ -689,6 +689,7 @@ fn parse_auth_policy_env_u64(name: &str, default: u64) -> Result<u64, String> {
     }
 }
 
+#[cfg(any(test, feature = "rate_limiter"))]
 fn parse_policy_env_bool(name: &str, default: bool) -> Result<bool, String> {
     match std::env::var(name) {
         Ok(raw) if raw.trim() == "1" || raw.trim().eq_ignore_ascii_case("true") => Ok(true),

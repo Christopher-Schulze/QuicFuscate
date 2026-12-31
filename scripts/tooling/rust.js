@@ -319,6 +319,8 @@ export async function runRustLint(args) {
   await runHeavy(["cargo", "clippy", "--locked", "--workspace", "--all-targets", ...features, "--", "-D", "warnings"]);
   // Test helpers can hide a mistake that only the shipped build has, so the product is checked without them as well.
   await runHeavy(["cargo", "clippy", "--locked", "-p", PRODUCT, "--", "-D", "warnings"]);
+  // The opposite end: code of a feature that is switched off must not be left over.
+  if (args[0] === "all-features") await runHeavy(["cargo", "clippy", "--locked", "-p", PRODUCT, "--no-default-features", "--", "-D", "warnings"]);
   await runHeavy(["cargo", "fmt", "--all", "--manifest-path", INTERFACE_MANIFEST, "--", "--check"]);
   await runHeavy(["cargo", "clippy", "--locked", "--manifest-path", INTERFACE_MANIFEST, "--workspace", "--all-targets", "--", "-D", "warnings"]);
 }

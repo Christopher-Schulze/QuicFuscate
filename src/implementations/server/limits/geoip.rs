@@ -1,3 +1,4 @@
+use super::GeoIpStatus;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -11,9 +12,8 @@ use std::path::PathBuf;
 // server must not silently continue with an inactive policy.
 //
 // `maxminddb` is an optional dependency (pulled in by the `server` feature).
-// The pure configuration/status/error types below stay compiled in every
-// build so the config schema and status surface never change shape. Only the
-// live reader backend is feature-gated: `GeoIpBlocker::try_new` on a build
+// This module belongs to the `rate_limiter` feature. Only the live reader
+// backend needs `maxminddb` in addition: `GeoIpBlocker::try_new` on a build
 // without `maxminddb` fails closed (`BackendUnavailable`) when a database
 // path is configured, and stays a disabled no-op blocker otherwise.
 // ---------------------------------------------------------------------------
@@ -48,26 +48,6 @@ impl GeoIpConfig {
     /// Whether both a database path and at least one blocked country are configured.
     pub fn is_enabled(&self) -> bool {
         self.db_path.is_some() && !self.blocked_countries.is_empty()
-    }
-}
-
-/// Actual GeoIP activation state exposed by runtime status and metrics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum GeoIpStatus {
-    Disabled = 0,
-    Active = 1,
-    Failed = 2,
-}
-
-impl GeoIpStatus {
-    /// Stable status label for logs, JSON, and Prometheus labels.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Active => "active",
-            Self::Failed => "failed",
-        }
     }
 }
 

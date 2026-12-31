@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+#[cfg(any(test, feature = "rate_limiter"))]
 use std::time::Duration;
 
 use super::isolation::{UplinkDrop, UplinkRoute};
@@ -629,6 +630,7 @@ impl Metrics {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn configure_blacklist_sync(&self, enabled: bool, interval: Duration) {
         self.blacklist_sync_enabled.store(u64::from(enabled), Ordering::Release);
         self.blacklist_sync_interval_secs.store(interval.as_secs(), Ordering::Release);
@@ -638,6 +640,7 @@ impl Metrics {
         );
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_blacklist_sync_event(&self, event: BlacklistSyncEvent) {
         let counter = match event {
             BlacklistSyncEvent::Started => &self.blacklist_sync_started,
@@ -683,11 +686,13 @@ impl Metrics {
         }
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_blacklist_sync_success(&self, count: usize) {
         self.blacklist_sync_active_entries.store(count as u64, Ordering::Release);
         self.record_blacklist_sync_event(BlacklistSyncEvent::Succeeded);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_blacklist_cache_loaded(&self, count: usize) {
         self.blacklist_sync_active_entries.store(count as u64, Ordering::Release);
         self.record_blacklist_sync_event(BlacklistSyncEvent::CacheLoaded);
@@ -713,6 +718,7 @@ impl Metrics {
         self.private_upgrade_activated.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_ddos_sample(
         &self,
         pps: u64,
@@ -734,14 +740,17 @@ impl Metrics {
         }
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_ddos_retry_issued(&self) {
         self.ddos_retry_issued.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_ddos_retry_validated(&self) {
         self.ddos_retry_validated.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn set_geoip_status(
         &self,
         status: crate::implementations::server::limits::GeoIpStatus,
@@ -761,18 +770,22 @@ impl Metrics {
         }
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_geoip_lookup(&self) {
         self.geoip_lookups.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_geoip_blocked(&self) {
         self.geoip_blocked.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_geoip_lookup_error(&self) {
         self.geoip_lookup_errors.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(any(test, feature = "rate_limiter"))]
     pub(crate) fn record_ddos_drop(
         &self,
         reason: crate::implementations::server::ddos::DdosDropReason,
