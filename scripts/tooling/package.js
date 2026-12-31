@@ -4,10 +4,10 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CheckFailure, expectNoArguments, UsageError } from "./errors.js";
-import { runHeavy } from "./heavy.js";
 import { checkReleaseVersion } from "./release.js";
 import { REPO_ROOT } from "./repo.js";
 import { verifySha256 } from "./tools.js";
+import { buildInterface } from "./ui-build.js";
 
 const ADMIN_ASSETS = join(REPO_ROOT, "assets/web-admin");
 const OUTPUT = join(REPO_ROOT, "scripts/out");
@@ -62,10 +62,7 @@ export function publishDirectory(source, destination) {
 /** @param {string[]} args */
 export async function runPackageAdmin(args) {
   expectNoArguments(args);
-  const app = join(REPO_ROOT, "apps/svelte-admin");
-  await runHeavy([process.execPath, "install", "--frozen-lockfile", "--no-progress"]);
-  await runHeavy([process.execPath, "run", "build"], { cwd: app });
-  publishDirectory(join(app, "build"), ADMIN_ASSETS);
+  publishDirectory(await buildInterface("admin", { release: true }), ADMIN_ASSETS);
   console.log(ADMIN_ASSETS);
 }
 

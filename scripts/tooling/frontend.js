@@ -1,17 +1,11 @@
-// Type checks and unit tests of both Svelte apps and the shared UI, the same way locally and on the hosted runner.
-import { join } from "node:path";
-import { expectNoArguments } from "./errors.js";
-import { runHeavy } from "./heavy.js";
-import { REPO_ROOT } from "./repo.js";
-
-const STEPS = [
-  ["apps/svelte-admin", "check"], ["apps/svelte-admin", "test:unit"],
-  ["apps/svelte-desktop", "check"], ["apps/svelte-desktop", "test:unit"],
-  ["packages/ui", "test"],
-];
+// Both interfaces built and tested in the browser, the same way locally and on the hosted runner.
+import { runBrowserTests } from "./dev.js";
+import { UsageError } from "./errors.js";
+import { buildInterface, INTERFACES } from "./ui-build.js";
 
 /** @param {string[]} args */
 export async function runFrontendTests(args) {
-  expectNoArguments(args);
-  for (const [directory, script] of STEPS) await runHeavy([process.execPath, "run", script], { cwd: join(REPO_ROOT, directory) });
+  const [mode] = args;
+  if (args.length > 1 || (mode && mode !== "release")) throw new UsageError("Usage: bun scripts/qf.js test frontend [release]");
+  for (const app of INTERFACES) await runBrowserTests([app, `--build=${await buildInterface(app, { release: mode === "release" })}`]);
 }

@@ -13,7 +13,7 @@ test("runs a lane only when one of its inputs changed", () => {
   for (const path of ["src/core/connection.rs", "crates/qf-fec/Cargo.toml", "config/quicfuscate.toml", "Cargo.lock", "Cargo.toml", "scripts/tooling/rust.js", "scripts/tests/rust/rt-interface.rs"]) {
     expect(selectLanes(["docs/MAP.md", path])).toEqual({ rust: true, frontend: false });
   }
-  for (const path of ["apps/svelte-admin/src/app.css", "packages/ui/index.ts", "scripts/tests/frontend/shared-ui/unit/setup.ts", "bun.lock"]) {
+  for (const path of ["scripts/tests/frontend/desktop/e2e/app.pw.ts", "scripts/tooling/ui-build.js", "assets/logo/QuicFuscate_clean.png", "bun.lock"]) {
     expect(selectLanes([path])).toEqual({ rust: false, frontend: true });
   }
 });
@@ -67,7 +67,11 @@ test("every file a frontend imports from elsewhere selects the frontends", () =>
 });
 
 test("every area of the repository is assigned on purpose", () => {
-  const unassigned = gitPaths(REPO_ROOT, ["ls-files"]).filter((path) => selectLanes([path]).rust && selectLanes([path]).frontend);
+  // Rust checks and browser tests both cover the interfaces.
+  const interfaces = /^(?:apps\/dioxus|crates\/qf-ui-contracts)\//;
+  const paths = gitPaths(REPO_ROOT, ["ls-files"]);
+  expect(paths.filter((path) => interfaces.test(path) && !(selectLanes([path]).rust && selectLanes([path]).frontend))).toEqual([]);
+  const unassigned = paths.filter((path) => !interfaces.test(path) && selectLanes([path]).rust && selectLanes([path]).frontend);
   expect(unassigned.filter((path) => /^(?:src|crates|apps|packages|docs)\//.test(path))).toEqual([]);
 });
 

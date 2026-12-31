@@ -18,15 +18,15 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-const ABOUT = "apps/svelte-admin/src/lib/components/views/AboutView.svelte";
+const ABOUT = "apps/dioxus/admin/src/views/mod.rs";
 
 function writeVersions() {
   write("Cargo.toml", '[workspace.package]\nversion = "1.2.3"\n');
   write("apps/tauri/src-tauri/Cargo.toml", '[package]\nversion = "1.2.3"\n');
-  for (const path of ["package.json", "apps/svelte-admin/package.json", "apps/svelte-desktop/package.json", "apps/tauri/package.json", "apps/tauri/src-tauri/tauri.conf.json"]) {
+  for (const path of ["package.json", "apps/tauri/package.json", "apps/tauri/src-tauri/tauri.conf.json"]) {
     write(path, '{ "version": "1.2.3" }');
   }
-  for (const app of ["svelte-admin", "svelte-desktop"]) write(`apps/${app}/src/lib/components/views/AboutView.svelte`, "<p>{__RELEASE_VERSION__}</p>");
+  for (const path of [ABOUT, "apps/dioxus/desktop/src/views/about.rs"]) write(path, 'format!("v{VERSION}")');
 }
 
 test("accepts one version everywhere and its tag", () => {
@@ -39,8 +39,8 @@ test.each([
   ["package drift", "apps/tauri/package.json", '{ "version": "1.2.2" }', "apps/tauri/package.json: version 1.2.2, expected 1.2.3"],
   ["desktop crate drift", "apps/tauri/src-tauri/Cargo.toml", '[package]\nversion = "1.2.4"\n', "Cargo.toml: version 1.2.4, expected 1.2.3"],
   ["invalid version", "Cargo.toml", '[workspace.package]\nversion = "1.2"\n', "invalid product version 1.2"],
-  ["fixed version in a view", ABOUT, '{__RELEASE_VERSION__ ?? "v0.2.0"}', "must show __RELEASE_VERSION__"],
-  ["view without version", ABOUT, "<p>About</p>", "must show __RELEASE_VERSION__"],
+  ["fixed version in a view", ABOUT, 'format!("v{VERSION}"); "v0.2.0"', "must show qf_ui_contracts::VERSION"],
+  ["view without version", ABOUT, "About", "must show qf_ui_contracts::VERSION"],
 ])("rejects %s", (_name, path, text, expected) => {
   writeVersions();
   write(path, text);

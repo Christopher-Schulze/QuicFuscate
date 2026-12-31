@@ -14,7 +14,7 @@
 
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
 - [ ] `cargo test --features rust-tests` passes
-- [ ] Frontend changes: `bun run check` and `bun run test:unit` pass in the touched app
+- [ ] Frontend changes: `bun scripts/qf.js test interface` and `bun scripts/qf.js test frontend` pass
 - [ ] No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `dbg!` or `println!` in runtime code
 - [ ] `docs/DOCUMENTATION.md` matches changed flags, environment variables, config or behavior
 - [ ] `docs/MAP.md` matches changed architecture or wiring

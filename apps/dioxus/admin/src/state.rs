@@ -76,8 +76,11 @@ pub fn use_polling<Read: Future<Output = ()> + 'static>(
 /// Ask the server about itself. The views show whether it answers.
 pub async fn read_status() -> Result<Status, ApiError> {
     let answer = api::get::<Status>("/api/status").await;
-    if let Ok(status) = &answer {
-        update(&STATUS, Some(status.clone()));
+    match &answer {
+        Ok(status) => update(&STATUS, Some(status.clone())),
+        // Old numbers of a server that no longer answers would look like a running one.
+        Err(error) if error.is_temporary() => update(&STATUS, None),
+        Err(_) => {}
     }
     answer
 }

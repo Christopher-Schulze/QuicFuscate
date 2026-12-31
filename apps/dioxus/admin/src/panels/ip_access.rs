@@ -38,6 +38,8 @@ pub fn IpAccessPanel() -> Element {
     let mut clients = use_signal(|| None::<Vec<Client>>);
     let mut blocked = use_signal(|| None::<Vec<String>>);
     let mut changes = use_signal(HashMap::<String, Change>::new);
+    // Counts on with every change, so an answer from before a change is recognized.
+    let mut edition = use_signal(|| 0_u32);
     let mut leaving = use_signal(Vec::<String>::new);
     let read_clients = move || async move {
         match api::get::<Vec<Client>>("/api/clients").await {
@@ -49,7 +51,12 @@ pub fn IpAccessPanel() -> Element {
         }
     };
     let read_blocked = move || async move {
-        match api::get::<BlockedAddresses>("/api/blocked").await {
+        let asked = *edition.peek();
+        let answer = api::get::<BlockedAddresses>("/api/blocked").await;
+        if asked != *edition.peek() {
+            return;
+        }
+        match answer {
             Ok(answer) => blocked.set(Some(with_changes(answer.ips, &changes.peek()))),
             Err(error) => {
                 report(&error);
@@ -80,6 +87,7 @@ pub fn IpAccessPanel() -> Element {
                 }
             }
             changes.write().remove(&address);
+            *edition.write() += 1;
             read_blocked().await;
         });
     });

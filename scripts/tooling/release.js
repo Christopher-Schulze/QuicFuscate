@@ -8,11 +8,12 @@ import { REPO_ROOT } from "./repo.js";
 
 const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const TAURI_CONFIG = "apps/tauri/src-tauri/tauri.conf.json";
-const PACKAGES = ["package.json", "apps/svelte-admin/package.json", "apps/svelte-desktop/package.json", "apps/tauri/package.json", TAURI_CONFIG];
-const VERSION_VIEWS = ["apps/svelte-desktop/src/lib/components/views/AboutView.svelte", "apps/svelte-admin/src/lib/components/views/AboutView.svelte"];
+const PACKAGES = ["package.json", "apps/tauri/package.json", TAURI_CONFIG];
+/** Both show the version of the product, which `qf-ui-contracts` takes from the workspace. */
+const VERSION_VIEWS = ["apps/dioxus/desktop/src/views/about.rs", "apps/dioxus/admin/src/views/mod.rs"];
 
 /** Bytes of all files in the production build. */
-const BUNDLE_BUDGETS = { "apps/svelte-admin/build": 4_500_000, "apps/svelte-desktop/build": 4_500_000 };
+const BUNDLE_BUDGETS = { "target/ui/release/admin": 4_500_000, "target/ui/release/desktop": 4_500_000 };
 
 /** Every updater platform is required. A missing one would leave those users without updates. */
 const UPDATER_BUNDLES = { "darwin-aarch64": ".app.tar.gz", "linux-x86_64": ".AppImage", "windows-x86_64": ".msi" };
@@ -49,7 +50,7 @@ export function checkReleaseVersion(root, tag) {
   for (const [path, actual] of owners) if (actual !== version) problems.push(`${path}: version ${actual}, expected ${version}`);
   for (const path of VERSION_VIEWS) {
     const text = read(path);
-    if (/["'`]v?\d+\.\d+\.\d+/.test(text) || !text.includes("__RELEASE_VERSION__")) problems.push(`${path}: must show __RELEASE_VERSION__, not a fixed version`);
+    if (/["'`]v?\d+\.\d+\.\d+/.test(text) || !/\{VERSION\}/.test(text)) problems.push(`${path}: must show qf_ui_contracts::VERSION, not a fixed version`);
   }
   if (tag !== undefined && tag !== `v${version}`) problems.push(`release tag ${tag} does not match product version ${version}`);
   return { problems, version };

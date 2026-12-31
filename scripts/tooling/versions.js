@@ -43,13 +43,8 @@ export function checkVersions(root) {
   if (!readFileSync(join(root, "rust-toolchain.toml"), "utf8").includes(`channel = "${versions.RUST_TOOLCHAIN}"`)) {
     problems.push(`rust-toolchain.toml: channel is not ${versions.RUST_TOOLCHAIN}`);
   }
-  for (const app of ["svelte-admin", "svelte-desktop"]) {
-    const manifest = JSON.parse(readFileSync(join(root, "apps", app, "package.json"), "utf8"));
-    const playwright = manifest.devDependencies["@playwright/test"];
-    if (playwright !== versions.PLAYWRIGHT_VERSION) {
-      problems.push(`apps/${app}/package.json: Playwright ${playwright}, expected ${versions.PLAYWRIGHT_VERSION}`);
-    }
-  }
+  const playwright = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).devDependencies["@playwright/test"];
+  if (playwright !== versions.PLAYWRIGHT_VERSION) problems.push(`package.json: Playwright ${playwright}, expected ${versions.PLAYWRIGHT_VERSION}`);
   if (Bun.version !== versions.BUN_VERSION) problems.push(`running Bun ${Bun.version}, expected ${versions.BUN_VERSION}`);
   return problems;
 }

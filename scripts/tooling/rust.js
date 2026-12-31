@@ -210,7 +210,7 @@ async function runIntegrations({ product }, selected) {
 /** @param {string[]} command */
 async function runCargoTests(command) {
   // The desktop host embeds the built frontend. Its tests need the folder, not the content.
-  if (command === DESKTOP_TESTS) mkdirSync(join(REPO_ROOT, "apps/svelte-desktop/build"), { recursive: true });
+  if (command === DESKTOP_TESTS) mkdirSync(join(REPO_ROOT, "target/ui/release/desktop"), { recursive: true });
   if (command !== WORKSPACE_TESTS) {
     await runHeavy(command);
     return;

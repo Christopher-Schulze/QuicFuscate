@@ -12,8 +12,8 @@ const USAGE = "Usage: bun scripts/qf.js parity capture <desktop | admin> <build 
 const NOW = new Date("2025-01-01T12:00:00Z");
 /** Divides every polling interval of the interfaces. */
 const CLOCK_STEP = 50;
-/** Where the browser is installed, and the size of the window. */
-const APPS = { desktop: { folder: "apps/svelte-desktop", width: 900, height: 670 }, admin: { folder: "apps/svelte-admin", width: 900, height: 937 } };
+/** The size of the window. */
+const APPS = { desktop: { width: 900, height: 670 }, admin: { width: 900, height: 937 } };
 
 /**
  * The Mac application shows its pages in WebKit, which blurs backgrounds under the prefixed name as well. The minifier of
@@ -25,12 +25,22 @@ export const likeWebKit = (styles) => styles.replace(/\{[^{}]*\}/g, (rule) => {
   return value === undefined || /[{;\s]backdrop-filter:/.test(rule) ? rule : rule.replace("{", `{backdrop-filter:${value};`);
 });
 
-/** Serves a finished build, with the start page for every unknown path. @param {string} directory @param {number} [port] */
-export function serve(directory, port = 0) {
+/** The server only accepts requests from its own origin. @param {Request} request @param {string} target */
+function forward(request, target) {
+  const headers = new Headers(request.headers);
+  headers.delete("host");
+  headers.set("origin", new URL(target).origin);
+  return fetch(target, { method: request.method, headers, body: request.body, redirect: "manual" });
+}
+
+/** Serves a finished build, with the start page for every unknown path. @param {string} directory @param {number} [port] @param {string} [server] gets every request below /api */
+export function serve(directory, port = 0, server) {
   return Bun.serve({
     port, hostname: "127.0.0.1",
     async fetch(request) {
-      const path = join(directory, decodeURIComponent(new URL(request.url).pathname));
+      const { pathname, search } = new URL(request.url);
+      if (server && pathname.startsWith("/api/")) return forward(request, `${server}${pathname}${search}`);
+      const path = join(directory, decodeURIComponent(pathname));
       const file = Bun.file(path);
       if (path.startsWith(directory) && !path.endsWith("/") && await file.exists()) {
         return path.endsWith(".css") ? new Response(likeWebKit(await file.text()), { headers: { "Content-Type": "text/css" } }) : new Response(file);
@@ -40,8 +50,8 @@ export function serve(directory, port = 0) {
   });
 }
 
-/** @param {keyof typeof APPS} app @returns {typeof import("playwright-core")} */
-const playwright = (app) => createRequire(join(REPO_ROOT, APPS[app].folder, "package.json"))("@playwright/test");
+/** @returns {typeof import("playwright-core")} */
+const playwright = () => createRequire(join(REPO_ROOT, "package.json"))("@playwright/test");
 
 /**
  * Images are decoded in the background, so take the first picture that repeats. The browser may also scale an image from
@@ -76,7 +86,7 @@ async function capture(app, build, output, only) {
   if (unknown.length > 0) throw new UsageError(`unknown cases: ${unknown.join(", ")}`);
   const server = serve(directory);
   // Drawn by the processor: graphics hardware rounds blurred backgrounds differently from run to run.
-  const browser = await playwright(app).chromium.launch({ channel: "chromium", args: ["--disable-gpu", "--disable-smooth-scrolling"] });
+  const browser = await playwright().chromium.launch({ channel: "chromium", args: ["--disable-gpu", "--disable-smooth-scrolling"] });
   try {
     for (const each of CASES) {
       const { name, options = {}, steps } = each;

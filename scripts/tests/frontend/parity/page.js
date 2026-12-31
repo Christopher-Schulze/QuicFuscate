@@ -72,15 +72,23 @@ export function prepareAdmin(server) {
   const reply = (/** @type {number} */ status, /** @type {unknown} */ body) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "X-CSRF-Token": "test" } });
   const original = window.fetch.bind(window);
+  // Lets a test change the server and see what it was asked.
+  /** @type {{ server: typeof server, calls: [string, any][], isReleased: boolean }} */
+  const control = { server, calls: [], isReleased: false };
+  /** @type {any} */ (window).testServer = control;
   window.fetch = Object.assign(async (/** @type {RequestInfo | URL} */ input, /** @type {RequestInit | undefined} */ init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (!url.pathname.startsWith("/api/")) return original(input, init);
     const method = (input instanceof Request ? input.method : init?.method) ?? "GET";
     const call = `${method} ${url.pathname}`;
-    if (server.pending.includes(call)) return new Promise(() => {});
+    const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? "");
+    control.calls.push([call, body ? JSON.parse(body) : null]);
+    const known = structuredClone(server.data[url.pathname] ?? null);
+    // A request that was pending when it arrived stays so until a test releases it.
+    if (server.pending.includes(call)) while (!control.isReleased) await new Promise((resolve) => setTimeout(resolve, 20));
     const error = server.errors[call];
     if (error) return reply(error[0], { success: false, message: error[1] });
-    let data = server.data[url.pathname] ?? null;
+    let data = known;
     if (url.pathname === "/api/status") {
       const status = /** @type {{ bytes_in: number, bytes_out: number }} */ (data);
       const moved = (/** @type {number} */ perSecond) => Math.round(perSecond * (Date.now() - start) / 1000);

@@ -9,7 +9,7 @@ import { checkVersions } from "./versions.js";
 function problemsAfter(before, after) {
   const root = mkdtempSync(join(tmpdir(), "qf-versions-"));
   try {
-    for (const path of ["config/tool-versions.env", ".github/workflows", "rust-toolchain.toml", "apps/svelte-admin/package.json", "apps/svelte-desktop/package.json"]) {
+    for (const path of ["config/tool-versions.env", ".github/workflows", "rust-toolchain.toml", "package.json"]) {
       cpSync(join(REPO_ROOT, path), join(root, path), { recursive: true });
     }
     const workflow = join(root, ".github/workflows/ci.yml");

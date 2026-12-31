@@ -1,15 +1,14 @@
-// The admin interface in a real browser on the real server: `e2e server`. It needs QF_BINARY or target/debug, and the
-// interface built with `ui admin`.
+// The admin interface in a real browser on the real server: `e2e server`. It needs the server
+// in QF_BINARY or target/debug.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { startServer, temporaryDirectory } from "../../tooling/product.js";
 import { REPO_ROOT } from "../../tooling/repo.js";
 
 /** @type {typeof import("playwright-core")} */
-const { chromium } = createRequire(join(REPO_ROOT, "apps/svelte-admin/package.json"))("@playwright/test");
-const INTERFACE = join(REPO_ROOT, "target/ui/debug/admin");
+const { chromium } = createRequire(join(REPO_ROOT, "package.json"))("@playwright/test");
 const [FIRST, SECOND] = [crypto.randomUUID(), crypto.randomUUID()];
 
 /** @type {ReturnType<typeof temporaryDirectory>} */
@@ -24,10 +23,11 @@ let page;
 const problems = [];
 
 beforeAll(async () => {
-  if (!existsSync(join(INTERFACE, "index.html"))) throw new Error("build the interface first: bun scripts/qf.js ui admin");
+  const { QF_UI_BUILD: webRoot } = process.env;
+  if (!webRoot) throw new Error("start this test with: bun scripts/qf.js e2e server");
   process.env.QF_BINARY ??= join(REPO_ROOT, "target/debug", process.platform === "win32" ? "quicfuscate.exe" : "quicfuscate");
   directory = temporaryDirectory();
-  server = await startServer(directory.path, { webRoot: INTERFACE, password: FIRST });
+  server = await startServer(directory.path, { webRoot, password: FIRST });
   browser = await chromium.launch({ channel: "chromium" });
   page = await browser.newPage({ viewport: { width: 900, height: 937 } });
   page.on("pageerror", (error) => problems.push(error.message));

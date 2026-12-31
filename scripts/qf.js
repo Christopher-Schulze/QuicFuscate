@@ -43,7 +43,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/netns.js")).runTunnelTests(args),
   },
   e2e: {
-    summary: "Run the browser tests of `admin` or `desktop`, options go to Playwright",
+    summary: "Run the browser tests of `admin` or `desktop`, options go to Playwright. `server` uses a real server",
     run: async (args) => (await import("./tooling/dev.js")).runBrowserTests(args),
   },
   ui: {
@@ -87,7 +87,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/source-rules.js")).runSourceCheck(args),
   },
   "check bundles": {
-    summary: "Check the size budget of the built frontends",
+    summary: "Check the size budget of both release interfaces",
     run: async (args) => (await import("./tooling/release.js")).runBundleCheck(args),
   },
   bench: {
@@ -139,7 +139,7 @@ const COMMANDS = {
     run: (args) => import("./tooling/measure.js").then(({ runMeasured }) => runMeasured(args)),
   },
   "test frontend": {
-    summary: "Type-check and unit-test both Svelte apps and the shared UI",
+    summary: "Build both interfaces and run their browser tests, optionally as `release`",
     run: async (args) => (await import("./tooling/frontend.js")).runFrontendTests(args),
   },
   "check types": {
