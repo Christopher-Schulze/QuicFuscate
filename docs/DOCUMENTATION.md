@@ -2317,6 +2317,7 @@ This gives no VPN reconnect speedup today.
 | Server, Linux | io_uring worker, then GSO runs, then single sends | `recvmmsg` with GRO, optional shards |
 
 - One flush sends at most 64 datagrams per connection. A batch call also takes at most 64.
+- The Linux server answers a receive burst once per client and sends up to 32 packets read from the TUN device together. A client that logs in, leaves or changes its address is answered at once.
 - GSO is used for consecutive datagrams of equal size to one target. The last one may be shorter. If the kernel rejects GSO, the packets go out one by one.
 - A batch result is checked against the prepared count and length. After a partial or invalid result the batch is not sent again, because that could duplicate packets.
 - `QUICFUSCATE_RX_SHARDS` sets the number of server receive shards on Linux. `0`, the default, means the CPU count, at most 4. Other systems use one loop.

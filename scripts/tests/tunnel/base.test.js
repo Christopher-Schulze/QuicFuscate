@@ -70,3 +70,16 @@ test("a second server cannot take over the firewall, and maintenance removes wha
   expect(tables).toContain("table inet foreign");
   expect(tables).not.toContain("quicfuscate");
 }));
+
+// Servers with more than one core split their clients over several receive sockets by default.
+test("a server with several receive shards carries both directions", () => withNetwork(async (net) => {
+  const { server, client, vpn } = await net.tunnel({ server: { env: { QUICFUSCATE_RX_SHARDS: "3" } } });
+  expect(vpn.process.output).toContain("server RX sharding active: 3 dataplane shards");
+  const [serverTunnel, clientTunnel] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
+  await server.serve([serverTunnel]);
+  await client.serve([clientTunnel]);
+  await client.tcp(serverTunnel, 5_000_000, 30_000);
+  await server.tcp(clientTunnel, 5_000_000, 30_000);
+  expect((await client.udp(serverTunnel, { count: 500, rate: 500, size: 1000 })).loss).toBeLessThan(0.02);
+  expect((await client.ping(serverTunnel, 20)).medianMs).toBeLessThan(20);
+}));

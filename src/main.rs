@@ -427,8 +427,11 @@ async fn flush_connected_outgoing(
     let mut gso_ok = linux_udp_gso_capable(fd);
     // A GSO segment must fit a single wire datagram — the kernel rejects
     // `gso_size > route_mtu - header` with EMSGSIZE. Probe the route MTU once
-    // per flush; fall back to the conservative Ethernet payload ceiling.
-    let gso_seg_cap = qf_transport_udp::udp_gso_segment_mtu(fd).unwrap_or(1472);
+    // per flush that has a run; fall back to the conservative Ethernet payload ceiling.
+    let gso_seg_cap = match spans.len() {
+        0 | 1 => 0,
+        _ => qf_transport_udp::udp_gso_segment_mtu(fd).unwrap_or(1472),
+    };
     let mut index = 0usize;
     while index < spans.len() {
         if gso_ok {

@@ -457,11 +457,6 @@ pub(super) fn flush_tun_downlink_queue(
         const SEND_WINDOW: usize = 65_535;
 
         let fd = socket.as_raw_fd();
-        // A GSO segment must fit one wire datagram — the kernel rejects
-        // `gso_size > route_mtu - header` with EMSGSIZE. The unconnected
-        // server socket rarely reports a route MTU, so the conservative
-        // Ethernet payload ceiling stands in when probing fails.
-        let gso_seg_cap = qf_transport_udp::udp_gso_segment_mtu(fd).unwrap_or(1472);
         let flat = &mut live_state.downlink_tx_flat;
         let staging = &mut live_state.downlink_tx_staging;
         if flat.len() < TX_FLAT_BYTES {
@@ -535,7 +530,7 @@ pub(super) fn flush_tun_downlink_queue(
                         &sent[..n_staged],
                         i,
                         qf_transport_udp::UDP_GSO_MAX_PAYLOAD,
-                        gso_seg_cap,
+                        super::live_auth::SERVER_GSO_SEGMENT_MAX,
                     )
                 } {
                     if !pending.is_empty() {
@@ -1055,8 +1050,7 @@ fn process_server_tun_packet(
     live_state: &mut LiveServerState,
     tun_ctx: &ServerTunContext,
     packet: crate::interface::TunPacket,
-    out: &mut [u8],
-    socket: &UdpSocket,
+    direct_send_targets: &mut DirectSendTargets,
     metrics: &Metrics,
 ) -> Result<(), DataPlaneFault> {
     let Some(tun) = tun_ctx.server_tun.as_ref() else {
@@ -1096,7 +1090,6 @@ fn process_server_tun_packet(
     // - `&mut live_state` stays usable while the guard is held.
     let sessions = Arc::clone(&live_state.domain.shared.sessions);
     let sessions = sessions.read();
-    let mut direct_send_targets = smallvec::SmallVec::<[SocketAddr; 4]>::new();
     // The frame stays owned until the first enqueue retains it; direct sends
     // never pay for retention and additional queued targets share the block
     // via an Arc bump instead of copying the frame again.
@@ -1115,14 +1108,37 @@ fn process_server_tun_packet(
             source_profile,
             &sessions,
             metrics,
-        )? {
+        )? && !direct_send_targets.contains(&target)
+        {
             direct_send_targets.push(target);
         }
     }
+    Ok(())
+}
 
-    drop(sessions);
-    flush_tun_downlink_queue(live_state, &direct_send_targets, out, socket, metrics)?;
-    drain_pending_tun_downlinks(live_state, out, socket, metrics)
+/// Clients that received frames of the current TUN wave and still have to send them.
+type DirectSendTargets = smallvec::SmallVec<[SocketAddr; 4]>;
+
+/// Reads one wave of frames and sends it. Equal packets for one client then leave in a single
+/// system call instead of one each.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn drain_server_tun_packets(
+    live_state: &mut LiveServerState,
+    tun_ctx: &ServerTunContext,
+    router: Option<&ShardRouter>,
+    ingress: &mut ServerTunIngress,
+    out: &mut [u8],
+    socket: &UdpSocket,
+    metrics: &Metrics,
+) -> Result<bool, DataPlaneFault> {
+    let mut targets = DirectSendTargets::new();
+    let more = read_server_tun_wave(live_state, tun_ctx, router, ingress, &mut targets, metrics);
+    // Frames read before a fault still leave.
+    flush_tun_downlink_queue(live_state, &targets, out, socket, metrics)?;
+    if router.is_none() {
+        drain_pending_tun_downlinks(live_state, out, socket, metrics)?;
+    }
+    more
 }
 
 /// Coordinator-side TUN packet handling under sharding: classification and
@@ -1313,14 +1329,12 @@ impl ServerTunIngress {
 /// descriptor (kernel queue buffers; `WouldBlock` clears readiness), while
 /// `Channel` consumes reader waves under the same frame-counted drain bound
 /// (32) with a parked `IntoIter` remainder.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn drain_server_tun_packets(
+fn read_server_tun_wave(
     live_state: &mut LiveServerState,
     tun_ctx: &ServerTunContext,
     router: Option<&ShardRouter>,
     ingress: &mut ServerTunIngress,
-    out: &mut [u8],
-    socket: &UdpSocket,
+    direct_send_targets: &mut DirectSendTargets,
     metrics: &Metrics,
 ) -> Result<bool, DataPlaneFault> {
     let reader_gone = |tun_ctx: &ServerTunContext| {
@@ -1337,7 +1351,9 @@ pub(super) fn drain_server_tun_packets(
     };
     let mut send_one = |packet: crate::interface::TunPacket| match router {
         Some(router) => route_server_tun_packet(live_state, tun_ctx, router, packet, metrics),
-        None => process_server_tun_packet(live_state, tun_ctx, packet, out, socket, metrics),
+        None => {
+            process_server_tun_packet(live_state, tun_ctx, packet, direct_send_targets, metrics)
+        }
     };
     let mut budget = 32usize;
 

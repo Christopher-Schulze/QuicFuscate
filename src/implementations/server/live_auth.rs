@@ -577,6 +577,8 @@ fn record_live_snapshot_bytes_in(
 pub struct LiveClientDatagramResult {
     pub auth_result: Option<(crate::transport::ConnectionId, bool)>,
     pub remove_auth_conn_id: Option<crate::transport::ConnectionId>,
+    /// The connection has not sent its answer yet. Its owner sends once for the whole receive burst.
+    pub flush_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -696,6 +698,11 @@ pub(in crate::implementations::server) fn plan_gso_run(
     }
     (end - start >= 2).then_some((end, seg as u16))
 }
+
+/// Largest GSO segment of the server: the UDP payload of an Ethernet frame. The kernel knows a path
+/// MTU only for connected sockets, the server socket is none, so asking it would always fail.
+#[cfg(target_os = "linux")]
+pub(super) const SERVER_GSO_SEGMENT_MAX: usize = 1472;
 
 /// Kernel-wide UDP GSO probe cached per process; `UDP_SEGMENT` support is a
 /// socket option uniform across UDP sockets on this host.
@@ -887,14 +894,6 @@ pub async fn flush_live_server_outgoing(
             use std::os::unix::io::AsRawFd;
             udp_gso_capable(socket.as_raw_fd())
         };
-        // Segment ceiling: GSO only pays when a segment still fits one wire
-        // datagram. The server socket is unconnected, so `IP_MTU` rarely
-        // reports a route — the conservative Ethernet payload ceiling stands.
-        #[cfg(target_os = "linux")]
-        let gso_seg_cap = {
-            use std::os::unix::io::AsRawFd;
-            qf_transport_udp::udp_gso_segment_mtu(socket.as_raw_fd()).unwrap_or(1472)
-        };
         while index < staging_spans.len() {
             if sent[index] {
                 index += 1;
@@ -907,7 +906,7 @@ pub async fn flush_live_server_outgoing(
                     &sent,
                     index,
                     qf_transport_udp::UDP_GSO_MAX_PAYLOAD,
-                    gso_seg_cap,
+                    SERVER_GSO_SEGMENT_MAX,
                 ) {
                     let run_start = staging_spans[index].1;
                     let run_end = staging_spans[end - 1].1 + staging_spans[end - 1].2;
@@ -1258,6 +1257,7 @@ pub(super) fn record_live_tun_fault(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn process_live_server_client_datagram(
     socket: &tokio::net::UdpSocket,
+    local_addr: SocketAddr,
     addr: SocketAddr,
     runtime_client: LiveClientRuntime<'_>,
     packet: &mut [u8],
@@ -1309,10 +1309,6 @@ pub(super) async fn process_live_server_client_datagram(
         stats.record_received(packet.len() as u64);
     }
 
-    let local_addr = socket.local_addr().map_err(|error| DataPlaneFault::TransportReceive {
-        component: "server local socket address".to_string(),
-        error: error.to_string(),
-    })?;
     match conn.recv_on_path_mut(packet, addr, local_addr) {
         Ok(_) => {}
         Err(error) => {
@@ -1724,6 +1720,16 @@ pub(super) async fn process_live_server_client_datagram(
         log::warn!("MASQUE relay response flush failed for {}: {:?}", addr, error);
     }
 
+    // An answer per datagram would be one system call per packet and no GSO run. Only a client
+    // that moves, logs in or leaves changes its place in the maps, so it is served at once.
+    if migration_from.is_none() && auth_result.is_none() && remove_auth_conn_id.is_none() {
+        return Ok(LiveClientDatagramResult {
+            auth_result,
+            remove_auth_conn_id,
+            flush_pending: true,
+        });
+    }
+
     flush_live_server_outgoing(
         socket,
         logical_addr,
@@ -1737,7 +1743,7 @@ pub(super) async fn process_live_server_client_datagram(
     )
     .await?;
 
-    Ok(LiveClientDatagramResult { auth_result, remove_auth_conn_id })
+    Ok(LiveClientDatagramResult { auth_result, remove_auth_conn_id, flush_pending: false })
 }
 
 #[cfg(all(test, target_os = "linux"))]

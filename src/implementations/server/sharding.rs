@@ -281,6 +281,7 @@ async fn handle_shard_message(
     msg: ShardMessage,
     out: &mut [u8],
     direct_sends: &mut smallvec::SmallVec<[SocketAddr; 8]>,
+    received: &mut ReceivedClients,
 ) -> Result<Option<DataPlaneFault>, &'static [u8]> {
     match msg {
         ShardMessage::Shutdown { reason } => return Err(reason),
@@ -313,7 +314,7 @@ async fn handle_shard_message(
         ShardMessage::Datagram { packet, from } => {
             let mut packet = packet;
             let len = packet.len();
-            return process_shard_datagram(state, ctx, &mut packet, len, from, out, true)
+            return process_shard_datagram(state, ctx, &mut packet, len, from, out, true, received)
                 .await
                 .map_err(|_| b"datagram processing terminated" as &'static [u8]);
         }
@@ -327,6 +328,7 @@ async fn handle_shard_message(
 /// migration reconcile and QKey-auth commit. Mirrors the legacy select arm
 /// in `run_loop`; forwarded datagrams keep full admission semantics, only
 /// the routing hop is skipped.
+#[allow(clippy::too_many_arguments)]
 async fn process_shard_datagram(
     state: &mut LiveServerState,
     ctx: &ShardWorkerCtx,
@@ -335,6 +337,7 @@ async fn process_shard_datagram(
     from: SocketAddr,
     out: &mut [u8],
     routed: bool,
+    received: &mut ReceivedClients,
 ) -> Result<Option<DataPlaneFault>, &'static str> {
     let metrics = &*ctx.metrics;
 
@@ -459,6 +462,7 @@ async fn process_shard_datagram(
 
     let datagram_result = match process_live_server_client_datagram(
         &ctx.socket,
+        ctx.local_addr,
         from,
         runtime_client,
         &mut datagram[..len],
@@ -483,6 +487,9 @@ async fn process_shard_datagram(
         Ok(result) => result,
         Err(fault) => return Ok(Some(fault)),
     };
+    if datagram_result.flush_pending {
+        note_received(received, from);
+    }
     if let Some(old_addr) = migration_from {
         state.reconcile_incoming_path_update(old_addr, from, ctx.local_addr, &ctx.accept_loop);
     }
@@ -528,11 +535,12 @@ pub(super) async fn run_shard_worker(
                         let metrics = &*ctx.metrics;
                         let mut ingress_bytes = 0u64;
                         let mut ingress_pkts = 0u64;
+                        let mut received = ReceivedClients::new();
                         for (mut datagram, len, from) in batch.drain(..) {
                             ingress_bytes += len as u64;
                             ingress_pkts += 1;
                             match process_shard_datagram(
-                                &mut state, &ctx, datagram.as_mut_slice(), len, from, &mut out[..], false,
+                                &mut state, &ctx, datagram.as_mut_slice(), len, from, &mut out[..], false, &mut received,
                             )
                             .await
                             {
@@ -549,6 +557,12 @@ pub(super) async fn run_shard_worker(
                             }
                             ingress_pool.push(datagram);
                         }
+                        if let Err(fault) = state
+                            .flush_received_clients(&mut received, &ctx.socket, &mut out[..], metrics)
+                            .await
+                        {
+                            fatal.get_or_insert(fault);
+                        }
                         crate::telemetry!(crate::telemetry::BYTES_RECEIVED.inc_by(ingress_bytes));
                         metrics.record_ingress_batch(ingress_bytes, ingress_pkts);
                     }
@@ -561,6 +575,7 @@ pub(super) async fn run_shard_worker(
                 match msg {
                     Some(msg) => {
                         let mut direct_sends = smallvec::SmallVec::<[SocketAddr; 8]>::new();
+                        let mut received = ReceivedClients::new();
                         let mut messages = smallvec::SmallVec::<[ShardMessage; SHARD_MESSAGE_DRAIN_CAP]>::new();
                         messages.push(msg);
                         for _ in 1..SHARD_MESSAGE_DRAIN_CAP {
@@ -571,7 +586,7 @@ pub(super) async fn run_shard_worker(
                         }
                         for msg in messages {
                             match handle_shard_message(
-                                &mut state, &mut ctx, msg, &mut out[..], &mut direct_sends,
+                                &mut state, &mut ctx, msg, &mut out[..], &mut direct_sends, &mut received,
                             )
                             .await
                             {
@@ -588,6 +603,12 @@ pub(super) async fn run_shard_worker(
                             if closing || fatal.is_some() {
                                 break;
                             }
+                        }
+                        if let Err(fault) = state
+                            .flush_received_clients(&mut received, &ctx.socket, &mut out[..], &ctx.metrics)
+                            .await
+                        {
+                            fatal = Some(fault);
                         }
                         if !direct_sends.is_empty() {
                             if let Err(fault) = flush_tun_downlink_queue(

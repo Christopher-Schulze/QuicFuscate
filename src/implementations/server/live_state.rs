@@ -450,6 +450,16 @@ pub(super) fn remove_session_from_domain(
 }
 
 /// Whether a background task left a DNS answer or a relay response for this client.
+/// Clients of one receive burst that still have to send, with the number of their datagrams.
+pub(super) type ReceivedClients = smallvec::SmallVec<[(SocketAddr, u32); 8]>;
+
+pub(super) fn note_received(received: &mut ReceivedClients, addr: SocketAddr) {
+    match received.iter_mut().find(|(known, _)| *known == addr) {
+        Some((_, datagrams)) => *datagrams += 1,
+        None => received.push((addr, 1)),
+    }
+}
+
 pub(super) fn has_queued_egress(connection: &QuicFuscateConnection) -> bool {
     connection
         .masque_downlink_queue()
@@ -1037,23 +1047,24 @@ impl LiveServerState {
     }
 
     /// Move everything queued for one client onto the socket.
+    /// Returns the number of sent packets.
     async fn flush_client_egress(
         &mut self,
         addr: SocketAddr,
         socket: &tokio::net::UdpSocket,
         out: &mut [u8],
         metrics: &Metrics,
-    ) -> Result<(), qf_engine_types::DataPlaneFault> {
+    ) -> Result<u64, qf_engine_types::DataPlaneFault> {
         let client_snapshots = Arc::clone(self.domain.client_snapshots());
         let session_stats = self.domain.session_stats_by_remote(addr);
         let session_id = self.domain.session_id_by_remote(addr);
         let uring_worker = self.uring_worker.clone();
-        let Some(conn) = self.get_mut(&addr) else { return Ok(()) };
+        let Some(conn) = self.get_mut(&addr) else { return Ok(0) };
         drain_masque_downlink_responses(conn, addr, metrics);
         if let Err(error) = conn.flush_masque_relay_responses() {
             log::warn!("MASQUE relay response flush failed for {}: {:?}", addr, error);
         }
-        flush_live_server_outgoing(
+        let (_, packets) = flush_live_server_outgoing(
             socket,
             addr,
             conn,
@@ -1065,6 +1076,26 @@ impl LiveServerState {
             uring_worker.as_deref(),
         )
         .await?;
+        Ok(packets)
+    }
+
+    /// Send what a receive burst left to answer, once per client that took part in it.
+    pub(super) async fn flush_received_clients(
+        &mut self,
+        received: &mut ReceivedClients,
+        socket: &tokio::net::UdpSocket,
+        out: &mut [u8],
+        metrics: &Metrics,
+    ) -> Result<(), qf_engine_types::DataPlaneFault> {
+        for (addr, datagrams) in received.drain(..) {
+            // Each datagram may release a full send burst, as if it had been answered alone.
+            for _ in 0..datagrams {
+                let sent = self.flush_client_egress(addr, socket, out, metrics).await?;
+                if sent < crate::transport::UDP_DATAGRAM_BURST_LIMIT as u64 {
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 

@@ -317,6 +317,29 @@ async fn a_failing_client_does_not_end_the_housekeeping_flush() {
 }
 
 #[tokio::test]
+async fn a_receive_burst_is_answered_once_per_client() {
+    use crate::implementations::server::live_state::{note_received, ReceivedClients};
+    let (mut live_state, socket, failing_addr, healthy_peer) =
+        live_state_with_one_failing_client().await;
+    let healthy_addr = healthy_peer.local_addr().unwrap();
+    let metrics = Metrics::new();
+    let mut received = ReceivedClients::new();
+    for addr in [failing_addr, healthy_addr, healthy_addr, failing_addr, healthy_addr] {
+        note_received(&mut received, addr);
+    }
+    assert_eq!(received[..], [(failing_addr, 2), (healthy_addr, 3)]);
+    // A client that left during the burst is no fault.
+    note_received(&mut received, "127.0.0.1:9".parse().unwrap());
+
+    live_state
+        .flush_received_clients(&mut received, &socket, &mut [0u8; 1460], &metrics)
+        .await
+        .expect("one client's error must not become a server fault");
+    assert!(received.is_empty(), "nobody is served twice");
+    assert_only_the_failing_client_closed(&live_state, &metrics, failing_addr, &healthy_peer).await;
+}
+
+#[tokio::test]
 async fn a_failing_client_does_not_end_the_downlink_flush() {
     let (mut live_state, socket, failing_addr, healthy_peer) =
         live_state_with_one_failing_client().await;

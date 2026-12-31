@@ -277,6 +277,7 @@ impl ServerRuntime {
                                 Arc::clone(&runtime_parts.live_state.revocation_manager);
                             let mut ingress_bytes = 0u64;
                             let mut ingress_pkts = 0u64;
+                            let mut received = ReceivedClients::new();
                             'batch: for (mut datagram, len, from) in batch.drain(..) {
                                 // Process each drained datagram through the same
                                 // serial stateful path as before (TODO-901 step 1:
@@ -403,6 +404,7 @@ impl ServerRuntime {
 
                             let datagram_result = match process_live_server_client_datagram(
                                 &socket,
+                                local_addr,
                                 from,
                                 runtime_client,
                                 &mut datagram[..len],
@@ -428,6 +430,9 @@ impl ServerRuntime {
                                     break 'batch;
                                 }
                             };
+                            if datagram_result.flush_pending {
+                                note_received(&mut received, from);
+                            }
                             if let Some(old_addr) = migration_from {
                                 runtime_parts.live_state.reconcile_incoming_path_update(
                                     old_addr,
@@ -446,6 +451,13 @@ impl ServerRuntime {
                                 } // 'one
                                 ingress_pool.push(datagram);
                             } // 'batch
+                            if let Err(fault) = runtime_parts
+                                .live_state
+                                .flush_received_clients(&mut received, &socket, &mut out[..], &metrics)
+                                .await
+                            {
+                                runtime_fault.get_or_insert(fault);
+                            }
                             // Flush the burst's ingress counters in one atomic
                             // update per counter instead of four per packet
                             // (TODO-921).

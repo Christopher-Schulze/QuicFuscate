@@ -22,6 +22,10 @@ export const COMPARISONS = {
     "repair off": { args: ["--fec-mode", "off"] },
     "repair auto": { args: ["--fec-mode", "auto"] },
   },
+  ring: {
+    "io_uring on": {},
+    "io_uring off": { env: { QUICFUSCATE_IO_URING: "0" } },
+  },
   congestion: Object.fromEntries(["reno", "cubic", "bbr2", "bbr3"].map((name) => [name, { args: ["--cc-algorithm", name] }])),
 };
 /** Lost packets out of a hundred that arrive at the client. */
