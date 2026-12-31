@@ -61,7 +61,7 @@ impl qf_transport_types::TransportPolicyTarget for Connection {
     }
 
     fn ack_eliciting_threshold(&self) -> u64 {
-        self.ack_eliciting_threshold()
+        self.config.ack_eliciting_threshold
     }
 
     fn set_ack_eliciting_threshold(&mut self, threshold: u64) {

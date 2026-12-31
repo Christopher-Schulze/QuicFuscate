@@ -300,4 +300,6 @@ export async function runRustLint(args) {
   await runHeavy(["cargo", "fmt", "--all", "--", "--check"]);
   const features = args[0] === "all-features" ? ["--all-features"] : ["--features", "rust-tests"];
   await runHeavy(["cargo", "clippy", "--locked", "--workspace", "--all-targets", ...features, "--", "-D", "warnings"]);
+  // Test helpers can hide a mistake that only the shipped build has, so the product is checked without them as well.
+  await runHeavy(["cargo", "clippy", "--locked", "-p", PRODUCT, "--", "-D", "warnings"]);
 }
