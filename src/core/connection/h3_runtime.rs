@@ -931,7 +931,7 @@ impl QuicFuscateConnection {
             return Err(Self::buffer_too_short());
         }
         let h3 = self.h3_conn.as_mut().ok_or(crate::error::ConnectionError::Done)?;
-        match h3.send_masque_datagram(&mut self.conn, stream_id, payload) {
+        match h3.send_masque_opaque(&mut self.conn, stream_id, payload) {
             Ok(()) => Ok(()),
             Err(crate::transport::h3::Error::DgramQueueFull) => {
                 Err(crate::error::ConnectionError::DgramQueueFull)
@@ -1132,7 +1132,7 @@ impl QuicFuscateConnection {
                 continue;
             }
             let h3 = self.h3_conn.as_mut().ok_or(crate::error::ConnectionError::Done)?;
-            match h3.send_masque_datagram(&mut self.conn, binding.stream_id, &payload) {
+            match h3.send_masque_opaque(&mut self.conn, binding.stream_id, &payload) {
                 Ok(()) => {
                     sent = sent.saturating_add(1);
                     if masque_trace_enabled() {
@@ -1155,7 +1155,15 @@ impl QuicFuscateConnection {
                     }
                     break;
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    // The next hop searches for its path MTU with datagrams that do not fit through
+                    // this one. A proxy drops them (RFC 9298, section 5), the others still leave.
+                    debug!(
+                        "relay response of {} bytes dropped on flow {flow_id}: {error}",
+                        payload.len()
+                    );
+                    recycle(payload);
+                }
             }
         }
         Ok(sent)

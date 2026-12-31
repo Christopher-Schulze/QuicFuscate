@@ -342,13 +342,40 @@ impl Connection {
         stream_id: u64,
         udp_payload: &[u8],
     ) -> Result<(), Error> {
+        // TODO-1011: classify the inner payload so bulk-class packets skip
+        // FEC framing; ambiguous payloads stay protected (super::masque_classify).
+        let class = super::masque_classify::classify_tunneled_payload(udp_payload);
+        self.send_masque_payload(conn, stream_id, udp_payload, class)
+    }
+
+    /// Sends a UDP payload that is no IP packet, such as a QUIC packet for the next hop. Two of a
+    /// thousand encrypted packets look like bulk IP traffic. Judged by their bytes they would
+    /// lose their protection and trade places with their neighbors.
+    pub fn send_masque_opaque(
+        &mut self,
+        conn: &mut super::super::super::Connection,
+        stream_id: u64,
+        udp_payload: &[u8],
+    ) -> Result<(), Error> {
+        self.send_masque_payload(
+            conn,
+            stream_id,
+            udp_payload,
+            crate::transport::DatagramClass::Protected,
+        )
+    }
+
+    fn send_masque_payload(
+        &mut self,
+        conn: &mut super::super::super::Connection,
+        stream_id: u64,
+        udp_payload: &[u8],
+        class: crate::transport::DatagramClass,
+    ) -> Result<(), Error> {
         let flow_id = *self.masque_flow.get(&stream_id).unwrap_or(&0);
         let mut prefix = [0u8; 8];
         let prefix_len = qf_transport_pn::varint::write_varint(flow_id, &mut prefix)
             .map_err(|_| Error::InternalError)?;
-        // TODO-1011: classify the inner payload so bulk-class packets skip
-        // FEC framing; ambiguous payloads stay protected (super::masque_classify).
-        let class = super::masque_classify::classify_tunneled_payload(udp_payload);
         conn.dgram_send_parts_classified(&prefix[..prefix_len], udp_payload, class).map_err(|e| {
             match e {
                 crate::error::ConnectionError::DgramQueueFull => Error::DgramQueueFull,

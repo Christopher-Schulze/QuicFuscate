@@ -946,6 +946,73 @@ fn peer_connect_ip_flow_active_ignores_relay_flows() {
     assert!(connection.peer_connect_ip_flow_active());
 }
 
+/// A connection that relays to a next hop on flow 1, with these answers waiting.
+fn relay_with_responses(responses: Vec<Vec<u8>>) -> QuicFuscateConnection {
+    let mut connection = test_connection();
+    *connection.conn = crate::transport::connection::bench_paired_1rtt_connections().client;
+    connection.h3_conn = Some(
+        crate::transport::h3::Connection::with_transport(
+            &mut connection.conn,
+            &crate::transport::h3::Config::new().unwrap(),
+        )
+        .unwrap(),
+    );
+    connection.masque_peer_flows.insert(
+        1,
+        MasqueFlowBinding {
+            stream_id: 4,
+            target: Some(MasqueUdpTarget::parse_authority("relay.example:443").unwrap()),
+            purpose: MasqueFlowPurpose::NextHopUdp,
+            generation: Some(7),
+            circuit_id: Some([1; 16]),
+            hop_budget: Some(1),
+            accepted: true,
+            control_sent: false,
+        },
+    );
+    let mut queue = MasqueRelayResponseQueue::new(8, 200_000);
+    for response in responses {
+        queue.enqueue(1, response).unwrap();
+    }
+    connection.set_masque_relay_response_queue(Arc::new(std::sync::Mutex::new(queue)));
+    connection
+}
+
+/// The next hop looks for its path MTU with datagrams that are too large for this one.
+#[test]
+fn an_oversized_relay_response_does_not_hold_back_the_others() {
+    let lengths = [100, 60_000, 200, 60_000, 300];
+    let mut connection = relay_with_responses(lengths.map(|length| vec![7; length]).to_vec());
+    let before = connection.conn.dgram_send_queue_len();
+
+    assert_eq!(connection.flush_masque_relay_responses().unwrap(), 3);
+    assert_eq!(connection.conn.dgram_send_queue_len() - before, 3);
+    assert!(connection.masque_relay_response_queue().unwrap().lock().unwrap().is_empty());
+}
+
+/// An encrypted packet for the next hop can start like an IP packet with bulk data.
+#[test]
+fn a_relayed_packet_is_protected_whatever_its_bytes_look_like() {
+    let mut lookalike = vec![0u8; 600];
+    lookalike[0] = 0x45;
+    lookalike[9] = 17;
+    lookalike[24..26].copy_from_slice(&580u16.to_be_bytes());
+    let mut connection = relay_with_responses(vec![lookalike.clone()]);
+    connection.flush_masque_relay_responses().unwrap();
+    // As an IP packet of a tunnel the same bytes are bulk data.
+    let h3 = connection.h3_conn.as_mut().unwrap();
+    h3.send_masque_datagram(&mut connection.conn, 4, &lookalike).unwrap();
+
+    let mut wire = [0u8; 1500];
+    let mut bulk = Vec::new();
+    while let Ok((length, info)) = connection.conn.send(&mut wire) {
+        if length > 600 {
+            bulk.push(info.bulk_only);
+        }
+    }
+    assert_eq!(bulk, [false, true]);
+}
+
 /// A queued FEC packet must survive a failed write instead of being silently discarded.
 ///
 /// The send path previously popped the packet before `write_to()` could fail, so an

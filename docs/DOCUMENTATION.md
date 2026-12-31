@@ -1823,6 +1823,7 @@ Blocklists, GeoIP and rate limits come first. Version negotiation is left to the
 ### Relay Behavior
 
 - Each source address and port gets its own UDP socket to the cover host. Packets pass unchanged in both directions.
+- A relay drops an answer that does not fit into the path to the client, for example a path MTU probe of the next hop. The others still leave.
 - A relay ends after 30 s without traffic. At most 512 run at once and 32 packets per sender wait; the rest is dropped.
 - `quicfuscate_probe_relay_sessions_total` counts them.
 
@@ -2528,6 +2529,7 @@ Inner protocols that retransmit need no FEC while a link loses little. MASQUE pa
 | TCP with more than 128 payload bytes, without SYN, FIN or RST | Bulk |
 | UDP with more than 384 payload bytes, not port 53 | Bulk |
 | Everything else, including ICMP, fragments and IPv6 with extension headers | Protected |
+| QUIC packets for the next hop of a circuit, whatever their bytes look like | Protected |
 
 A QUIC packet that carries only bulk data is sent without FEC until the measured loss reaches 2%, and again below 1%. In between it is protected like everything else. CUBIC, which Windows, macOS, Android and most Linux systems use, takes every loss for congestion. A download through the tunnel fell from 11 to 3 Mbit/s at 3% loss and to 1 Mbit/s at 10%, with protection it keeps about 11 and 7 Mbit/s. Large UDP packets are bulk even if their protocol does not retransmit. The class is not visible on the wire.
 
