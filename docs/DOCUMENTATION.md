@@ -78,7 +78,7 @@ Source code decides. If this document and the code disagree, the document is wro
 | Adaptive FEC | `active` | `auto` or `off`; needs support on both ends in the stealth modes, see "FEC Operations Guide" |
 | Server-side IP header normalization | `active` | decoded client traffic only |
 | Multi-hop MASQUE circuits | `experimental` | one to three hops |
-| ECH on the outer hop | `experimental` | CLI circuit client only |
+| ECH on the outer hop | `experimental` | circuits and outer hop, CLI, engine and desktop |
 | Domain fronting, HTTP/3 Server Push cover, ECH GREASE, AF_XDP, standalone XOR layer | `removed` | |
 
 ## Runtime Complexity Layer Model
@@ -1790,12 +1790,14 @@ ECH hides the SNI of the first TLS connection of a circuit or of the outer hop. 
 
 Conditions, all required:
 
-1. The standalone client runs with a `[circuit]` or with `connection.outer_hop = "masque"`.
+1. The CLI client, the engine or the desktop app connects with a `[circuit]` or with `connection.outer_hop = "masque"`.
 2. DoH works. The client asks for the `HTTPS` record of the entry hop, up to 3 times with 250 ms between tries.
 3. The record contains an `ech` parameter.
 4. The persona allows ECH. Only Chrome and Edge do. Firefox and Safari personas send no ECH.
 
 The HTTPS record is read as RFC 9460 demands. Only records of the hop name count, or of a name that it is an alias for (CNAME and AliasMode, up to three further questions). The record with the lowest priority wins, those without HTTP/3 come last, and records with an unknown mandatory parameter are skipped. A response that breaks a rule anywhere supplies nothing.
+
+The key is looked up before every connection, before a kill switch can block the resolver, and for at most 4 seconds. A key whose TTL has not passed needs no lookup. If a lookup fails, the last known key of this process stays in use: a hop that no longer accepts it refuses the handshake, while a dial without it would show the name. A hop that answers without a key is dialed without ECH.
 
 If a condition fails, the client dials without ECH and logs the reason. A list that rustls rejects fails the dial. ECH GREASE is not sent.
 
@@ -1803,8 +1805,7 @@ The key exchange uses `crates/qf-hpke`, a pure Rust HPKE provider: X25519, P-256
 
 Known limits (TODO-1081):
 
-- The embedded engine and the desktop app do not look up ECH.
-- The result is not refreshed. Reconnects reuse the first answer.
+- A running connection keeps its key. A standby circuit gets its own.
 - The log line "ECH offered" appears before the persona check, so it does not prove that ECH was used.
 - The QuicFuscate server does not terminate ECH.
 

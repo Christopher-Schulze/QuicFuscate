@@ -13,92 +13,183 @@
 
 use qf_dns::https_record::{build_https_query, read_https_answer, HttpsAnswer, HttpsService};
 use qf_engine_types::EngineConfig;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bounded retry for the DoH HTTPS-record lookup — covers transient resolver
 /// or network failures at startup without delaying the dial path.
 const ECH_LOOKUP_ATTEMPTS: usize = 3;
 /// Further questions if the records are found under another name.
 const ECH_ALIAS_LOOKUPS: usize = 3;
+/// Longest time that a lookup may delay a dial.
+const ECH_LOOKUP_LIMIT: Duration = Duration::from_secs(4);
 const ECH_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-/// Resolve the outer hop's `HTTPS` record via DoH and attach an advertised
-/// `ech` SvcParam to that hop's runtime config.
+/// A key that a hop offered. The keys outlive the engine, because the desktop app builds a new one
+/// for every connection.
+struct KnownKey {
+    hostname: String,
+    key: Vec<u8>,
+    valid_until: Instant,
+}
+
+/// More hops than one configuration can name.
+const KNOWN_KEYS_MAX: usize = 16;
+
+/// Known keys, the latest last.
+#[derive(Default)]
+struct KnownKeys(Vec<KnownKey>);
+
+static KNOWN_KEYS: parking_lot::Mutex<KnownKeys> = parking_lot::Mutex::new(KnownKeys(Vec::new()));
+
+impl KnownKeys {
+    fn find(&self, hostname: &str) -> Option<&KnownKey> {
+        self.0.iter().find(|known| known.hostname.eq_ignore_ascii_case(hostname))
+    }
+
+    fn forget(&mut self, hostname: &str) {
+        self.0.retain(|known| !known.hostname.eq_ignore_ascii_case(hostname));
+    }
+
+    /// Takes in what a lookup found and returns the key to dial with.
+    fn learn(&mut self, hostname: &str, lookup: KeyLookup, now: Instant) -> Option<Vec<u8>> {
+        match lookup {
+            KeyLookup::Found { key, ttl } => {
+                log::info!(
+                    "ECH offered to shared outer hop '{hostname}' ({} bytes, valid for {} s)",
+                    key.len(),
+                    ttl.as_secs()
+                );
+                self.forget(hostname);
+                if self.0.len() == KNOWN_KEYS_MAX {
+                    self.0.remove(0);
+                }
+                self.0.push(KnownKey {
+                    hostname: hostname.to_string(),
+                    key: key.clone(),
+                    valid_until: now + ttl,
+                });
+                Some(key)
+            }
+            KeyLookup::NotOffered => {
+                log::info!("ECH: '{hostname}' offers no key; dialing without ECH");
+                self.forget(hostname);
+                None
+            }
+            KeyLookup::Failed(error) => {
+                let known = self.find(hostname).map(|known| known.key.clone());
+                match known {
+                    Some(_) => log::warn!(
+                        "ECH: lookup for '{hostname}' failed ({error}); using the last known key"
+                    ),
+                    None => log::info!(
+                        "ECH: lookup for '{hostname}' failed ({error}); dialing without ECH"
+                    ),
+                }
+                known
+            }
+        }
+    }
+}
+
+/// What a lookup found out about the ECH key of a hop.
+#[derive(Debug)]
+enum KeyLookup {
+    Found {
+        key: Vec<u8>,
+        ttl: Duration,
+    },
+    /// The hop offers none. This is an answer, not a failure.
+    NotOffered,
+    Failed(String),
+}
+
+/// Make sure that the outer hop of `config` has the ECH key of its DNS `HTTPS` record.
 ///
-/// Fail-soft by design: a missing DoH provider, an unreachable resolver, or a
-/// record without `ech` leaves the hop dialing a normal ClientHello. Only a
-/// syntactically real ECHConfigList is injected — the rustls `EchConfig`
-/// validation in the TLS provider then decides whether it is usable.
-pub async fn resolve_outer_hop_ech(config: &mut EngineConfig) {
-    let Some(hostname) = outer_hop_hostname(config) else {
-        return;
+/// Call this before a kill switch closes the way to the resolver. A key that is still valid needs no
+/// lookup. If the lookup fails, the last known key stays: a hop that no longer accepts it refuses the
+/// handshake, while a dial without a key would show the name of the hop to every observer. A hop
+/// that never offered a key is dialed with a normal ClientHello.
+///
+/// Blocks for at most [`ECH_LOOKUP_LIMIT`].
+pub fn refresh_outer_hop_ech(config: &mut EngineConfig) {
+    let Some(hostname) = outer_hop_hostname(config) else { return };
+    let now = Instant::now();
+    let valid = KNOWN_KEYS
+        .lock()
+        .find(&hostname)
+        .filter(|known| now < known.valid_until)
+        .map(|known| known.key.clone());
+    let key = match valid {
+        Some(key) => Some(key),
+        None => {
+            let lookup = look_up_blocking(config, &hostname);
+            KNOWN_KEYS.lock().learn(&hostname, lookup, now)
+        }
     };
-    let prepared = config
+    if let Some(hop) = outer_hop_mut(config) {
+        hop.ech_config_list = key;
+    }
+}
+
+fn look_up_blocking(config: &EngineConfig, hostname: &str) -> KeyLookup {
+    // The caller may be on a thread of any runtime, which could not drive another one.
+    let lookup = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                let limited = runtime.block_on(async {
+                    tokio::time::timeout(ECH_LOOKUP_LIMIT, look_up_key(config, hostname)).await
+                });
+                // A lookup that is still blocked in the system resolver must not hold up the dial.
+                runtime.shutdown_background();
+                limited.map_err(|_| "timed out".to_string())
+            })
+            .join()
+    });
+    match lookup {
+        Ok(Ok(lookup)) => lookup,
+        Ok(Err(error)) => KeyLookup::Failed(error),
+        Err(_) => KeyLookup::Failed("the lookup thread panicked".to_string()),
+    }
+}
+
+async fn look_up_key(config: &EngineConfig, hostname: &str) -> KeyLookup {
+    match look_up_service(config, hostname).await {
+        Ok(Some(HttpsService { ech_config_list: Some(key), ttl, target, .. })) => {
+            if let Some(target) = target.filter(|target| !target.eq_ignore_ascii_case(hostname)) {
+                // The key belongs to that service. If the configured endpoint is another one, it
+                // refuses the handshake, which reveals nothing.
+                log::info!("ECH: the HTTPS record of '{hostname}' describes '{target}'");
+            }
+            KeyLookup::Found { key, ttl: Duration::from_secs(u64::from(ttl)) }
+        }
+        Ok(_) => KeyLookup::NotOffered,
+        Err(error) => KeyLookup::Failed(error),
+    }
+}
+
+async fn look_up_service(
+    config: &EngineConfig,
+    hostname: &str,
+) -> Result<Option<HttpsService>, String> {
+    let stealth = config
         .stealth
         .to_runtime_config(&config.fingerprint_rotation)
-        .map_err(qf_engine_types::EngineError::from)
-        .and_then(|stealth| {
-            let proxy = super::dns_runtime::ClientDnsRuntime::prepare(&stealth)?;
-            Ok((proxy, stealth.doh_provider.trim().to_string()))
-        });
-    let (proxy, endpoint) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            log::info!(
-                "ECH: DoH resolver unavailable for outer hop '{hostname}' \
-                 ({error}); dialing without ECH"
-            );
-            return;
-        }
-    };
-    // `doh_client()` pins the endpoint via a blocking system lookup; keep it
-    // off the async executor exactly like the resolver startup path does.
-    let client = match tokio::task::spawn_blocking(move || proxy.doh_client()).await {
-        Ok(Ok(client)) => client,
-        Ok(Err(error)) => {
-            log::info!(
-                "ECH: DoH client build failed for '{hostname}' ({error}); dialing without ECH"
-            );
-            return;
-        }
-        Err(error) => {
-            log::warn!("ECH: DoH client task failed for '{hostname}': {error}");
-            return;
-        }
-    };
-    let service = match lookup_service(&hostname, &endpoint, &client).await {
-        Ok(Some(service)) => service,
-        Ok(None) => {
-            log::info!("ECH: '{hostname}' has no usable HTTPS record; dialing without ECH");
-            return;
-        }
-        Err(error) => {
-            log::info!(
-                "ECH: HTTPS record lookup for '{hostname}' failed ({error}); dialing without ECH"
-            );
-            return;
-        }
-    };
-    let Some(bytes) = service.ech_config_list else {
-        log::info!(
-            "ECH: HTTPS record for '{hostname}' carries no ech parameter; \
-             dialing without ECH"
-        );
-        return;
-    };
-    if let Some(target) = service.target.filter(|target| !target.eq_ignore_ascii_case(&hostname)) {
-        // The key belongs to that service. If the configured endpoint is another one, it refuses
-        // the handshake, which reveals nothing.
-        log::info!("ECH: the HTTPS record of '{hostname}' describes the service at '{target}'");
-    }
-    if let Some(hop) = outer_hop_mut(config) {
-        log::info!(
-            "ECH offered to shared outer hop '{hostname}' ({} bytes, valid for {} s)",
-            bytes.len(),
-            service.ttl
-        );
-        hop.ech_config_list = Some(bytes);
-    }
+        .map_err(|error| error.to_string())?;
+    let endpoint = stealth.doh_provider.trim().to_string();
+    // Pinning the resolver may ask the system for its address, which blocks.
+    let client = tokio::task::spawn_blocking(move || {
+        super::dns_runtime::ClientDnsRuntime::prepare(&stealth)
+            .map_err(|error| error.to_string())?
+            .doh_client()
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    lookup_service(hostname, &endpoint, &client).await
 }
 
 /// Finds the HTTPS service record of `hostname`, following aliases that lead out of a response.
@@ -246,6 +337,58 @@ mod tests {
             Some(bytes.as_slice())
         );
         assert!(config.circuit.as_ref().unwrap().hops[1].ech_config_list.is_none());
+    }
+
+    #[test]
+    fn a_failed_lookup_never_takes_a_known_key_away() {
+        let now = Instant::now();
+        let mut known = KnownKeys::default();
+        let failed = || KeyLookup::Failed("blocked by the kill switch".to_string());
+        let found = |key| KeyLookup::Found { key: vec![key], ttl: Duration::from_secs(60) };
+        assert_eq!(known.learn("relay.example", failed(), now), None);
+
+        assert_eq!(known.learn("relay.example", found(1), now), Some(vec![1]));
+        assert_eq!(known.find("Relay.Example").unwrap().valid_until, now + Duration::from_secs(60));
+        assert_eq!(known.learn("relay.example", failed(), now), Some(vec![1]));
+        assert_eq!(known.learn("relay.example", found(2), now), Some(vec![2]));
+        assert_eq!(known.learn("other.example", failed(), now), None);
+
+        // Only the hop itself can take it back.
+        assert_eq!(known.learn("relay.example", KeyLookup::NotOffered, now), None);
+        assert_eq!(known.learn("relay.example", failed(), now), None);
+
+        for number in 0..40 {
+            known.learn(&format!("hop{number}.example"), found(3), now);
+        }
+        assert_eq!(known.0.len(), KNOWN_KEYS_MAX);
+        assert!(known.find("hop39.example").is_some() && known.find("hop0.example").is_none());
+    }
+
+    #[test]
+    fn a_valid_key_needs_no_lookup_and_an_expired_one_survives_a_dead_resolver() {
+        const HOP: &str = "refresh-test.example.com";
+        let mut config = base_config();
+        // Nothing listens there, and the name is never looked up.
+        config.stealth.doh_provider = Some("https://127.0.0.1:9/dns-query".to_string());
+        config.connection.outer_hop = OuterHop::Masque;
+        config.connection.outer_hop_relay = Some(relay_hop(HOP, "203.0.113.5:4433"));
+        let started = Instant::now();
+        let know = |seconds| {
+            let found = KeyLookup::Found { key: vec![7], ttl: Duration::from_secs(seconds) };
+            KNOWN_KEYS.lock().learn(HOP, found, started)
+        };
+
+        know(600);
+        refresh_outer_hop_ech(&mut config);
+        assert!(started.elapsed() < ECH_LOOKUP_RETRY_DELAY, "a lookup took place");
+        assert_eq!(outer_hop_ref(&config).unwrap().ech_config_list, Some(vec![7]));
+
+        // A new engine starts from a configuration without the key.
+        outer_hop_mut(&mut config).unwrap().ech_config_list = None;
+        know(0);
+        refresh_outer_hop_ech(&mut config);
+        assert!(started.elapsed() >= ECH_LOOKUP_RETRY_DELAY, "no lookup took place");
+        assert_eq!(outer_hop_ref(&config).unwrap().ech_config_list, Some(vec![7]));
     }
 
     #[test]

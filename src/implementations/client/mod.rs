@@ -32,7 +32,7 @@ mod tests;
 pub use circuit_runtime::{CircuitDiagnostics, CircuitHopDiagnostics, CircuitLifecycleState};
 pub use connection::*;
 pub use dns_runtime::ClientDnsRuntime;
-pub use ech::resolve_outer_hop_ech;
+pub use ech::refresh_outer_hop_ech;
 pub use io_driver::*;
 pub use killswitch::{KillSwitch, VpnFirewallPolicy};
 pub use profile::{Profile, ProfileError, ProfileManager};

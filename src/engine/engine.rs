@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 
 use super::config::{EngineConfig, EngineMode};
 use crate::implementations::client::{
-    ClientDnsRuntime, ClientRuntime, KillSwitch, VpnFirewallPolicy,
+    refresh_outer_hop_ech, ClientDnsRuntime, ClientRuntime, KillSwitch, VpnFirewallPolicy,
 };
 use crate::implementations::server::{
     metrics::Metrics, normalize_runtime_optimize_config, AdminAction, PreparedStandaloneLaunch,
@@ -608,6 +608,10 @@ impl QuicFuscateEngine {
 
         let old_state = state;
 
+        // ECH applies only to the shared outer hop, the entry TLS handshake an observer on the
+        // client uplink can see (TODO-1064). The kill switch below also blocks the resolver.
+        refresh_outer_hop_ech(&mut self.config);
+
         // Resolve once and pin the exact entry shared by firewall and socket construction.
         let remote = resolve_and_pin_client_entry(&mut self.config)?;
         let firewall_policy = VpnFirewallPolicy::new(
@@ -664,7 +668,11 @@ impl QuicFuscateEngine {
             return Err(error);
         }
 
-        if let Some(standby_config) = configured_standby(&self.config)? {
+        if let Some(mut standby_config) = configured_standby(&self.config)? {
+            // The other standby is the dedicated exit, which shares its address with nobody.
+            if self.config.alternate_circuit.is_some() {
+                refresh_outer_hop_ech(&mut standby_config);
+            }
             if let Err(error) = self.prebuild_alternate_circuit(standby_config) {
                 self.handle_connection_loss(DisconnectReason::Error(format!(
                     "configured standby circuit failed readiness: {error}"
