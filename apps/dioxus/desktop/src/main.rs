@@ -18,7 +18,7 @@ use dialogs::Dialogs;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use qf_ui_shared::browser::document;
-use qf_ui_shared::{SelectLayer, Toasts};
+use qf_ui_shared::{watch_errors, ErrorBoundary, Reporting, SelectLayer, Toasts};
 use sidebar::Sidebar;
 use state::{Storage, ERROR, STORAGE};
 use views::Views;
@@ -32,6 +32,10 @@ fn main() {
 #[component]
 fn App() -> Element {
     use_hook(|| {
+        watch_errors(Reporting {
+            sentry_dsn: option_env!("PUBLIC_SENTRY_DSN"),
+            environment: "desktop",
+        });
         storage::start();
         engine::start();
         shortcuts::start();
@@ -54,7 +58,15 @@ fn App() -> Element {
                 Sidebar {}
                 main { class: "flex-1 flex flex-col min-h-0 bg-transparent",
                     Problems {}
-                    div { class: "flex flex-col flex-1 min-h-0 content-typography", Views {} }
+                    div { class: "flex flex-col flex-1 min-h-0 content-typography",
+                        ErrorBoundary {
+                            title: "Something went wrong",
+                            body: "An unexpected desktop UI error occurred. Retry the view or restart the app.",
+                            restart: "Restart App",
+                            onretry: |()| *ERROR.write() = None,
+                            Views {}
+                        }
+                    }
                 }
             }
             Dialogs {}

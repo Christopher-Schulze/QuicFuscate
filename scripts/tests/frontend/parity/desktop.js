@@ -98,6 +98,8 @@ export const CASES = [
   { name: "configuration-log-level-keyboard", host: HOST, steps: all(open("Configuration"), async (page, settle) => { await page.getByLabel("Log level").focus(); await settle(); }, keyboard("Enter"), keyboard("ArrowDown"), keyboard("Enter")) },
   { name: "configuration-switched", host: HOST, steps: all(open("Configuration"), async (page, settle) => { await page.getByRole("switch", { name: "Start at login" }).click(); await settle(); }) },
   { name: "state-save-refused", host: { ...HOST, failing: ["save_state"] }, steps: all(select("Reykjavik"), (_, settle) => settle(1_000)) },
+  { name: "fatal-error", host: HOST, steps: async (page, settle) => { await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { error: new Error("something broke in this test") }))); await settle(); } },
+  { name: "fatal-error-retried", host: HOST, steps: async (page, settle) => { await page.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { error: new Error("something broke in this test") }))); await settle(); await page.getByRole("button", { name: "Try Again" }).click(); await settle(); } },
   { name: "configuration", host: HOST, steps: open("Configuration") },
   { name: "configuration-scrolled", host: HOST, steps: all(open("Configuration"), async (page, settle) => { await page.mouse.move(520, 400); await page.mouse.wheel(0, 5000); await settle(); }) },
   { name: "logs-empty", host: { ...HOST, logs: [] }, steps: open("Logs") },

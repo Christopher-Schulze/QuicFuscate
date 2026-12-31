@@ -1912,6 +1912,7 @@ version = "0.0.0"
 dependencies = [
  "dioxus",
  "js-sys",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
