@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::optimize::histogram;
-use qf_transport_types::{TransportObserver, TransportPolicyTarget};
+use qf_transport_types::{RttObservation, TransportObserver, TransportPolicyTarget};
 
 mod state;
 use state::*;
@@ -70,7 +70,8 @@ fn elapsed_since(instant: Instant) -> Duration {
 /// (TODO-1060): the Reality/MASQUE armed bit and the congestion-driven ACK
 /// threshold.
 ///
-/// Consumes ACK delays, ECN counters, packet sizes, and inter-arrival times.
+/// Consumes the round-trip time, ECN counters, packet order, sizes, inter-arrival times and
+/// the probe level of its own connection.
 /// The bandit/pattern generator that tuned padding, timing and CC profiles
 /// is gone — a converging bandit is a stable fingerprint; the wire image is
 /// frozen at connect (TODO-1059).
@@ -92,6 +93,7 @@ pub struct AdaptiveController {
     packet_time_base: Instant,
     pending_size_bins: Box<[CachePadded<AtomicU64>]>,
     pending_iat_bins: Box<[CachePadded<AtomicU64>]>,
+    pending_resets: AtomicU64,
     loss_rate: AtomicU32, // 0..1000 => 0.0%..100.0% in 0.1% units
 }
 
@@ -129,6 +131,7 @@ impl AdaptiveController {
             packet_time_base,
             pending_size_bins: new_atomic_bins(size_bins),
             pending_iat_bins: new_atomic_bins(iat_bins),
+            pending_resets: AtomicU64::new(0),
             loss_rate: AtomicU32::new(0),
         })
     }
@@ -211,6 +214,7 @@ impl AdaptiveController {
 
 impl TransportObserver for AdaptiveController {
     fn on_ack(&self, ack_delay: u64, _ranges: &[(u64, u64)]) {
+        // Kept for diagnosis. It is the wait of this endpoint, not a property of the path.
         // Aggregate every callback until apply_policy drains the batch. A mutex
         // keeps the sum/count snapshot coherent without losing samples between
         // two atomic swaps.
@@ -236,14 +240,17 @@ impl TransportObserver for AdaptiveController {
         self.pending_ecn.store(packed, Ordering::Relaxed);
     }
 
+    fn on_peer_reset(&self) {
+        self.pending_resets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One policy step. Every input belongs to this connection: process-wide counters mix all
+    /// connections and what the controller itself caused, so they are never read here.
     fn apply_policy(&self, conn: &mut dyn TransportPolicyTarget) {
-        let signal_rtt_spikes =
-            crate::optimize::telemetry::STEALTH_SIGNAL_RTT_SPIKES.swap(0, Ordering::Relaxed);
-        let signal_rst = crate::optimize::telemetry::STEALTH_SIGNAL_RST.swap(0, Ordering::Relaxed);
-        let signal_tos =
-            crate::optimize::telemetry::STEALTH_SIGNAL_TOS_ANOM.swap(0, Ordering::Relaxed);
-        let signal_other =
-            crate::optimize::telemetry::STEALTH_SIGNAL_OTHER.swap(0, Ordering::Relaxed);
+        let resets = self.pending_resets.swap(0, Ordering::Relaxed);
+        let probe_level = self.level_hints.probe_level();
+        let rtt = conn.rtt();
+        let current_threshold = conn.ack_eliciting_threshold();
 
         let actuators = {
             let mut st = self.st.write();
@@ -299,16 +306,10 @@ impl TransportObserver for AdaptiveController {
                 }
                 st.ack_delay_sample_count =
                     st.ack_delay_sample_count.saturating_add(pending_ack.count);
-                let diff = (st.ack_delay_ewma_us - st.ack_delay_long_ewma_us).abs();
-                if st.rtt_jitter_ewma_us == 0.0 {
-                    st.rtt_jitter_ewma_us = diff;
-                } else {
-                    st.rtt_jitter_ewma_us = 0.1 * diff + 0.9 * st.rtt_jitter_ewma_us;
-                }
-                if diff > 12_000.0 {
-                    crate::optimize::telemetry::STEALTH_SIGNAL_RTT_SPIKES
-                        .fetch_add(1, Ordering::Relaxed);
-                }
+            }
+            if st.rtt_spikes.observe(rtt, elapsed) {
+                crate::optimize::telemetry::STEALTH_SIGNAL_RTT_SPIKES
+                    .fetch_add(1, Ordering::Relaxed);
             }
 
             // Decay histograms to emphasize recent behavior and derive divergence directly
@@ -344,20 +345,21 @@ impl TransportObserver for AdaptiveController {
             // Reorder ratio over recent window (approx):
             let rr = reorder_ratio_from_window(st.reorder_recent_packets, st.reorder_recent_count);
             let ce_ratio_recent = ce_ratio_recent_local;
-            let ack_us = st.ack_delay_ewma_us;
-            let jitter_us = st.rtt_jitter_ewma_us;
+            let jitter_us = rtt.map_or(0.0, |rtt| rtt.variance.as_micros() as f64);
             let reorder_ratio = rr;
             let cooldown_ok = elapsed_since(st.last_policy_change)
                 > Duration::from_millis(self.cfg.policy_cooldown_ms);
-            let rtt_spike_weight = (signal_rtt_spikes as f64).min(8.0);
+            let rtt_spike_weight = st.rtt_spikes.weight();
             // ACK threshold is a pure congestion feature: tighter under CE
-            // pressure and path jitter, looser on clean paths. It changes
+            // pressure and RTT outliers, looser on clean paths. How long this
+            // endpoint waited before its own ACKs says nothing about the path
+            // and is no input. The threshold changes
             // *when* ACKs are emitted, never the packet length set or the
             // framing — so it stays (TODO-1060 notes); the stealth-driven
             // divergence clamp and the epsilon-greedy bandit are gone.
-            let thr = if ce_ratio_recent > 0.05 || ack_us > 12_000.0 || rtt_spike_weight >= 4.0 {
+            let thr = if ce_ratio_recent > 0.05 || rtt_spike_weight >= 4.0 {
                 2u64
-            } else if ce_ratio_recent < 0.001 && ack_us < 3_000.0 && rtt_spike_weight == 0.0 {
+            } else if ce_ratio_recent < 0.001 && rtt_spike_weight == 0.0 {
                 8
             } else {
                 4
@@ -369,24 +371,20 @@ impl TransportObserver for AdaptiveController {
                 rtt_spike_weight,
                 size_div,
                 iat_div,
-                signal_rst,
-                signal_tos,
-                probe_level: self.level_hints.probe_level(),
+                signal_rst: resets,
+                // The DSCP counter sees packets inside the tunnel, of all connections.
+                // No observation of the path of this connection exists yet.
+                signal_tos: 0,
+                probe_level,
             });
             let loss_pressure = ce_ratio_recent.min(1.0) as f32;
             let jitter_pressure =
                 (jitter_us / (self.cfg.jitter_max_us.max(1) as f64)).min(1.0) as f32;
-            let timeout_pressure = ((ack_us / 12_000.0).min(1.5) / 1.5) as f32;
-            let retransmit_pressure =
-                (reorder_ratio * 20.0).min(1.0) as f32 + if signal_rst > 0 { 0.25 } else { 0.0 };
-            let retransmit_pressure = retransmit_pressure.min(1.0);
-            let probe_pressure = if signal_other > 0 || signal_rst > 0 {
-                1.0
-            } else if signal_tos > 0 {
-                0.5
-            } else {
-                0.0
-            };
+            let timeout_pressure = (rtt_spike_weight / 4.0).min(1.0) as f32;
+            let retransmit_pressure = (reorder_ratio * 20.0).min(1.0) as f32;
+            // Only probes that passed the thresholds count. A reset is ordinary use: every
+            // cancelled request causes one.
+            let probe_pressure = f32::from(probe_level) / 2.0;
             let composite_pressure = 0.32 * loss_pressure
                 + 0.20 * jitter_pressure
                 + 0.18 * timeout_pressure
@@ -414,7 +412,7 @@ impl TransportObserver for AdaptiveController {
                 probe_pressure,
                 loss_pressure,
                 elapsed_level,
-                self.level_hints.probe_level(),
+                probe_level,
             );
             if effective_level != st.last_intelligent_level {
                 let previous_level = st.last_intelligent_level;
@@ -441,25 +439,17 @@ impl TransportObserver for AdaptiveController {
             }
             let prefer_masque_effective = st.last_masque_hint;
 
-            // Step-limit the congestion-driven ACK threshold so one noisy
-            // tick cannot swing the ACK cadence.
-            let thr = {
-                use core::cmp::Ordering;
-                let last = st.last_ack_thr as i64;
-                let tgt = thr as i64;
-                match tgt.cmp(&last) {
-                    Ordering::Greater => {
-                        (last + 1).clamp(self.cfg.ack_min as i64, self.cfg.ack_max as i64) as u64
-                    }
-                    Ordering::Less => {
-                        (last - 1).clamp(self.cfg.ack_min as i64, self.cfg.ack_max as i64) as u64
-                    }
-                    Ordering::Equal => thr,
-                }
+            // One step at a time from the threshold that is in effect, so one noisy tick
+            // cannot swing the ACK cadence and nothing starts from an invented value.
+            let thr = match thr.cmp(&current_threshold) {
+                std::cmp::Ordering::Greater => current_threshold + 1,
+                std::cmp::Ordering::Less => current_threshold - 1,
+                std::cmp::Ordering::Equal => current_threshold,
             };
-            let do_ack = cooldown_ok && (st.last_ack_thr != thr);
+            let do_ack = cooldown_ok
+                && thr != current_threshold
+                && conn.controller_permissions().ack_threshold;
             if do_ack {
-                st.last_ack_thr = thr;
                 st.last_policy_change = now;
             }
             PolicyActuatorSnap { ce_ratio_recent, thr, do_ack, prefer_masque_effective }
@@ -474,7 +464,7 @@ impl TransportObserver for AdaptiveController {
 
         // The congestion-driven ACK threshold is the only transport knob the
         // controller still writes — gated by the operator-lock permission.
-        if actuators.do_ack && conn.controller_permissions().ack_threshold {
+        if actuators.do_ack {
             conn.set_ack_eliciting_threshold(actuators.thr);
         }
 
@@ -488,6 +478,8 @@ impl TransportObserver for AdaptiveController {
     }
 }
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod reorder_window_tests;
 
@@ -619,9 +611,7 @@ mod intelligent_hysteresis_tests {
 mod time_source_tests {
     use super::*;
     use crate::time_source::TimeSource;
-    use crate::transport::{
-        Config, Connection, ControllerPermissions, TransportObserver, PROTOCOL_VERSION,
-    };
+    use crate::transport::{Config, Connection, TransportObserver, PROTOCOL_VERSION};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -745,54 +735,6 @@ mod time_source_tests {
         assert!(conn.stealth_timing_enabled_for_test());
         assert_eq!(conn.stealth_timing_max_jitter_us_for_test(), 900);
         assert!(conn.stealth_padding_enabled_for_test());
-    }
-
-    #[test]
-    fn slow_acks_lower_the_ack_threshold() {
-        let base_instant = Instant::now();
-        let base_system = UNIX_EPOCH + Duration::from_secs(30);
-        let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
-        let _time_guard = crate::time_source::install_for_test(manual.clone());
-
-        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
-        let mut conn = test_connection(4464, 4465);
-        conn.set_ack_eliciting_threshold(7);
-
-        controller.on_ack(20_000, &[]);
-        manual.advance(Duration::from_millis(400));
-        controller.apply_policy(&mut conn);
-
-        assert!(
-            conn.ack_eliciting_threshold() < 7,
-            "congestion-driven ACK threshold must react to slow ACK cadence"
-        );
-    }
-
-    #[test]
-    fn controller_respects_ack_threshold_lock() {
-        let base_instant = Instant::now();
-        let base_system = UNIX_EPOCH + Duration::from_secs(40);
-        let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
-        let _time_guard = crate::time_source::install_for_test(manual.clone());
-
-        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
-        let mut conn = test_connection(4466, 4467);
-        conn.set_controller_permissions_for_test(ControllerPermissions { ack_threshold: false });
-        conn.set_ack_eliciting_threshold(7);
-
-        controller.on_ack(20_000, &[]);
-        manual.advance(Duration::from_millis(400));
-        controller.apply_policy(&mut conn);
-
-        assert_eq!(conn.ack_eliciting_threshold(), 7, "locked ACK threshold must not move");
-
-        // The same policy tick may still steer the unlocked actuators.
-        let mut unlocked = test_connection(4468, 4469);
-        unlocked.set_ack_eliciting_threshold(7);
-        controller.on_ack(20_000, &[]);
-        manual.advance(Duration::from_millis(400));
-        controller.apply_policy(&mut unlocked);
-        assert!(unlocked.ack_eliciting_threshold() < 7);
     }
 
     #[test]

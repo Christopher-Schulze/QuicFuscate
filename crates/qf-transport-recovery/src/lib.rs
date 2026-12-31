@@ -856,6 +856,11 @@ impl Recovery {
         self.rtt_var
     }
 
+    /// Newest raw RTT sample of the current path, if there is one.
+    pub fn latest_rtt(&self) -> Option<Duration> {
+        self.latest_rtt
+    }
+
     /// Returns the minimum observed RTT (for diagnostics/testing).
     pub fn min_rtt(&self) -> Duration {
         self.min_rtt

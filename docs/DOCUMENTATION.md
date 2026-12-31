@@ -1618,13 +1618,19 @@ The capture of a real browser shows no packet of its own after the handshake: it
 
 `AdaptiveController` (`src/adaptive_controller.rs`) reads transport signals and gives hints. It runs per connection in all modes. `QUICFUSCATE_CONTROLLER=0` disables it.
 
-Inputs: ACK delay, packet size and arrival histograms, ECN counters, RTT spikes, reordering, reset and anomaly counters, probe level.
+Inputs, all from its own connection:
+
+- Round-trip time and its deviation as the transport measures them. A sample more than four deviations and at least 12 ms above the average is an outlier. Outliers fade with a half-life of 5 seconds.
+- ECN counters, packet order, packet size and arrival histograms, and the probe level.
+- Stream resets of the peer. They count for the MASQUE preference only, because every cancelled request causes one.
+
+How long an endpoint waits before its own ACKs is no input. The `quicfuscate_stealth_signal_*_total` metrics count for the whole process and are never read back.
 
 It controls two things and nothing else:
 
 | Output | Bounds |
 |---|---|
-| ACK-eliciting threshold | 1 to 12, one step per change, at most one change per `policy_cooldown_ms` |
+| ACK-eliciting threshold | 1 to 12, one step per change from the value in effect, at most one change per `policy_cooldown_ms` |
 | MASQUE preference | At most one change per 800 ms. Used only in `dynamic` |
 
 It does not control FEC, timing, padding, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the controller.

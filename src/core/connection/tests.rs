@@ -2473,6 +2473,7 @@ fn assert_same_payloads(mut received: Vec<Vec<u8>>, expected: &[Vec<u8>]) {
     assert_eq!(received, expected);
 }
 
+mod controller;
 mod idle;
 mod in_quic_fec;
 mod shared_pool;

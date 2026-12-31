@@ -844,12 +844,8 @@ impl QuicFuscateConnection {
         Ok(Some(sid))
     }
 
-    fn sync_intelligent_runtime_controls(&self, intelligent_level: u32) {
-        self.stealth_manager.sync_intelligent_runtime_controls(intelligent_level);
-    }
-
-    fn sync_poll_intelligent_runtime_controls(&self, intelligent_level: u32) {
-        self.sync_intelligent_runtime_controls(intelligent_level);
+    fn sync_intelligent_runtime_controls(&self) {
+        self.stealth_manager.sync_intelligent_runtime_controls();
     }
 
     fn ensure_masque_tunnel_for_send(
@@ -906,8 +902,7 @@ impl QuicFuscateConnection {
     }
 
     fn prepare_http3_poll_iteration(&self) {
-        let intelligent_level = self.stealth_manager.intelligent_runtime_level();
-        self.sync_poll_intelligent_runtime_controls(intelligent_level);
+        self.sync_intelligent_runtime_controls();
     }
 
     /// Process one datagram of the active path.

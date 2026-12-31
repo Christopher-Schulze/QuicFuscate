@@ -723,8 +723,7 @@ impl QuicFuscateConnection {
 
     /// Sends a masqueraded HTTP/3 GET request using the stealth manager.
     pub fn send_http3_request(&mut self, path: &str) -> Result<(), crate::error::ConnectionError> {
-        let intelligent_level = self.stealth_manager.intelligent_runtime_level();
-        self.sync_intelligent_runtime_controls(intelligent_level);
+        self.sync_intelligent_runtime_controls();
         if let Err(e) = self.ensure_masque_tunnel_for_send() {
             warn!("MASQUE CONNECT-UDP open failed: {:?}", e);
         }
@@ -757,8 +756,7 @@ impl QuicFuscateConnection {
         data: &[u8],
         fin: bool,
     ) -> Result<(), crate::error::ConnectionError> {
-        let intelligent_level = self.stealth_manager.intelligent_runtime_level();
-        self.sync_intelligent_runtime_controls(intelligent_level);
+        self.sync_intelligent_runtime_controls();
         if let Some(ref mut h3) = self.h3_conn {
             h3.send_body(&mut self.conn, stream_id, data, fin)?;
             Ok(())

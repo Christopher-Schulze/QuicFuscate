@@ -39,7 +39,7 @@ pub use handlers::{CapsuleHandler, DatagramHandler};
 pub use masque::{
     MasqueDownlinkQueue, MasqueDownlinkQueueReject, MasqueRelayResponse, MasqueRelayResponseQueue,
 };
-pub use observer::{TransportObserver, TransportPolicyTarget};
+pub use observer::{RttObservation, TransportObserver, TransportPolicyTarget};
 pub use path::PathEvent;
 pub use protocol::{Epoch, Header, PacketType, TransportError, QUIC_FIXED_BIT};
 pub use runtime::{ControllerPermissions, IntelligentLevelHints};

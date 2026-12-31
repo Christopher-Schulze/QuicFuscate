@@ -653,16 +653,12 @@ impl Connection {
                         }
                         Frame::ResetStream { stream_id, error_code, final_size } => {
                             self.on_reset_stream(stream_id, error_code, final_size)?;
-                            // Transport-level RST indicator
-                            crate::optimize::telemetry::STEALTH_SIGNAL_RST
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            self.note_peer_reset();
                             ack_eliciting = true;
                         }
                         Frame::StopSending { stream_id, error_code } => {
                             self.on_stop_sending(stream_id, error_code)?;
-                            // Transport-level stop-sending treated as soft RST indicator
-                            crate::optimize::telemetry::STEALTH_SIGNAL_RST
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            self.note_peer_reset();
                             ack_eliciting = true;
                         }
                         Frame::PathResponse { data } => {
@@ -888,14 +884,22 @@ impl Connection {
         Ok((off, None))
     }
 
+    fn note_peer_reset(&self) {
+        crate::optimize::telemetry::STEALTH_SIGNAL_RST
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(observer) = &self.observer {
+            observer.on_peer_reset();
+        }
+    }
+
     pub(super) fn commit_staged_application_ack(&mut self, staged: &StagedApplicationAck) {
         self.pkt_spaces[2].commit_ack_at(staged.at);
+        // The frame carries the delay divided by 2^exponent (RFC 9000 section 19.3).
+        let delay_us = staged.delay << self.config.ack_delay_exponent.min(20);
         if let Some(observer) = &self.observer {
-            observer.on_ack(staged.delay, &staged.ranges);
+            observer.on_ack(delay_us, &staged.ranges);
         }
-        let exponent = self.config.ack_delay_exponent.min(20);
-        crate::telemetry::ACK_DELAY_LAST_US
-            .store(staged.delay << exponent, std::sync::atomic::Ordering::Relaxed);
+        crate::telemetry::ACK_DELAY_LAST_US.store(delay_us, std::sync::atomic::Ordering::Relaxed);
         if let Some(observer) = self.observer.take() {
             observer.apply_policy(self);
             self.observer = Some(observer);

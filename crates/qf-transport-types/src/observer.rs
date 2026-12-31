@@ -2,6 +2,17 @@
 
 use crate::ControllerPermissions;
 
+/// Round-trip time of one path as RFC 9002 measures it. It exists only after the first sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RttObservation {
+    /// Newest sample.
+    pub latest: std::time::Duration,
+    /// Smoothed value, which already contains the newest sample.
+    pub smoothed: std::time::Duration,
+    /// Mean deviation.
+    pub variance: std::time::Duration,
+}
+
 /// Root-independent target that receives controller-controlled transport mutations.
 ///
 /// TODO-1060: the only mutation left is the congestion-driven ACK-eliciting
@@ -12,15 +23,25 @@ pub trait TransportPolicyTarget {
     /// Returns the operator/runtime permissions for controller actuators.
     fn controller_permissions(&self) -> ControllerPermissions;
 
+    /// Returns the ACK-eliciting threshold that is in effect.
+    fn ack_eliciting_threshold(&self) -> u64;
+
     /// Sets the ACK-eliciting threshold after permission checks at the caller.
     fn set_ack_eliciting_threshold(&mut self, threshold: u64);
+
+    /// Returns the round-trip time of the path, or `None` before its first sample.
+    fn rtt(&self) -> Option<RttObservation>;
 }
 
 /// Root-independent observation callbacks consumed by transport connections.
 #[doc(hidden)]
 pub trait TransportObserver: Send + Sync {
-    /// Called when an ACK frame is emitted.
-    fn on_ack(&self, _ack_delay: u64, _ranges: &[(u64, u64)]) {}
+    /// Called when an ACK frame is emitted. `ack_delay_us` is how long this endpoint waited
+    /// before it, in microseconds. It says nothing about the path.
+    fn on_ack(&self, _ack_delay_us: u64, _ranges: &[(u64, u64)]) {}
+
+    /// Called when the peer resets a stream or asks to stop one.
+    fn on_peer_reset(&self) {}
 
     /// Called when a packet is received after decryption.
     fn on_packet_recv(&self, _packet_number: u64, _payload_len: usize) {}
@@ -49,8 +70,16 @@ mod tests {
             self.permissions
         }
 
+        fn ack_eliciting_threshold(&self) -> u64 {
+            self.threshold
+        }
+
         fn set_ack_eliciting_threshold(&mut self, threshold: u64) {
             self.threshold = threshold;
+        }
+
+        fn rtt(&self) -> Option<crate::RttObservation> {
+            None
         }
     }
 

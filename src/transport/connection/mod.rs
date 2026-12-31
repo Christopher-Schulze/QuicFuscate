@@ -60,7 +60,19 @@ impl qf_transport_types::TransportPolicyTarget for Connection {
         self.controller_permissions()
     }
 
+    fn ack_eliciting_threshold(&self) -> u64 {
+        self.ack_eliciting_threshold()
+    }
+
     fn set_ack_eliciting_threshold(&mut self, threshold: u64) {
         self.set_ack_eliciting_threshold(threshold)
+    }
+
+    fn rtt(&self) -> Option<qf_transport_types::RttObservation> {
+        self.recovery.latest_rtt().map(|latest| qf_transport_types::RttObservation {
+            latest,
+            smoothed: self.recovery.rtt,
+            variance: self.recovery.rtt_var(),
+        })
     }
 }

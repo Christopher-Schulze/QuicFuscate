@@ -318,6 +318,12 @@ impl Connection {
         Ok(())
     }
 
+    /// Reset a stream like a peer that asked for it, which is the only cause in this transport.
+    #[cfg(test)]
+    pub(crate) fn abort_stream_for_test(&mut self, stream_id: u64) {
+        self.on_stop_sending(stream_id, 0x10c).expect("reset the stream");
+    }
+
     /// Call after the application has read the end of a stream.
     pub(super) fn finish_receiving(&mut self, stream_id: u64) {
         if let Some(stream) = self.streams.get_mut(&stream_id) {

@@ -42,10 +42,46 @@ pub(super) fn decay_histogram_and_divergence(hist: &mut Hist, target: &[f64], de
     histogram::jensen_shannon_divergence(bins, hist.total, target)
 }
 
+/// Round trips far outside the usual range of their path. An outlier fades within seconds, so
+/// one bad moment never keeps the controller busy.
+#[derive(Debug, Default)]
+pub(super) struct RttSpikes {
+    last: Option<RttObservation>,
+    weight: f64,
+}
+
+impl RttSpikes {
+    const HALF_LIFE_SECS: f64 = 5.0;
+    /// Least distance to the average. Below it the timer of either host is the usual cause.
+    const MIN_EXCESS: Duration = Duration::from_millis(12);
+
+    /// Take the state of the path once per policy step. Returns whether a new sample is an outlier.
+    pub(super) fn observe(&mut self, rtt: Option<RttObservation>, elapsed: Duration) -> bool {
+        self.weight *= 0.5f64.powf(elapsed.as_secs_f64() / Self::HALF_LIFE_SECS);
+        let previous = std::mem::replace(&mut self.last, rtt);
+        let (Some(rtt), Some(previous)) = (rtt, previous) else { return false };
+        let limit = previous.smoothed + (previous.variance * 4).max(Self::MIN_EXCESS);
+        let spike = rtt != previous && rtt.latest > limit;
+        if spike {
+            self.weight = (self.weight + 1.0).min(8.0);
+        }
+        spike
+    }
+
+    /// Recent outliers, zero once they have faded.
+    pub(super) fn weight(&self) -> f64 {
+        if self.weight < 0.5 {
+            0.0
+        } else {
+            self.weight
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct AdaptiveControllerState {
     pub(super) ack_delay_ewma_us: f64,
-    pub(super) rtt_jitter_ewma_us: f64,
+    pub(super) rtt_spikes: RttSpikes,
     pub(super) ack_delay_sample_count: u64,
     pub(super) ect0: u64,
     pub(super) ect1: u64,
@@ -55,7 +91,6 @@ pub(super) struct AdaptiveControllerState {
     pub(super) last_policy_change: Instant,
     pub(super) last_masque_hint: bool,
     pub(super) last_masque_hint_change: Instant,
-    pub(super) last_ack_thr: u64,
     pub(super) prev_ect0: u64,
     pub(super) prev_ect1: u64,
     pub(super) prev_ce: u64,
@@ -90,7 +125,7 @@ impl AdaptiveControllerState {
     pub(super) fn new(cfg: &AdaptiveControllerConfig) -> Self {
         Self {
             ack_delay_ewma_us: 0.0,
-            rtt_jitter_ewma_us: 0.0,
+            rtt_spikes: RttSpikes::default(),
             ack_delay_sample_count: 0,
             ect0: 0,
             ect1: 0,
@@ -100,7 +135,6 @@ impl AdaptiveControllerState {
             last_policy_change: crate::time_source::now_instant(),
             last_masque_hint: false,
             last_masque_hint_change: crate::time_source::now_instant(),
-            last_ack_thr: 0,
             prev_ect0: 0,
             prev_ect1: 0,
             prev_ce: 0,
@@ -215,7 +249,8 @@ pub(super) fn apply_intelligent_level_hysteresis_with_probe_floor(
         || (target_level < previous_level
             && elapsed >= Duration::from_millis(1800)
             && composite_pressure < 0.30
-            && probe_pressure == 0.0
+            // With a probe level the floor above decides, so its pressure must not hold more.
+            && (probe_pressure == 0.0 || probe_level > 0)
             && loss_pressure < 0.025)
     {
         target_level

@@ -499,9 +499,8 @@ impl StealthManager {
             // Apply the graduated escalation.
             self.escalate_to_level(level);
 
-            // Inject pressure into the controller's signal_other bucket so the next
-            // actuator derivation sees the escalation alongside probe_level.
-            crate::optimize::telemetry::STEALTH_SIGNAL_OTHER.fetch_add(10, Ordering::Relaxed);
+            // Metric only. The controller of this connection reads the probe level itself.
+            crate::optimize::telemetry::STEALTH_SIGNAL_OTHER.fetch_add(1, Ordering::Relaxed);
 
             // Arm the Reality/MASQUE relay window (Level 2 only). The armed
             // bit may flip mid-connection; the wire image may not (TODO-1059).
@@ -588,6 +587,7 @@ impl StealthManager {
     }
 
     /// Returns the controller-computed Intelligent stealth escalation level (0 = inactive).
+    #[cfg(test)]
     pub(crate) fn intelligent_runtime_level(&self) -> u32 {
         if self.is_intelligent_runtime() {
             self.intelligent_level_hints.effective_level()
@@ -663,8 +663,9 @@ impl StealthManager {
     pub(crate) fn de_escalate_to_level(&self, level: u8) {
         self.escalate_to_level(level);
         if level == 0 {
-            // Full reset: clear escalated flag and timer
+            // Full reset: clear escalated flag, timer and the probes that led to it
             self.escalated.store(false, Ordering::Relaxed);
+            self.probe_hits.store(0, Ordering::Relaxed);
             if let Ok(mut guard) = self.escalated_until.lock() {
                 *guard = None;
             }
@@ -774,13 +775,9 @@ impl StealthManager {
 
     /// Keep Intelligent mode runtime controls in one place.
     /// This includes preference updates for Core H3/MASQUE selection.
-    pub(crate) fn sync_intelligent_runtime_controls(&self, intelligent_level: u32) {
+    pub(crate) fn sync_intelligent_runtime_controls(&self) {
         if !self.is_intelligent_runtime() {
             return;
-        }
-        if intelligent_level > 0 {
-            crate::optimize::telemetry::STEALTH_SIGNAL_RTT_SPIKES
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.maybe_escalate_masque_intelligent();
     }
