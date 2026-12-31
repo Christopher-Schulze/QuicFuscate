@@ -171,7 +171,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y tcpdump
 
       - name: Build diagnostic binaries for the packet proof
-        run: cargo build --locked --release --features wire-proof --bin quicfuscate --bin qf-aead-wire-proof
+        run: cargo build --locked --release --features wire-proof,engine-probe --bin quicfuscate --bin qf-aead-wire-proof --bin qf-e2e-desktop
 
       - name: Installed server provides the tunnel
         shell: bash
