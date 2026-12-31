@@ -363,20 +363,22 @@ export function parseMetrics(text) {
 /** Startup settings without process-wide memory locking, which unprivileged hosts refuse. @param {number} [graceMs] */
 export const serverConfig = (graceMs = 1000) => `[engine]\nmode = "server"\nshutdown_timeout_ms = ${graceMs}\n\n[security]\nlock_memory = false\n`;
 
-/** @typedef {{ config?: string, env?: Record<string, string>, webPort?: number, password?: string, echo?: boolean, lockedKiB?: number }} ServerOptions `lockedKiB` limits the memory that the server may lock */
+/** @typedef {{ config?: string, env?: Record<string, string>, webPort?: number, webRoot?: string, password?: string, echo?: boolean, lockedKiB?: number }} ServerOptions `lockedKiB` limits the memory that the server may lock */
 
 /**
  * Prepare the directory and the command line of a loopback server. Existing files of a restart are kept.
  * @param {string} directory
  * @param {ServerOptions} options
  */
-async function serverLaunch(directory, { config = serverConfig(), env = {}, webPort, password }) {
+async function serverLaunch(directory, { config = serverConfig(), env = {}, webPort, webRoot = join(directory, "web"), password }) {
   /** @param {string} name */
   const path = (name) => join(directory, name);
   if (!existsSync(path("server.crt"))) writeTlsIdentity(directory);
   writeFileSync(path("server.toml"), config);
-  mkdirSync(path("web"), { recursive: true });
-  writeFileSync(path("web/index.html"), "<html>admin fixture</html>");
+  if (!existsSync(webRoot)) {
+    mkdirSync(webRoot, { recursive: true });
+    writeFileSync(join(webRoot, "index.html"), "<html>admin fixture</html>");
+  }
   const [port, metricsPort] = [await freePort("udp"), await freePort("tcp")];
   const web = `127.0.0.1:${webPort ?? (await freePort("tcp"))}`;
   const admin = new AdminClient(`http://${web}`, password);
@@ -384,7 +386,7 @@ async function serverLaunch(directory, { config = serverConfig(), env = {}, webP
     "quicfuscate", "server", "--listen", `127.0.0.1:${port}`, "--public-address", "127.0.0.1", "--metrics-port", String(metricsPort),
     "--cert", path("server.crt"), "--key", path("server.key"),
     "--config", path("server.toml"), "--qkey-store", path("qkeys.json"), "--audit-log", path("audit.ndjson"),
-    "--admin-web", web, "--admin-web-root", path("web"),
+    "--admin-web", web, "--admin-web-root", webRoot,
     "--admin-web-user", admin.user, "--admin-web-password", admin.password,
     ...(WINDOWS ? [] : ["--admin-socket", path("admin.sock")]),
     "--pool-capacity", "32", "--disable-doh", "--no-drop-privileges",

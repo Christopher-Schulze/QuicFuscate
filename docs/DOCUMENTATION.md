@@ -1147,7 +1147,7 @@ Durations, rate limits, sessions and protocol timers use a monotonic clock, so c
 
 Both interfaces are SvelteKit single-page applications (Svelte 5, TypeScript, Vite, Tailwind CSS 4, static adapter). They share the workspace packages `ui`, `theme`, `types`, `time`, `i18n` and `error-reporting`. Error reports are sent only if `PUBLIC_SENTRY_DSN` was set at build time.
 
-Their successor is `apps/dioxus/`, written in Rust with Dioxus Web. It is not shipped yet. The desktop part has every view and dialog and is pixel-identical to the present one. Its messages to the host are the types of `crates/qf-ui-contracts`. `bun scripts/qf.js ui desktop [release]` builds it with Cargo and pinned releases of `wasm-bindgen` and Tailwind CSS, without `node_modules`. Compare two builds with `parity capture` and `parity compare`, and test one with `e2e desktop --build=FOLDER`.
+Their successor is `apps/dioxus/`, written in Rust with Dioxus Web. It is not shipped yet. Both parts have every view and dialog of the present interfaces. All messages to the host and to the server, and the rules both sides share, are the types of `crates/qf-ui-contracts`. `bun scripts/qf.js ui <admin | desktop> [release]` builds one with Cargo and pinned releases of `wasm-bindgen` and Tailwind CSS, without `node_modules`. Compare two builds with `parity capture` and `parity compare`, and test one with `e2e <admin | desktop> --build=FOLDER`. `e2e server` runs the admin interface in a browser against a real server.
 
 ### Desktop App
 

@@ -1,4 +1,5 @@
 use super::*;
+use qf_ui_contracts::admin::{Account, AccountUpdate, Address, ConfigFile, Login, QKeyId};
 
 mod api_handlers;
 pub(super) use api_handlers::*;
@@ -8,26 +9,6 @@ pub(super) struct HttpRequest {
     pub(super) path: String,
     pub(super) headers: Vec<(String, String)>,
     pub(super) body: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct IdPayload {
-    id: String,
-}
-
-#[derive(Deserialize)]
-struct IpPayload {
-    ip: String,
-}
-
-#[derive(Deserialize)]
-struct ConfigPayload {
-    config: String,
-}
-
-#[derive(Deserialize)]
-struct QKeyRevokePayload {
-    id: String,
 }
 
 #[derive(Deserialize)]
@@ -62,7 +43,7 @@ struct QKeyCreatePayload {
     traffic_analysis_policy: Option<crate::transport::config::TrafficAnalysisPolicy>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct IssueQKeyRequest {
     pub name: Option<String>,
     pub port: Option<u16>,
@@ -569,12 +550,6 @@ fn csrf_token_for_request(
     store.csrf_token(&session_id)
 }
 
-#[derive(Deserialize)]
-struct LoginPayload {
-    username: String,
-    password: String,
-}
-
 fn format_peer(peer: Option<SocketAddr>) -> String {
     peer.map(|addr| addr.ip().to_string()).unwrap_or_else(|| "-".to_string())
 }
@@ -685,7 +660,7 @@ pub(super) fn handle_login(
         let mut limiter = rate_limiter.lock();
         limiter.record_attempt(&key);
     }
-    let payload: LoginPayload = match serde_json::from_slice(&req.body) {
+    let payload: Login = match serde_json::from_slice(&req.body) {
         Ok(p) => p,
         Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
     };
@@ -726,10 +701,7 @@ pub(super) fn handle_login(
     let requires_password_change = auth.read().requires_password_change();
     json_response_with_headers(
         200,
-        &AdminResponse::ok_with_data(serde_json::json!({
-            "user": payload.username,
-            "requires_password_change": requires_password_change,
-        })),
+        &AdminResponse::with(&Account { user: payload.username, requires_password_change }),
         vec![("Set-Cookie".to_string(), cookie), (CSRF_TOKEN_HEADER.to_string(), csrf_token)],
     )
 }
@@ -757,15 +729,6 @@ fn handle_logout(
     )
 }
 
-#[derive(Deserialize)]
-struct AdminAuthUpdatePayload {
-    #[serde(default)]
-    new_username: Option<String>,
-    current_password: String,
-    #[serde(default)]
-    new_password: Option<String>,
-}
-
 pub(super) fn handle_admin_auth(
     req: HttpRequest,
     auth: Option<Arc<RwLock<AdminAuth>>>,
@@ -781,18 +744,17 @@ pub(super) fn handle_admin_auth(
 
     if req.method == "GET" {
         let guard = auth.read();
-        let payload = serde_json::json!({
-            "user": guard.user(),
-            "requires_password_change": guard.requires_password_change(),
-        });
-        return admin_json_response(&AdminResponse::ok_with_data(payload));
+        return admin_json_response(&AdminResponse::with(&Account {
+            user: guard.user().to_string(),
+            requires_password_change: guard.requires_password_change(),
+        }));
     }
 
     if req.method != "POST" {
         return text_response(405, "Method Not Allowed");
     }
 
-    let payload: AdminAuthUpdatePayload = match serde_json::from_slice(&req.body) {
+    let payload: AccountUpdate = match serde_json::from_slice(&req.body) {
         Ok(p) => p,
         Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
     };
@@ -832,7 +794,7 @@ pub(super) fn handle_admin_auth(
 
     let new_password = payload.new_password;
     if let Some(ref pw) = new_password {
-        if pw.len() < 6 {
+        if pw.len() < MIN_PASSWORD {
             return json_response(400, &AdminResponse::error("Password too short (min 6 chars)"));
         }
     }

@@ -68,17 +68,18 @@ function lowPriority(command) {
 /**
  * Run one heavy command and fail when it fails.
  * @param {string[]} command
- * @param {{ cwd?: string, env?: Record<string, string>, benchmark?: boolean, capture?: boolean }} [options]
+ * @param {{ cwd?: string, env?: Record<string, string>, benchmark?: boolean, capture?: boolean, space?: number }} [options]
+ *   `space` is what a command with a known small output needs instead of the usual reserve,
  *   `benchmark` keeps full speed, `capture` returns standard output instead of printing it
  * @returns {Promise<string>} captured standard output, otherwise empty
  */
-export async function runHeavy(command, { cwd = REPO_ROOT, env = {}, benchmark = false, capture = false } = {}) {
+export async function runHeavy(command, { cwd = REPO_ROOT, env = {}, benchmark = false, capture = false, space } = {}) {
   const shared = !process.env.CI;
   if (shared && !process.env[HELD]) {
     acquireHeavyLock();
     process.env[HELD] = "1";
   }
-  if (shared) requireFreeSpace();
+  if (shared) requireFreeSpace(space);
   const environment = { ...process.env, ...env };
   if (benchmark) {
     delete environment.CARGO_BUILD_JOBS;
@@ -110,6 +111,6 @@ export async function runHeavy(command, { cwd = REPO_ROOT, env = {}, benchmark =
     if (output) console.error(output.trimEnd());
     throw new CheckFailure([`${command.join(" ")} exited with ${child.signalCode ?? exitCode}`]);
   }
-  if (shared) requireFreeSpace();
+  if (shared) requireFreeSpace(space);
   return output;
 }

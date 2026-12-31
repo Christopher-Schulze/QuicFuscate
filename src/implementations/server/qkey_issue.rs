@@ -137,7 +137,7 @@ pub fn issue_http_admin_qkey(
             fec: req.fec.as_deref(),
             sni_strategy: req.sni_strategy.as_deref(),
             sni_domain: req.sni_domain.as_deref(),
-            bandwidth_policy: req.bandwidth_policy.clone(),
+            bandwidth_policy: req.bandwidth_policy,
             traffic_analysis_policy: req.traffic_analysis_policy,
         },
         "server::issue_http_admin_qkey",

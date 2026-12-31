@@ -1,0 +1,24 @@
+[package]
+name = "qf-ui-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus.workspace = true
+js-sys.workspace = true
+qf-ui-contracts.workspace = true
+qf-ui-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "BeforeUnloadEvent", "Event", "Crypto", "CssStyleDeclaration", "Document", "DomRect", "Element", "Headers", "HtmlElement", "KeyboardEvent",
+    "Location", "Request", "RequestCredentials", "RequestInit", "Response", "Storage", "Window",
+] }
+
+[lints]
+workspace = true

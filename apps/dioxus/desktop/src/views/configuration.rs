@@ -84,7 +84,8 @@ pub fn ConfigurationView() -> Element {
                         Row { title: "Log Level", description: "Affects desktop engine logs",
                             Select {
                                 label: "Log level",
-                                options: LogLevel::ALL.map(LogLevel::name).to_vec(),
+                                options: LogLevel::ALL.map(|level| (level.name(), level.name())).to_vec(),
+                                names_value: true,
                                 value: settings.log_level.name(),
                                 class: "w-[96px]",
                                 onchange: |name| change_settings(|settings| settings.log_level = LogLevel::from_name(name).unwrap_or_default()),

@@ -19,17 +19,20 @@ pub enum ButtonKind {
     Connect,
     /// Black and only wide enough for an icon.
     Icon,
+    /// Red, takes something away for good.
+    Danger,
 }
 
 impl ButtonKind {
     const fn class(self) -> &'static str {
         match self {
-            Self::Primary => "action-save-btn disabled:opacity-55",
-            Self::Dark => "action-refresh-btn disabled:opacity-55",
-            Self::Light => "action-neutral-btn disabled:opacity-55",
-            Self::Alert => "action-disconnect-btn disabled:opacity-55",
-            Self::Connect => "connect-action-btn disabled:opacity-40",
-            Self::Icon => "action-refresh-btn w-[32px] shrink-0 disabled:opacity-45",
+            Self::Primary => "action-save-btn",
+            Self::Dark => "action-refresh-btn",
+            Self::Light => "action-neutral-btn",
+            Self::Alert => "action-disconnect-btn",
+            Self::Connect => "connect-action-btn [--dimmed:0.4]",
+            Self::Danger => "action-revoke-btn",
+            Self::Icon => "action-refresh-btn w-[32px] shrink-0 [--dimmed:0.45]",
         }
     }
 }
@@ -42,18 +45,25 @@ pub fn Button(
     #[props(default)]
     class: &'static str,
     #[props(default)] disabled: bool,
+    /// Sends the form around it.
+    #[props(default)]
+    submits: bool,
+    /// Shows that the action is running. The button stays disabled meanwhile.
+    #[props(default)]
+    busy: bool,
     #[props(default)] label: Option<String>,
     #[props(default)] title: Option<&'static str>,
-    onclick: EventHandler<MouseEvent>,
+    #[props(default)] onclick: EventHandler<MouseEvent>,
     #[props(default)] onpointerdown: EventHandler<PointerEvent>,
     children: Element,
 ) -> Element {
     let mut ripple = use_signal(Vec::new);
     rsx! {
         button {
-            r#type: "button",
+            r#type: if submits { "submit" } else { "button" },
             class: "{kind.class()} {class}",
-            disabled,
+            class: if disabled { "dimmed" },
+            disabled: disabled || busy,
             title,
             "aria-label": label,
             onclick: move |event| onclick.call(event),
@@ -61,9 +71,20 @@ pub fn Button(
                 start_ripple(&mut ripple, &event, RippleColor::Matching);
                 onpointerdown.call(event);
             },
+            if busy {
+                Spinner {}
+            }
             {children}
             Ripple { circles: ripple }
         }
+    }
+}
+
+/// Turns while something is running.
+#[component]
+pub fn Spinner() -> Element {
+    rsx! {
+        span { class: "h-3 w-3 border-2 border-current border-t-transparent rounded-full animate-spin" }
     }
 }
 

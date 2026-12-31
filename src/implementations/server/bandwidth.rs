@@ -22,49 +22,7 @@ use crate::time_source::ProtocolClock;
 const SECONDS_PER_DAY: u64 = 86_400;
 const DENIAL_AUDIT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Effective per-session bandwidth, quota, and scheduling policy.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-pub struct BandwidthPolicy {
-    /// Sustained rate per direction in bytes per second. Zero disables rate limiting.
-    pub rate_bytes_per_second: u64,
-    /// Initial and maximum burst per direction in bytes. Zero disables rate limiting.
-    pub burst_bytes: u64,
-    /// Combined uplink plus downlink quota per UTC day. Zero means unlimited.
-    pub daily_quota_bytes: u64,
-    /// Combined uplink plus downlink quota per UTC calendar month. Zero means unlimited.
-    pub monthly_quota_bytes: u64,
-    /// Deficit-round-robin weight. Higher values receive proportionally more service.
-    pub weight: u16,
-}
-
-impl BandwidthPolicy {
-    pub const MAX_WEIGHT: u16 = 1_000;
-
-    pub fn validate(&self) -> Result<(), String> {
-        if (self.rate_bytes_per_second == 0) != (self.burst_bytes == 0) {
-            return Err(
-                "bandwidth rate_bytes_per_second and burst_bytes must both be zero or nonzero"
-                    .to_string(),
-            );
-        }
-        if self.weight == 0 || self.weight > Self::MAX_WEIGHT {
-            return Err(format!("bandwidth weight must be between 1 and {}", Self::MAX_WEIGHT));
-        }
-        Ok(())
-    }
-}
-
-impl Default for BandwidthPolicy {
-    fn default() -> Self {
-        Self {
-            rate_bytes_per_second: 0,
-            burst_bytes: 0,
-            daily_quota_bytes: 0,
-            monthly_quota_bytes: 0,
-            weight: 1,
-        }
-    }
-}
+pub use qf_ui_contracts::admin::BandwidthPolicy;
 
 /// Direction whose independently paced byte bucket is being charged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -529,7 +487,7 @@ impl PerClientBandwidthManager {
         client_id: u64,
         policy_override: Option<BandwidthPolicy>,
     ) -> Result<(), String> {
-        let policy = policy_override.unwrap_or_else(|| self.default_policy.clone());
+        let policy = policy_override.unwrap_or(self.default_policy);
         policy.validate()?;
         if self.clients.contains_key(&client_id) {
             return Err("bandwidth client already registered".to_string());
@@ -646,7 +604,7 @@ impl PerClientBandwidthManager {
             Err(poisoned) => poisoned.into_inner(),
         };
         Some(BandwidthStats {
-            policy: entry.policy.clone(),
+            policy: entry.policy,
             uplink_available_bytes: entry.uplink_limiter.available_tokens(),
             downlink_available_bytes: entry.downlink_limiter.available_tokens(),
             daily_used_bytes: entry.daily_quota.used_bytes(),

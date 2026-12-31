@@ -26,7 +26,8 @@ export function prepare(host) {
     engine_logs_since: ({ cursor }) => ({ cursor: host.logs?.length ?? 0, lines: (host.logs ?? []).slice(cursor) }),
     engine_logs_clear: () => null,
     detect_cpu_features: () => host.cpu ?? [],
-    updater_runtime_enabled: () => false,
+    updater_runtime_enabled: () => host.updater !== undefined,
+    "plugin:updater|check": () => host.updater ?? null,
     clipboard_read_text: () => host.clipboard ?? "",
     qkey_parse: () => host.qkey ?? { qkeyId: "0123456789ab", remote: "203.0.113.10:4433", sni: "cdn.example.com", hasToken: true, stealth: "dynamic", fec: "auto", extra: null },
     engine_connect: () => null,
@@ -34,16 +35,61 @@ export function prepare(host) {
     engine_rotate: () => null,
   };
   let callbacks = 0;
+  /** @type {Map<number, (message: unknown) => void>} */
+  const registered = new Map();
+  // Lets a test change the host, see its calls and raise its events.
+  /** @type {{ host: typeof host, calls: [string, any][], emit: (event: string, payload: unknown) => void, send: (id: number, message: unknown) => void }} */
+  const control = {
+    host, calls: [],
+    emit: (event, payload) => { for (const [name, parameters] of control.calls) if (name === "plugin:event|listen" && parameters.event === event) registered.get(parameters.handler)?.({ event, payload }); },
+    send: (id, message) => registered.get(id)?.(message),
+  };
+  /** @type {any} */ (window).testHost = control;
   /** @type {any} */ (window).__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
-    transformCallback: () => (callbacks += 1),
+    transformCallback: (/** @type {(message: unknown) => void} */ callback) => { registered.set(callbacks += 1, callback); return callbacks; },
     unregisterCallback: () => {},
     invoke: async (/** @type {string} */ command, /** @type {unknown} */ parameters) => {
+      control.calls.push([command, structuredClone(parameters)]);
       if (host.pending?.includes(command)) return new Promise(() => {});
       if (host.failing?.includes(command)) throw `${command} failed in this test`;
       return commands[command] ? commands[command](parameters) : null;
     },
   };
+}
+
+/**
+ * The same for the admin interface: a server that answers from fixtures inside of the page.
+ * @param {import("./admin.js").ServerState} server
+ */
+export function prepareAdmin(server) {
+  const start = Date.now();
+  let seed = 42;
+  Math.random = () => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed / 2_147_483_648; };
+  // Smooth scrolling runs on real time and would be caught halfway.
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (options) { scroll.call(this, typeof options === "object" ? { ...options, behavior: "instant" } : options); };
+  const reply = (/** @type {number} */ status, /** @type {unknown} */ body) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "X-CSRF-Token": "test" } });
+  const original = window.fetch.bind(window);
+  window.fetch = Object.assign(async (/** @type {RequestInfo | URL} */ input, /** @type {RequestInit | undefined} */ init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (!url.pathname.startsWith("/api/")) return original(input, init);
+    const method = (input instanceof Request ? input.method : init?.method) ?? "GET";
+    const call = `${method} ${url.pathname}`;
+    if (server.pending.includes(call)) return new Promise(() => {});
+    const error = server.errors[call];
+    if (error) return reply(error[0], { success: false, message: error[1] });
+    let data = server.data[url.pathname] ?? null;
+    if (url.pathname === "/api/status") {
+      const status = /** @type {{ bytes_in: number, bytes_out: number }} */ (data);
+      const moved = (/** @type {number} */ perSecond) => Math.round(perSecond * (Date.now() - start) / 1000);
+      data = { ...status, bytes_in: status.bytes_in + moved(server.transfer.down), bytes_out: status.bytes_out + moved(server.transfer.up) };
+    }
+    // Every line is delivered once.
+    if (url.pathname === "/api/logs" && url.searchParams.get("cursor") !== "0") data = { .../** @type {object} */ (data), lines: [] };
+    return reply(200, { success: true, message: null, data });
+  }, { preconnect() {} });
 }
 
 /** What assistive technology and a layout check see, readable in a difference. */

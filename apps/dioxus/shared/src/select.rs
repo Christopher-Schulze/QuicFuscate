@@ -3,13 +3,18 @@ use crate::{Icon, IconShape};
 use dioxus::prelude::*;
 use dioxus::web::WebEventExt;
 use wasm_bindgen::JsCast;
+use web_sys::{ScrollIntoViewOptions, ScrollLogicalPosition};
+
+/// A value and the text it is shown as.
+pub type SelectOption = (&'static str, &'static str);
 
 /// The open list. It is drawn by [`SelectLayer`] above everything else, where no surrounding card cuts it off.
 #[derive(Clone, PartialEq)]
 struct OpenList {
     label: &'static str,
-    options: Vec<&'static str>,
+    options: Vec<SelectOption>,
     value: String,
+    max_height: Option<u32>,
     highlighted: usize,
     center: f64,
     top: f64,
@@ -18,8 +23,8 @@ struct OpenList {
 
 impl OpenList {
     fn choose(&self, index: usize) {
-        if let Some(option) = self.options.get(index) {
-            self.onchange.call(option);
+        if let Some((value, _)) = self.options.get(index) {
+            self.onchange.call(value);
         }
     }
 }
@@ -34,12 +39,24 @@ fn close() {
 #[component]
 pub fn Select(
     label: &'static str,
-    options: Vec<&'static str>,
+    options: Vec<SelectOption>,
     value: String,
-    class: &'static str,
+    #[props(default)] class: &'static str,
+    /// The name of the control also says what is chosen.
+    #[props(default)]
+    names_value: bool,
+    /// Height in pixels from which on the list scrolls.
+    #[props(default)]
+    max_height: Option<u32>,
     onchange: EventHandler<&'static str>,
 ) -> Element {
     let mut trigger = use_signal(|| None::<web_sys::Element>);
+    let text = options
+        .iter()
+        .find(|(each, _)| *each == value)
+        .map_or(value.as_str(), |(_, text)| text)
+        .to_owned();
+    let name = if names_value { format!("{label} {text}") } else { label.to_owned() };
     let is_open = OPEN.read().as_ref().is_some_and(|list| list.label == label);
     use_drop(move || {
         if OPEN.peek().as_ref().is_some_and(|list| list.label == label) {
@@ -54,11 +71,12 @@ pub fn Select(
             else {
                 return;
             };
-            let highlighted = options.iter().position(|option| *option == value).unwrap_or(0);
+            let highlighted = options.iter().position(|(each, _)| *each == value).unwrap_or(0);
             *OPEN.write() = Some(OpenList {
                 label,
                 options: options.clone(),
                 value: value.clone(),
+                max_height,
                 highlighted,
                 center: area.left() + area.width() / 2.0,
                 top: area.bottom() + 4.0,
@@ -70,7 +88,7 @@ pub fn Select(
         button {
             r#type: "button",
             class: "h-8 min-h-8 px-2.5 rounded-md dashboard-heading-sans glass-nav-pill glass-select-edge inline-flex items-center justify-between gap-1 text-[11px] text-black cursor-pointer focus:outline-none {class}",
-            "aria-label": "{label} {value}",
+            "aria-label": "{name}",
             "aria-haspopup": "listbox",
             "aria-expanded": "{is_open}",
             onmounted: move |event| trigger.set(event.data().try_as_web_event()),
@@ -80,7 +98,7 @@ pub fn Select(
                 }
             },
             onkeydown: move |event| handle_key(&event, is_open, open),
-            span { class: "truncate", "{value}" }
+            span { class: "truncate", "{text}" }
             Icon { shape: IconShape::ChevronDown, class: "h-3 w-3 text-black shrink-0" }
         }
     }
@@ -124,7 +142,7 @@ fn handle_key(event: &KeyboardEvent, is_open: bool, open: Callback) {
             let start = character.to_lowercase();
             let next = (1..=list.options.len())
                 .map(|step| (list.highlighted + step) % list.options.len())
-                .find(|index| list.options[*index].to_lowercase().starts_with(&start));
+                .find(|index| list.options[*index].1.to_lowercase().starts_with(&start));
             if let Some(next) = next {
                 highlight(next);
             }
@@ -132,6 +150,20 @@ fn handle_key(event: &KeyboardEvent, is_open: bool, open: Callback) {
         _ => return,
     }
     event.prevent_default();
+    // A dialog around the control would close as well.
+    event.stop_propagation();
+}
+
+/// Scroll no further than needed.
+fn nearest() -> ScrollIntoViewOptions {
+    let options = ScrollIntoViewOptions::new();
+    options.set_block(ScrollLogicalPosition::Nearest);
+    options
+}
+
+/// Whether a press outside belongs to the open list.
+pub fn select_is_open() -> bool {
+    OPEN.peek().is_some()
 }
 
 /// Draws the open list. Every interface has exactly one, behind its other content.
@@ -159,6 +191,11 @@ pub fn SelectLayer() -> Element {
     });
     let Some(list) = OPEN() else { return rsx! {} };
     let left = (list.center - width() / 2.0).round();
+    let height = list
+        .max_height
+        .map(|height| format!("max-height: {height}px; overflow-y: auto"))
+        .unwrap_or_default();
+    let (is_scrolling, first) = (list.max_height.is_some(), list.highlighted);
     let choose = {
         let list = list.clone();
         use_callback(move |index: usize| {
@@ -171,7 +208,7 @@ pub fn SelectLayer() -> Element {
             role: "listbox",
             tabindex: "-1",
             class: "fixed z-[9999] flex flex-col min-w-max rounded-lg p-1 outline-none animate-in fade-in-0 zoom-in-95 duration-200 dashboard-heading-sans",
-            style: "left: {left}px; top: {list.top.round()}px; background: rgba(255,255,255,0.82); border: 1px solid rgba(255,255,255,0.70); box-shadow: 0 8px 24px rgba(18,26,44,0.14), 0 2px 6px rgba(0,0,0,0.06);",
+            style: "left: {left}px; top: {list.top.round()}px; background: rgba(255,255,255,0.82); border: 1px solid rgba(255,255,255,0.70); box-shadow: 0 8px 24px rgba(18,26,44,0.14), 0 2px 6px rgba(0,0,0,0.06); {height}",
             onmounted: move |event| {
                 // The layout width, which the opening animation does not change.
                 let element = event.data().try_as_web_event();
@@ -179,10 +216,16 @@ pub fn SelectLayer() -> Element {
                     width.set(f64::from(element.offset_width()));
                 }
             },
-            for (index, option) in list.options.iter().copied().enumerate() {
+            for (index, (option, text)) in list.options.iter().copied().enumerate() {
                 div {
                     key: "{option}",
                     role: "option",
+                    onmounted: move |event| {
+                        let option = event.data().try_as_web_event();
+                        if let Some(option) = option.filter(|_| is_scrolling && index == first) {
+                            option.scroll_into_view_with_scroll_into_view_options(&nearest());
+                        }
+                    },
                     "aria-selected": (option == list.value).then_some("true"),
                     class: "relative flex items-center gap-1.5 text-[11px] text-black px-2 py-1.5 rounded-md cursor-pointer select-none transition-colors duration-100",
                     class: if index == list.highlighted { "bg-white/50" },
@@ -192,13 +235,15 @@ pub fn SelectLayer() -> Element {
                             list.highlighted = index;
                         }
                     },
+                    // The focus stays on the control.
+                    onpointerdown: |event| event.prevent_default(),
                     onpointerup: move |_| choose.call(index),
                     span { class: "w-3 h-3 flex items-center justify-center shrink-0",
                         if option == list.value {
                             Icon { shape: IconShape::Check, class: "h-3 w-3 text-black", stroke_width: 2.5 }
                         }
                     }
-                    "{option}"
+                    "{text}"
                 }
             }
         }

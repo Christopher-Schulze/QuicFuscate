@@ -3,6 +3,18 @@ use dioxus::prelude::*;
 /// Line drawings from Lucide (ISC license), on a 24 by 24 grid.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IconShape {
+    Activity,
+    Eye,
+    EyeOff,
+    Gauge,
+    LayoutDashboard,
+    LogOut,
+    Power,
+    RotateCw,
+    Shield,
+    ShieldAlert,
+    ShieldCheck,
+    TriangleAlert,
     ArrowDownUp,
     Check,
     ChevronDown,
@@ -20,6 +32,52 @@ pub enum IconShape {
 /// Inner markup and class name of a shape.
 const fn drawing(shape: IconShape) -> (&'static str, &'static str) {
     match shape {
+        IconShape::Activity => (
+            "activity",
+            r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>"#,
+        ),
+        IconShape::Eye => (
+            "eye",
+            r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#,
+        ),
+        IconShape::EyeOff => (
+            "eye-off",
+            r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#,
+        ),
+        IconShape::Gauge => {
+            ("gauge", r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#)
+        }
+        IconShape::LayoutDashboard => (
+            "layout-dashboard",
+            r#"<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>"#,
+        ),
+        IconShape::LogOut => (
+            "log-out",
+            r#"<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>"#,
+        ),
+        IconShape::Power => {
+            ("power", r#"<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>"#)
+        }
+        IconShape::RotateCw => (
+            "rotate-cw",
+            r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#,
+        ),
+        IconShape::Shield => (
+            "shield",
+            r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"#,
+        ),
+        IconShape::ShieldAlert => (
+            "shield-alert",
+            r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>"#,
+        ),
+        IconShape::ShieldCheck => (
+            "shield-check",
+            r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"#,
+        ),
+        IconShape::TriangleAlert => (
+            "triangle-alert",
+            r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#,
+        ),
         IconShape::ArrowDownUp => (
             "arrow-down-up",
             r#"<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>"#,

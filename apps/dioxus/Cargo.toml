@@ -1,6 +1,6 @@
 # The browser part of both interfaces. An own workspace, so nothing of the engine or the server reaches the page.
 [workspace]
-members = ["desktop", "shared"]
+members = ["admin", "desktop", "shared"]
 resolver = "2"
 
 [workspace.package]
@@ -29,6 +29,11 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# Test builds are loaded by a browser again and again.
+[profile.dev]
+debug = false
+opt-level = 1
 
 [profile.release]
 opt-level = "z"

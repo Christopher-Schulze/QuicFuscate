@@ -631,7 +631,7 @@ mod tests {
             monthly_quota_bytes: 30_000,
             weight: 1,
         };
-        let manager = PerClientBandwidthManager::new(global_policy.clone()).unwrap();
+        let manager = PerClientBandwidthManager::new(global_policy).unwrap();
         let mut sessions = SessionManager::with_bandwidth_manager(4, manager);
         let session = Session::new("127.0.0.1:12345".parse().unwrap(), Ipv4Addr::new(10, 8, 0, 2));
         let id = sessions.add(session).unwrap();
@@ -645,7 +645,7 @@ mod tests {
             monthly_quota_bytes: 50_000,
             weight: 2,
         };
-        sessions.update_bandwidth_policy(id, qkey_policy.clone()).unwrap();
+        sessions.update_bandwidth_policy(id, qkey_policy).unwrap();
         assert_eq!(sessions.bandwidth_stats(id).unwrap().policy, qkey_policy);
         assert_eq!(
             sessions.check_bandwidth(id, BandwidthDirection::Uplink, 500),
@@ -659,7 +659,7 @@ mod tests {
             monthly_quota_bytes: 70_000,
             weight: 3,
         };
-        sessions.update_bandwidth_policy(id, admin_policy.clone()).unwrap();
+        sessions.update_bandwidth_policy(id, admin_policy).unwrap();
         let stats = sessions.bandwidth_stats(id).unwrap();
         assert_eq!(stats.policy, admin_policy);
         assert_eq!(stats.daily_used_bytes, 500);

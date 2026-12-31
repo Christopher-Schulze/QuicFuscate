@@ -27,6 +27,55 @@ pub fn bit_rate(bits_per_second: f64) -> String {
     }
 }
 
+/// Unit and value with about three digits, `step` between two units.
+fn scaled(value: f64, step: f64, units: &[&str]) -> String {
+    let (mut value, mut unit) = (value.max(0.0), 0);
+    while value >= step && unit + 1 < units.len() {
+        value /= step;
+        unit += 1;
+    }
+    let digits = if value >= 100.0 {
+        0
+    } else if value >= 10.0 {
+        1
+    } else {
+        2
+    };
+    format!("{value:.digits$} {}", units[unit])
+}
+
+/// A rate with about three digits.
+pub fn short_bit_rate(bits_per_second: f64) -> String {
+    scaled(bits_per_second, 1000.0, &["bit/s", "Kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"])
+}
+
+/// An amount of data with about three digits.
+pub fn short_bytes(bytes: u64) -> String {
+    scaled(bytes as f64, KIB, &["B", "KB", "MB", "GB", "TB"])
+}
+
+/// A whole number in groups of three digits.
+pub fn count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// The two biggest units of a duration.
+pub fn short_duration(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
 pub fn duration(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
     let clock = format!("{hours:02}:{minutes:02}:{:02}", seconds % 60);
@@ -68,6 +117,31 @@ mod tests {
         assert_eq!(
             [duration(59), duration(4521), duration(90_061)],
             ["00:00:59", "01:15:21", "1d 01:01:01"]
+        );
+    }
+
+    #[test]
+    fn short_numbers_have_about_three_digits() {
+        assert_eq!(
+            [
+                short_bit_rate(0.0),
+                short_bit_rate(999.0),
+                short_bit_rate(19_800_000.0),
+                short_bit_rate(3_172_000.0)
+            ],
+            ["0.00 bit/s", "999 bit/s", "19.8 Mbit/s", "3.17 Mbit/s"]
+        );
+        assert_eq!(
+            [short_bytes(0), short_bytes(1_234_567_890), short_bytes(98_765_432)],
+            ["0.00 B", "1.15 GB", "94.2 MB"]
+        );
+        assert_eq!(
+            [count(0), count(999), count(1234), count(1_234_567)],
+            ["0", "999", "1,234", "1,234,567"]
+        );
+        assert_eq!(
+            [short_duration(59), short_duration(75), short_duration(93_784)],
+            ["59s", "1m 15s", "26h 3m"]
         );
     }
 

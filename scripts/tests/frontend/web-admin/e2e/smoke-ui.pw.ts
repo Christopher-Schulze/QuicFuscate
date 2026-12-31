@@ -238,7 +238,7 @@ test.describe("Web Admin UI Smoke", () => {
     }
     await expect(page.getByRole("main").getByText("Logs", { exact: true })).toBeVisible();
     const logsSave = page.locator("button.action-save-btn:has-text('Save')").first();
-    const logsCopy = page.locator("button.action-copy-btn").first();
+    const logsCopy = page.getByRole("button", { name: "Copy", exact: true }).first();
     await expect(logsSave).toBeVisible();
     await expect(logsCopy).toBeVisible();
     await expect(logsSave).toHaveCSS("color", "rgb(255, 255, 255)");

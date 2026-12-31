@@ -127,11 +127,7 @@ impl LiveServerState {
                 }
             } else {
                 let policy = self.qkey_auth.get(&conn_id).map(|state| {
-                    (
-                        state.key_id.clone(),
-                        state.bandwidth_policy.clone(),
-                        state.traffic_analysis_policy,
-                    )
+                    (state.key_id.clone(), state.bandwidth_policy, state.traffic_analysis_policy)
                 });
                 let Some((key_id, bandwidth_policy, traffic_analysis_policy)) = policy else {
                     return;

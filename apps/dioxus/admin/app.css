@@ -1,0 +1,74 @@
+@import "tailwindcss" source(none);
+@source "./src";
+@source "../shared/src";
+@import "../../../packages/theme/index.css";
+@import "../../../packages/theme/login.css";
+@import "../shared/components.css";
+
+/* How much a button steps back that cannot be used now. In dialogs only the login does. */
+:root,
+.qf-login-dialog-shell { --dimmed: 0.35; }
+.dialog-typography { --dimmed: 1; }
+
+/* A refused login shakes the dialog. Two equal animations, so that each refusal starts one. */
+.qf-refuse[data-refusal="1"] { animation: qf-shake-frames 0.42s cubic-bezier(0.22, 1, 0.36, 1); }
+.qf-refuse[data-refusal="0"] { animation: qf-shake-again 0.42s cubic-bezier(0.22, 1, 0.36, 1); }
+
+@keyframes qf-shake-again {
+  0% { transform: translateX(0); }
+  16% { transform: translateX(-11px); }
+  36% { transform: translateX(9px); }
+  60% { transform: translateX(-6px); }
+  82% { transform: translateX(3px); }
+  100% { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qf-refuse { animation-name: none !important; }
+}
+
+/* Addresses appear from above and shrink when they leave */
+.address-enter { animation: address-drop 220ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards; }
+.address-leave { animation: address-shrink 120ms cubic-bezier(0.645, 0, 0.785, 0.39) forwards; }
+
+@keyframes address-drop {
+  from { opacity: 0; transform: translateY(-10px); }
+}
+
+@keyframes address-shrink {
+  to { opacity: 0; transform: scale(0.97); }
+}
+
+/* Parts that open and close their height. The text fades before the height is gone. */
+.unfold,
+.fold { display: grid; }
+
+.unfold > *,
+.fold > * { min-height: 0; animation: clipped 380ms; }
+
+.unfold { animation: unfold 380ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards; }
+.fold { animation: fold 380ms cubic-bezier(0.645, 0, 0.785, 0.39) forwards; }
+
+/* Only while the height changes, because it would also cut off shadows. */
+@keyframes clipped {
+  from, to { overflow: hidden; }
+}
+
+@keyframes unfold {
+  from { grid-template-rows: 0fr; opacity: 0; }
+  68% { opacity: 1; }
+  to { grid-template-rows: 1fr; }
+}
+
+@keyframes fold {
+  from { grid-template-rows: 1fr; opacity: 1; }
+  68% { opacity: 0; }
+  to { grid-template-rows: 0fr; opacity: 0; }
+}
+
+/* The part below the logging modes */
+.panel-enter { animation: panel-rise 240ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards; }
+
+@keyframes panel-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}

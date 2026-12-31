@@ -405,6 +405,14 @@ impl AdminResponse {
         Self { success: true, message: None, data: Some(data) }
     }
 
+    /// Answer with one of the messages of `qf_ui_contracts::admin`.
+    pub fn with(data: &impl Serialize) -> Self {
+        match serde_json::to_value(data) {
+            Ok(data) => Self::ok_with_data(data),
+            Err(error) => Self::error(format!("Answer could not be written: {error}")),
+        }
+    }
+
     pub fn error(msg: impl Into<String>) -> Self {
         Self { success: false, message: Some(msg.into()), data: None }
     }

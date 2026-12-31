@@ -82,6 +82,7 @@ qf-transport-frames = { path = "crates/qf-transport-frames" }
 qf-transport-pn = { path = "crates/qf-transport-pn" }
 qf-transport-recovery = { path = "crates/qf-transport-recovery" }
 qf-transport-version = { path = "crates/qf-transport-version" }
+qf-ui-contracts = { path = "crates/qf-ui-contracts" }
 qf-transport-types = { path = "crates/qf-transport-types" }
 qf-transport-udp = { path = "crates/qf-transport-udp" }
 aligned_box = "0.3"

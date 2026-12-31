@@ -61,7 +61,11 @@ export async function runDev(args) {
 /** @param {string[]} args */
 export async function runBrowserTests(args) {
   const [app, ...options] = args;
-  if (!isApp(app)) throw new UsageError("Usage: bun scripts/qf.js e2e <admin|desktop> [--build=FOLDER] [playwright option...]");
+  if (app === "server") {
+    if (options.length > 0) throw new UsageError("Usage: bun scripts/qf.js e2e server");
+    return runHeavy([process.execPath, "test", "--timeout", "120000", "./scripts/tests/frontend/real-server.test.js"], { space: 3_000_000_000 });
+  }
+  if (!isApp(app)) throw new UsageError("Usage: bun scripts/qf.js e2e server | e2e <admin|desktop> [--build=FOLDER] [playwright option...]");
   const build = options[0]?.startsWith("--build=") ? resolve(/** @type {string} */ (options.shift()).slice("--build=".length)) : null;
   if (build && !existsSync(join(build, "index.html"))) throw new UsageError(`no index.html in ${build}`);
   const cwd = join(REPO_ROOT, APPS[app]);
@@ -86,7 +90,8 @@ export async function runBrowserTests(args) {
   const server = build ? serve(build, Number(new URL(DEV_URLS[app]).port)) : null;
   if (server) env.PW_REUSE_SERVER = "1";
   try {
-    await runHeavy([process.execPath, "run", "playwright", "test", ...options], { cwd, env });
+    // With a finished build the tests only write a few pictures.
+    await runHeavy([process.execPath, "run", "playwright", "test", ...options], { cwd, env, space: build ? 3_000_000_000 : undefined });
   } finally {
     server?.stop(true);
   }

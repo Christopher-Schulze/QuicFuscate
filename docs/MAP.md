@@ -190,7 +190,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `apps/svelte-desktop/` | desktop UI (SvelteKit, static build) |
 | `apps/tauri/src-tauri/` | native host: commands, state, secrets, engine ownership; its own Cargo workspace and lockfile |
 | `apps/svelte-admin/` | web admin UI (SvelteKit, static build) |
-| `apps/dioxus/` | successor of both interfaces in Rust (Dioxus Web), its own Cargo workspace and lockfile. `desktop/` is complete and not shipped yet, `shared/` holds the common controls |
+| `apps/dioxus/` | successor of both interfaces in Rust (Dioxus Web), its own Cargo workspace and lockfile. `admin/` and `desktop/` are complete and not shipped yet, `shared/` holds the common controls |
 | `packages/ui/`, `packages/theme/` | shared components and CSS |
 | `packages/types/`, `packages/i18n/`, `packages/time/`, `packages/error-reporting/` | shared types, locale, clock and error helpers |
 

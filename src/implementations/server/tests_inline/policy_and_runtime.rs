@@ -519,7 +519,7 @@ fn test_qkey_auth_success_associates_session_and_revocation_closes_client() {
         QKeyAuthState {
             key_id: "test-key".to_string(),
             expected_token_sha256: "deadbeef".to_string(),
-            bandwidth_policy: Some(qkey_policy.clone()),
+            bandwidth_policy: Some(qkey_policy),
             traffic_analysis_policy: Some(traffic_analysis_policy),
             expires_at: None,
             authed: false,
@@ -1076,6 +1076,88 @@ fn a_durable_blocked_ip_change_reports_success_and_survives_a_reload() {
     // as a durable change either.
     assert!(!handler.handle_unblock("203.0.113.8").success);
     let _ = std::fs::remove_file(&store);
+}
+
+/// The admin interface reads every answer with these types and refuses anything else.
+#[test]
+fn every_admin_answer_has_the_form_the_interface_reads() {
+    use qf_ui_contracts::admin as contract;
+    fn read<Data: serde::de::DeserializeOwned>(answer: AdminResponse) -> Data {
+        assert!(answer.success, "{answer:?}");
+        serde_json::from_value(answer.data.expect("an answer with data")).expect("the agreed form")
+    }
+
+    let clients = std::collections::HashMap::from([(
+        "192.0.2.7:50000".parse().expect("address"),
+        ClientSnapshot::new("dynamic"),
+    )]);
+    let (tx, _rx) = mpsc::unbounded_channel::<AdminAction>();
+    let core = ServerAdminCore::new(
+        Arc::new(Metrics::new()),
+        Arc::new(parking_lot::RwLock::new(std::collections::HashSet::from(["203.0.113.8"
+            .parse()
+            .expect("address")]))),
+        Arc::new(std::sync::Mutex::new(clients)),
+        Arc::new(RwLock::new(SessionManager::new(16))),
+        ServerAdminControlPlane {
+            actions: tx,
+            listen_addr: "203.0.113.5:4433".to_string(),
+            public_address: Arc::default(),
+            certificate: None,
+            stealth_settings: Arc::default(),
+            qkeys: Arc::new(std::sync::Mutex::new(QKeyRegistry::new_in_memory(16, None))),
+            graceful_shutdown: Arc::new(GracefulShutdown::new(5_000)),
+        },
+        #[cfg(feature = "rate_limiter")]
+        GeoIpStatus::Disabled,
+    );
+    let log = Arc::new(crate::implementations::server::admin_logs::AdminLogBuffer::new(8));
+    log.push(log::Level::Warn, "a line");
+    let mode = Arc::new(parking_lot::RwLock::new("normal".to_string()));
+    let handler = ServerAdminHttpRuntimeHandler::new(core, None, None, mode.clone(), log);
+
+    assert_eq!(read::<contract::Status>(handler.handle_status()).listen, "203.0.113.5:4433");
+    let metrics = read::<contract::Metrics>(handler.handle_metrics_json());
+    for name in
+        [contract::Metrics::REJECTED, contract::Metrics::BYTES_IN, contract::Metrics::BYTES_OUT]
+    {
+        assert_eq!(metrics.count(name), Some(0), "{name}");
+    }
+    let clients = serde_json::to_value(handler.handle_list_clients()).expect("clients");
+    let clients: Vec<contract::Client> = serde_json::from_value(clients).expect("the agreed form");
+    assert_eq!(clients[0].ip, "192.0.2.7");
+    assert_eq!(
+        read::<contract::BlockedAddresses>(handler.handle_list_blocked_ips()).ips,
+        ["203.0.113.8"]
+    );
+    assert_eq!(read::<contract::DrainStatus>(handler.handle_drain_status()).grace_period_ms, 5_000);
+    let logs = read::<contract::Logs>(handler.handle_get_logs(0));
+    assert_eq!(
+        (logs.lines[0].msg.as_str(), logs.lines[0].level),
+        ("a line", qf_ui_contracts::log::LogLevel::Warn)
+    );
+    for (name, expected) in [
+        ("verbose", contract::LogMode::Verbose),
+        ("normal", contract::LogMode::Normal),
+        ("minimal", contract::LogMode::Minimal),
+        ("no-log", contract::LogMode::NoLog),
+    ] {
+        *mode.write() = name.to_string();
+        assert_eq!(
+            read::<contract::LogSettings>(handler.handle_get_logging_config()).mode,
+            expected
+        );
+        read::<contract::Logs>(handler.handle_get_logs(0));
+    }
+
+    let issued =
+        read::<contract::IssuedQKey>(handler.handle_qkey(IssueQKeyRequest {
+            name: Some("Phone".to_string()),
+            ..Default::default()
+        }));
+    assert!(issued.qkey.starts_with("QKey-"));
+    let listed = read::<contract::QKeyList>(handler.handle_list_qkeys());
+    assert_eq!((listed.keys.len(), listed.keys[0].name.as_deref()), (1, Some("Phone")));
 }
 
 #[test]

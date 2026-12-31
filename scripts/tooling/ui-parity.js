@@ -5,15 +5,15 @@ import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
 import { CheckFailure, UsageError } from "./errors.js";
 import { REPO_ROOT } from "./repo.js";
-import { describe, finishAnimations, prepare } from "../tests/frontend/parity/page.js";
+import { describe, finishAnimations, prepare, prepareAdmin } from "../tests/frontend/parity/page.js";
 
-const USAGE = "Usage: bun scripts/qf.js parity capture <desktop> <build directory> <output directory> [case...] | parity compare <reference> <candidate>";
+const USAGE = "Usage: bun scripts/qf.js parity capture <desktop | admin> <build directory> <output directory> [case...] | parity compare <reference> <candidate>";
 /** Every clock starts here, so ages, dates and intervals are the same in every run. */
 const NOW = new Date("2025-01-01T12:00:00Z");
 /** Divides every polling interval of the interfaces. */
 const CLOCK_STEP = 50;
-const WINDOW = { width: 900, height: 670 };
-const APPS = /** @type {const} */ ({ desktop: "apps/svelte-desktop" });
+/** Where the browser is installed, and the size of the window. */
+const APPS = { desktop: { folder: "apps/svelte-desktop", width: 900, height: 670 }, admin: { folder: "apps/svelte-admin", width: 900, height: 937 } };
 
 /**
  * The Mac application shows its pages in WebKit, which blurs backgrounds under the prefixed name as well. The minifier of
@@ -41,7 +41,7 @@ export function serve(directory, port = 0) {
 }
 
 /** @param {keyof typeof APPS} app @returns {typeof import("playwright-core")} */
-const playwright = (app) => createRequire(join(REPO_ROOT, APPS[app], "package.json"))("@playwright/test");
+const playwright = (app) => createRequire(join(REPO_ROOT, APPS[app].folder, "package.json"))("@playwright/test");
 
 /**
  * Images are decoded in the background, so take the first picture that repeats. The browser may also scale an image from
@@ -76,22 +76,26 @@ async function capture(app, build, output, only) {
   if (unknown.length > 0) throw new UsageError(`unknown cases: ${unknown.join(", ")}`);
   const server = serve(directory);
   // Drawn by the processor: graphics hardware rounds blurred backgrounds differently from run to run.
-  const browser = await playwright(app).chromium.launch({ channel: "chromium", args: ["--disable-gpu"] });
+  const browser = await playwright(app).chromium.launch({ channel: "chromium", args: ["--disable-gpu", "--disable-smooth-scrolling"] });
   try {
-    for (const { name, host, options = {}, steps } of /** @type {import("../tests/frontend/parity/desktop.js").ParityCase[]} */ (CASES)) {
+    for (const each of CASES) {
+      const { name, options = {}, steps } = each;
       if (only.length > 0 && !only.includes(name)) continue;
       const context = await browser.newContext({
-        viewport: { width: options.width ?? WINDOW.width, height: options.height ?? WINDOW.height }, deviceScaleFactor: options.scale ?? 1,
+        viewport: { width: options.width ?? APPS[app].width, height: options.height ?? APPS[app].height }, deviceScaleFactor: options.scale ?? 1,
         locale: "en-US", timezoneId: "UTC", colorScheme: "light", reducedMotion: options.reducedMotion ?? "no-preference",
       });
       const page = await context.newPage();
+      // Other work on the same machine can take most of it.
+      page.setDefaultTimeout(180_000);
       /** @type {string[]} */
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       // Installed clocks keep running until they are paused.
       await page.clock.install({ time: new Date(NOW.getTime() - 1_000) });
       await page.clock.pauseAt(NOW);
-      await page.addInitScript(prepare, host ?? null);
+      if (app === "admin") await page.addInitScript(prepareAdmin, each.server);
+      else await page.addInitScript(prepare, each.host ?? null);
       // Everything is loaded before the clock moves for the first time.
       await page.goto(server.url.href, { waitUntil: "networkidle" });
       await page.locator('#qf-app-stage[data-hydrated="true"]').waitFor();

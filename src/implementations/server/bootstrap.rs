@@ -354,7 +354,9 @@ pub(crate) fn read_runtime_config(config_path: Option<&std::path::Path>) -> Admi
         return AdminResponse::error("Config path not set");
     };
     match std::fs::read_to_string(path) {
-        Ok(contents) => AdminResponse::ok_with_data(serde_json::json!({ "config": contents })),
+        Ok(contents) => {
+            AdminResponse::with(&qf_ui_contracts::admin::ConfigFile { config: contents })
+        }
         Err(e) => AdminResponse::error(format!("Config read failed: {}", e)),
     }
 }

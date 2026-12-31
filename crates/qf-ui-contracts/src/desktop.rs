@@ -5,6 +5,8 @@ mod engine;
 use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+pub use crate::log::LogLevel;
+
 /// JSON has no form for a number that could not be measured. It arrives as `null` and counts as zero.
 fn null_as_zero<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     Option::<f64>::deserialize(deserializer).map(Option::unwrap_or_default)
@@ -321,35 +323,6 @@ pub struct EngineConnectRequest {
     pub alternate_circuit: Option<PersistedCircuit>,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Unknown))]
     pub settings: Option<Value>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LogLevel {
-    Error,
-    Warn,
-    #[default]
-    Info,
-    Debug,
-    Trace,
-}
-
-impl LogLevel {
-    pub const ALL: [Self; 5] = [Self::Error, Self::Warn, Self::Info, Self::Debug, Self::Trace];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::Warn => "warn",
-            Self::Info => "info",
-            Self::Debug => "debug",
-            Self::Trace => "trace",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|level| level.name() == name)
-    }
 }
 
 /// Settings of the application. Fields this version does not know are kept when it saves.

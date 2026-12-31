@@ -66,7 +66,7 @@ pub(super) fn handle_api(
         ("GET", "/api/metrics/json") => admin_json_response(&handler.handle_metrics_json()),
         ("GET", "/api/qkeys") => admin_json_response(&handler.handle_list_qkeys()),
         ("POST", "/api/kick") => {
-            let payload: IdPayload = match serde_json::from_slice(&req.body) {
+            let payload: QKeyId = match serde_json::from_slice(&req.body) {
                 Ok(p) => p,
                 Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
             };
@@ -82,7 +82,7 @@ pub(super) fn handle_api(
             admin_json_response(&resp)
         }
         ("POST", "/api/block") => {
-            let payload: IpPayload = match serde_json::from_slice(&req.body) {
+            let payload: Address = match serde_json::from_slice(&req.body) {
                 Ok(p) => p,
                 Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
             };
@@ -94,7 +94,7 @@ pub(super) fn handle_api(
             admin_json_response(&resp)
         }
         ("POST", "/api/unblock") => {
-            let payload: IpPayload = match serde_json::from_slice(&req.body) {
+            let payload: Address = match serde_json::from_slice(&req.body) {
                 Ok(p) => p,
                 Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
             };
@@ -173,7 +173,7 @@ pub(super) fn handle_api(
             admin_json_response(&resp)
         }
         ("POST", "/api/qkeys/revoke") => {
-            let payload: QKeyRevokePayload = match serde_json::from_slice(&req.body) {
+            let payload: QKeyId = match serde_json::from_slice(&req.body) {
                 Ok(p) => p,
                 Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
             };
@@ -196,7 +196,7 @@ pub(super) fn handle_api(
             admin_json_response(&resp)
         }
         ("POST", "/api/config") => {
-            let payload: ConfigPayload = match serde_json::from_slice(&req.body) {
+            let payload: ConfigFile = match serde_json::from_slice(&req.body) {
                 Ok(p) => p,
                 Err(_) => return json_response(400, &AdminResponse::error("Invalid JSON")),
             };

@@ -1,4 +1,4 @@
-use crate::browser::sleep;
+use crate::browser::{document, sleep};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::time::Duration;
@@ -46,18 +46,34 @@ struct Toast {
     id: usize,
     message: String,
     tone: Tone,
+    place: Option<(f64, f64)>,
 }
 
 const SHOWN_FOR: Duration = Duration::from_millis(2800);
 
 static TOASTS: GlobalSignal<Vec<Toast>> = Signal::global(Vec::new);
 static NEXT_ID: GlobalSignal<usize> = Signal::global(|| 0);
+static LAST_PLACE: GlobalSignal<Option<(f64, f64)>> = Signal::global(|| None);
+
+/// Messages appear at the height of the element with this attribute, in the middle of the main area.
+const ANCHOR: &str = "data-toast-anchor";
+
+fn anchor() -> Option<(f64, f64)> {
+    let element = document()?.query_selector(&format!("[{ANCHOR}]")).ok()??;
+    let area = element.get_bounding_client_rect();
+    let main = element.closest("main").ok()??.get_bounding_client_rect();
+    Some(((main.left() + main.width() / 2.0).round(), (area.top() + area.height() / 2.0).round()))
+}
 
 /// Show a short message for a moment.
 pub fn notify(tone: Tone, message: impl Into<String>) {
     let id = *NEXT_ID.peek();
     *NEXT_ID.write() = id + 1;
-    TOASTS.write().push(Toast { id, message: message.into(), tone });
+    if let Some(place) = anchor() {
+        *LAST_PLACE.write() = Some(place);
+    }
+    let place = *LAST_PLACE.peek();
+    TOASTS.write().push(Toast { id, message: message.into(), tone, place });
     spawn_forever(async move {
         sleep(SHOWN_FOR).await;
         TOASTS.write().retain(|toast| toast.id != id);
@@ -76,6 +92,11 @@ pub fn Toasts() -> Element {
         }
     });
     let is_leaving = current.is_none();
+    let shown = current.or_else(&*leaving);
+    let place = match shown.as_ref().and_then(|toast| toast.place) {
+        Some((x, y)) => format!("left:{x}px;top:{y}px;transform:translate(-50%,-50%);"),
+        None => "left:50%;top:42px;transform:translate(-50%,0);".to_owned(),
+    };
     rsx! {
         div {
             role: "region",
@@ -84,8 +105,8 @@ pub fn Toasts() -> Element {
             "aria-atomic": "true",
             "data-testid": "toast-container",
             class: "qf-notify-host fixed z-[120] pointer-events-none",
-            style: "left:50%;top:42px;transform:translate(-50%,0);",
-            if let Some(Toast { id, message, tone }) = current.or_else(&*leaving) {
+            style: "{place}",
+            if let Some(Toast { id, message, tone, .. }) = shown {
                 div {
                     class: if is_leaving { "qf-toast-leave" } else { "qf-toast-enter" },
                     onanimationend: move |event| {

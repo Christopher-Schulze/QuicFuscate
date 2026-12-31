@@ -60,8 +60,9 @@ use crate::time_source::ProtocolClock;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-const MAX_USERNAME_CHARS: usize = 64;
-const MAX_PASSWORD_BYTES: usize = 256;
+use qf_ui_contracts::admin::{
+    MAX_PASSWORD as MAX_PASSWORD_BYTES, MAX_USERNAME as MAX_USERNAME_CHARS, MIN_PASSWORD,
+};
 const SESSION_COOKIE: &str = "qf_admin_session";
 const SESSION_TTL_SECS: u64 = 60 * 60;
 const LOGIN_RATE_LIMIT_ATTEMPTS: u32 = 5;
@@ -74,7 +75,8 @@ const MAX_REPLAY_FINGERPRINTS: usize = 4096;
 const REPLAY_FINGERPRINT_WINDOW_SECS: u64 = 5 * 60;
 const REPLAY_FINGERPRINT_WINDOW: Duration = Duration::from_secs(REPLAY_FINGERPRINT_WINDOW_SECS);
 const MAX_QKEY_TTL_SECS: u64 = 60 * 60 * 24 * 365 * 10; // 10 years
-const ADMIN_CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
+/// The interface is WebAssembly, which needs its own permission. Scripts still have to come from this server.
+const ADMIN_CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
 
 #[derive(Clone, Debug)]
 struct AdminHttpEnvironment {

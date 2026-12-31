@@ -1,5 +1,6 @@
 use super::*;
 use crate::time_source::ProtocolClock;
+use qf_ui_contracts::admin::{BlockedAddresses, DrainStatus, IssuedQKey, ServiceState};
 
 /// Server runtime handle.
 pub struct ServerRuntime {
@@ -59,14 +60,6 @@ impl ShutdownLifecycle {
             1 => Self::Running,
             2 => Self::Draining,
             _ => Self::Stopped,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Running => "running",
-            Self::Draining => "draining",
         }
     }
 }
@@ -139,13 +132,17 @@ impl GracefulShutdown {
         self.lifecycle() == ShutdownLifecycle::Draining && self.elapsed() >= self.grace()
     }
 
-    pub(super) fn status_json(&self, active_connections: u64) -> serde_json::Value {
-        serde_json::json!({
-            "state": self.lifecycle().as_str(),
-            "active_connections": active_connections,
-            "grace_period_ms": self.grace().as_millis() as u64,
-            "drain_elapsed_ms": self.elapsed().as_millis() as u64,
-        })
+    pub(super) fn status(&self, active_connections: u64) -> DrainStatus {
+        DrainStatus {
+            state: match self.lifecycle() {
+                ShutdownLifecycle::Running => ServiceState::Running,
+                ShutdownLifecycle::Draining => ServiceState::Draining,
+                ShutdownLifecycle::Stopped => ServiceState::Stopped,
+            },
+            active_connections,
+            grace_period_ms: self.grace().as_millis() as u64,
+            drain_elapsed_ms: self.elapsed().as_millis() as u64,
+        }
     }
 }
 
@@ -455,7 +452,7 @@ impl SharedServerDomain {
             sessions: Arc::new(RwLock::new(SessionManager::with_bandwidth_manager(
                 server_config.max_clients,
                 PerClientBandwidthManager::new_with_clock(
-                    server_config.bandwidth_policy.clone(),
+                    server_config.bandwidth_policy,
                     clock,
                 )?,
             ))),
@@ -934,10 +931,11 @@ impl ServerAdminCore {
     }
 
     pub fn drain_status(&self) -> AdminResponse {
-        AdminResponse::ok_with_data(
-            self.control_plane
+        AdminResponse::with(
+            &self
+                .control_plane
                 .graceful_shutdown
-                .status_json(self.metrics.clients_active.load(Ordering::Relaxed)),
+                .status(self.metrics.clients_active.load(Ordering::Relaxed)),
         )
     }
 
@@ -1144,7 +1142,7 @@ impl ServerAdminCore {
         let mut ips: Vec<String> =
             self.blocked_ips.read().iter().map(|ip| ip.to_string()).collect();
         ips.sort();
-        AdminResponse::ok_with_data(serde_json::json!({ "ips": ips }))
+        AdminResponse::with(&BlockedAddresses { ips })
     }
 
     fn written_cover_targets(&self) -> Vec<String> {
@@ -1189,11 +1187,11 @@ impl ServerAdminCore {
             Ok(issued) => issued,
             Err(e) => return AdminResponse::error(e),
         };
-        AdminResponse::ok_with_data(serde_json::json!({
-            "qkey": issued.qkey,
-            "created_at": issued.created_at,
-            "expires_at": issued.expires_at,
-        }))
+        AdminResponse::with(&IssuedQKey {
+            qkey: issued.qkey,
+            created_at: issued.created_at,
+            expires_at: issued.expires_at,
+        })
     }
 
     pub fn revoke_http_qkey(&self, id: &str) -> AdminResponse {

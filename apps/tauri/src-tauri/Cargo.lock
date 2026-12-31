@@ -4159,6 +4159,7 @@ dependencies = [
  "qf-transport-types",
  "qf-transport-udp",
  "qf-transport-version",
+ "qf-ui-contracts",
  "rand 0.9.3",
  "rcgen",
  "reqwest 0.12.28",

@@ -304,7 +304,7 @@ pub(crate) fn parse_live_server_initial_auth(
         pending_qkey_auth = Some(QKeyAuthState {
             key_id: record.id.clone(),
             expected_token_sha256: record.token_sha256.clone(),
-            bandwidth_policy: record.bandwidth_policy.clone(),
+            bandwidth_policy: record.bandwidth_policy,
             traffic_analysis_policy: record.traffic_analysis_policy,
             expires_at: record.expires_at,
             authed: false,

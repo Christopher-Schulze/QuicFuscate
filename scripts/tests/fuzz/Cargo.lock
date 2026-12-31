@@ -2364,6 +2364,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qf-ui-contracts"
+version = "0.6.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quicfuscate"
 version = "0.6.1"
 dependencies = [
@@ -2416,6 +2424,7 @@ dependencies = [
  "qf-transport-types",
  "qf-transport-udp",
  "qf-transport-version",
+ "qf-ui-contracts",
  "rand 0.9.3",
  "rcgen",
  "reqwest",

@@ -1,4 +1,5 @@
-use crate::browser::{focused_element, sleep, tab_stops};
+use crate::browser::{focused_element, next_frame, sleep, tab_stops};
+use crate::select::select_is_open;
 use crate::{Button, ButtonKind};
 use dioxus::prelude::*;
 use dioxus::web::WebEventExt;
@@ -22,6 +23,9 @@ pub enum DialogArea {
 pub fn Dialog(
     title: String,
     #[props(default)] area: DialogArea,
+    /// Shakes when this number changes, to refuse an input.
+    #[props(default)]
+    refusals: usize,
     /// Width and height limits.
     class: &'static str,
     onclose: EventHandler,
@@ -42,7 +46,11 @@ pub fn Dialog(
     rsx! {
         div {
             class: "{place} inset-0 z-50 bg-black/18 animate-in fade-in-0 duration-150",
-            onpointerdown: move |_| onclose.call(()),
+            onpointerdown: move |_| {
+                if !select_is_open() {
+                    onclose.call(());
+                }
+            },
         }
         div {
             role: "dialog",
@@ -51,12 +59,15 @@ pub fn Dialog(
             tabindex: "-1",
             class: "dialog-surface dialog-typography {place} left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 glass rounded-[18px] outline-none animate-in fade-in-0 zoom-in-95 duration-200 {class}",
             style: "contain: layout style",
-            onmounted: move |event| {
+            onmounted: move |event| async move {
                 let Some(element) = event.data().try_as_web_event() else { return };
-                if let Some(first) = tab_stops(&element).first() {
+                content.set(Some(element.clone()));
+                // What is already known a moment later is part of the dialog.
+                next_frame().await;
+                let is_inside = focused_element().is_some_and(|focused| element.contains(Some(&focused)));
+                if let Some(first) = tab_stops(&element).first().filter(|_| !is_inside) {
                     let _ = first.focus();
                 }
-                content.set(Some(element));
             },
             onkeydown: move |event| match event.key() {
                 Key::Escape => {
@@ -71,7 +82,7 @@ pub fn Dialog(
                 }
                 _ => {}
             },
-            {children}
+            div { key: "{refusals}", class: if refusals > 0 { "qf-shake" } else { "contents" }, {children} }
         }
     }
 }

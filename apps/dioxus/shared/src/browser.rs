@@ -39,6 +39,17 @@ pub async fn sleep(duration: Duration) {
     let _ = JsFuture::from(elapsed).await;
 }
 
+/// Wait until the browser draws the next picture. Returns the time of the clock that never jumps.
+pub async fn next_frame() -> f64 {
+    let drawn = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(window) = window() {
+            let _ = window.request_animation_frame(&resolve);
+        }
+    });
+    let _ = JsFuture::from(drawn).await;
+    monotonic_ms()
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name = setInterval)]

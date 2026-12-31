@@ -654,7 +654,7 @@ async fn test_standalone_runtime_drain_rejects_new_clients_and_reports_lifecycle
         ),
         AcceptDecision::Reject(RejectReason::Shutdown)
     );
-    let status = runtime.graceful_shutdown.status_json(3);
+    let status = serde_json::to_value(runtime.graceful_shutdown.status(3)).unwrap();
     assert_eq!(status["state"], "draining");
     assert_eq!(status["active_connections"], 3);
     assert_eq!(status["grace_period_ms"], 250);

@@ -21,6 +21,9 @@
 .qf-enter-lift { animation: qf-lift 240ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards; }
 .qf-enter-rise { animation: qf-rise 400ms cubic-bezier(0.215, 0.61, 0.355, 1) backwards; }
 
+/* A button that cannot be used now. Every interface says how much it steps back. */
+.dimmed { opacity: var(--dimmed); }
+
 /* The wave of a pressed button */
 .ripple {
   position: absolute;

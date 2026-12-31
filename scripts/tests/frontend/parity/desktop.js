@@ -1,7 +1,7 @@
 // Every state of the desktop interface that a replacement has to reproduce, driven only by what a user can see.
 /** @typedef {import("playwright-core").Page} Page */
 /** @typedef {{ name: string, host?: Partial<HostState> | null, options?: { reducedMotion?: "reduce", scale?: number, width?: number, height?: number }, steps?: (page: Page, settle: (milliseconds?: number) => Promise<void>) => Promise<void> }} ParityCase `host: null` runs without the Tauri host */
-/** @typedef {{ state: unknown, status: unknown, stats: Record<string, any>, transfer: { down: number, up: number }, logs: unknown[], cpu: string[], failing: string[], pending: string[], clipboard: string, qkey: unknown }} HostState `failing` commands give an error, `pending` ones never answer */
+/** @typedef {{ state: unknown, status: unknown, stats: Record<string, any>, transfer: { down: number, up: number }, logs: unknown[], cpu: string[], failing: string[], pending: string[], clipboard: string, qkey: unknown, updater: unknown }} HostState `failing` commands give an error, `pending` ones never answer */
 
 const CREATED = 1_735_689_600_000;
 const tunnel = (/** @type {number} */ index, /** @type {object} */ more = {}) => ({
