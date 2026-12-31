@@ -23,7 +23,7 @@
 //!   cannot be shaped without raw sockets — a documented non-goal.
 //! - IPv6 carries no DF flag and no ID; only the hop limit is shaped.
 
-use super::OsProfile;
+use super::{OsFingerprintProfile, OsProfile};
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 /// Windows sockets expose `AsRawSocket`; the alias keeps the generic bound
@@ -62,6 +62,20 @@ pub fn outer_header_for(os: OsProfile) -> OsOuterHeader {
         OsProfile::Linux => OsOuterHeader { ttl: Some(64), df: Some(true) },
         OsProfile::Android => OsOuterHeader { ttl: Some(64), df: Some(true) },
         OsProfile::IOS => OsOuterHeader { ttl: Some(64), df: Some(false) },
+    }
+}
+
+/// `OsFingerprintProfile`-flavoured lookup for callers that hold the
+/// normalizer profile instead of the persona OS. `Disabled` yields an
+/// all-`None` policy: an operator passthrough must not leak a synthetic
+/// header shape either.
+pub fn outer_header_for_fingerprint(profile: OsFingerprintProfile) -> OsOuterHeader {
+    match profile {
+        OsFingerprintProfile::Disabled => OsOuterHeader { ttl: None, df: None },
+        OsFingerprintProfile::Windows => outer_header_for(OsProfile::Windows),
+        OsFingerprintProfile::MacOS => outer_header_for(OsProfile::MacOS),
+        OsFingerprintProfile::Linux => outer_header_for(OsProfile::Linux),
+        OsFingerprintProfile::Android => outer_header_for(OsProfile::Android),
     }
 }
 
@@ -208,22 +222,31 @@ fn set_int_option(fd: SocketFd, level: i32, name: i32, value: i32) -> bool {
 mod tests {
     use super::*;
 
+    /// Exact value that the kernel must report for DF. Linux names its modes DO (2) and DONT (0).
+    fn expected_df(df: bool) -> i32 {
+        match (df, cfg!(target_os = "linux")) {
+            (true, true) => 2,
+            (true, false) => 1,
+            (false, _) => 0,
+        }
+    }
+
     /// Values that the kernel reports for the TTL or hop limit and, on IPv4, for DF.
-    fn kernel_values(socket: &std::net::UdpSocket) -> (u32, Option<bool>) {
+    fn kernel_values(socket: &std::net::UdpSocket) -> (u32, Option<i32>) {
         let options = socket2::SockRef::from(socket);
         if socket.local_addr().unwrap().is_ipv6() {
             return (options.unicast_hops_v6().unwrap(), None);
         }
-        (options.ttl().unwrap(), Some(fragmentation_is_forbidden(socket)))
+        (options.ttl().unwrap(), Some(kernel_df(socket)))
     }
 
     #[cfg(unix)]
-    fn fragmentation_is_forbidden(socket: &std::net::UdpSocket) -> bool {
+    fn kernel_df(socket: &std::net::UdpSocket) -> i32 {
         use std::os::unix::io::AsRawFd;
         #[cfg(target_os = "linux")]
-        let (name, set) = (libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_DO);
+        let name = libc::IP_MTU_DISCOVER;
         #[cfg(target_os = "macos")]
-        let (name, set) = (libc::IP_DONTFRAG, 1);
+        let name = libc::IP_DONTFRAG;
         let mut value = -1i32;
         let mut length = std::mem::size_of::<i32>() as libc::socklen_t;
         // SAFETY: both pointers are valid for the duration of the call.
@@ -237,11 +260,12 @@ mod tests {
             )
         };
         assert_eq!(result, 0);
-        value == set
+        value
     }
 
+    /// Windows reports a BOOL, where every value but zero means true.
     #[cfg(windows)]
-    fn fragmentation_is_forbidden(socket: &std::net::UdpSocket) -> bool {
+    fn kernel_df(socket: &std::net::UdpSocket) -> i32 {
         use std::os::windows::io::AsRawSocket;
         use windows_sys::Win32::Networking::WinSock::{
             getsockopt, IPPROTO_IP, IP_DONTFRAGMENT, SOCKET,
@@ -259,7 +283,7 @@ mod tests {
             )
         };
         assert_eq!(result, 0);
-        value != 0
+        i32::from(value != 0)
     }
 
     /// The kernel must report what the persona asks for, on every platform.
@@ -282,9 +306,31 @@ mod tests {
                 assert!(apply_outer_header(&socket, os, ipv6).fully_applied(), "{os:?} {address}");
                 let (hops, df) = kernel_values(&socket);
                 assert_eq!(Some(hops), wanted.ttl.map(u32::from), "{os:?} {address}");
-                assert_eq!(df, wanted.df.filter(|_| !ipv6), "{os:?} {address}");
+                let wanted_df = wanted.df.filter(|_| !ipv6).map(expected_df);
+                assert_eq!(df, wanted_df, "{os:?} {address}");
             }
         }
+    }
+
+    /// Linux has a third mode that is neither set nor cleared. The readback must not take it for either.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_third_kernel_df_mode_matches_no_persona() {
+        use std::os::unix::io::AsRawFd;
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (level, name) = (libc::IPPROTO_IP, libc::IP_MTU_DISCOVER);
+        assert!(set_int_option(socket.as_raw_fd(), level, name, libc::IP_PMTUDISC_WANT));
+        let (_, df) = kernel_values(&socket);
+        assert_eq!(df, Some(1));
+        assert_ne!(df, Some(expected_df(true)));
+        assert_ne!(df, Some(expected_df(false)));
+    }
+
+    #[test]
+    fn disabled_fingerprint_policy_requests_nothing() {
+        let policy = outer_header_for_fingerprint(OsFingerprintProfile::Disabled);
+        assert_eq!(policy.ttl, None);
+        assert_eq!(policy.df, None);
     }
 
     #[test]

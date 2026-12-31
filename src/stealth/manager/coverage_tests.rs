@@ -65,6 +65,52 @@ mod stealth_coverage_tests {
         assert_eq!(second.intelligent_runtime_level(), 0);
     }
 
+    /// Both directions of a level change leave everything that the peer sees as it was at connect.
+    #[test]
+    fn escalation_and_de_escalation_keep_the_frozen_image() {
+        let m = make_manager(StealthConfig::dynamic());
+        let image = |m: &StealthManager| {
+            (
+                m.current_persona_name(),
+                m.runtime_tls_profile(None).name.clone(),
+                m.qpack_runtime_profile(),
+                m.use_qpack_headers(),
+                m.flow_shaper.is_some(),
+            )
+        };
+        let at_connect = image(&m);
+
+        m.escalated.store(true, Ordering::Relaxed);
+        m.escalate_to_level(2);
+        assert_eq!(image(&m), at_connect);
+
+        m.de_escalate_to_level(0);
+        assert_eq!(image(&m), at_connect);
+        assert!(!m.escalated.load(Ordering::Relaxed), "level 0 ends the escalation");
+    }
+
+    /// The first target that the operator wrote names the MASQUE proxy. No preset brings its own.
+    #[test]
+    fn only_a_configured_cover_target_names_the_masque_proxy() {
+        for mut cfg in [
+            StealthConfig::performance(),
+            StealthConfig::dynamic(),
+            StealthConfig::stealth(),
+            StealthConfig::stealth_max(),
+        ] {
+            let mode = cfg.mode;
+            assert_eq!(make_manager(cfg.clone()).masque_proxy(), None, "{mode:?}");
+            for (written, proxy) in [
+                ("cover.example", "cover.example:443"),
+                (" cover.example:8443 ", "cover.example:8443"),
+            ] {
+                cfg.reality_cover_targets = vec![written.into(), "other.example".into()];
+                let named = make_manager(cfg.clone()).masque_proxy();
+                assert_eq!(named.as_deref(), Some(proxy), "{mode:?}");
+            }
+        }
+    }
+
     #[test]
     fn manager_anti_dpi_mode_has_all_features() {
         let m = make_manager(StealthConfig::stealth_max());
