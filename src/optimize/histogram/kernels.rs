@@ -1,6 +1,11 @@
 use crate::optimize::telemetry;
 use crate::optimize::FeatureDetector;
 
+/// Whether this build contains the SVE2 kernels. Without them an SVE2 processor runs NEON, and the
+/// counters have to say so.
+#[cfg(target_arch = "aarch64")]
+const SVE2_KERNELS: bool = cfg!(target_feature = "sve2");
+
 /// Apply exponential decay to histogram bins (u64) using SIMD fast paths.
 #[inline(always)]
 pub fn decay_histogram(bins: &mut [u64], decay: f64) {
@@ -56,7 +61,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
     #[cfg(target_arch = "aarch64")]
     {
         let features = detector.features_full();
-        if !cfg!(miri) && features.sve2 {
+        if !cfg!(miri) && features.sve2 && SVE2_KERNELS {
             telemetry::HISTOGRAM_SVE2_OPS.inc();
             // SAFETY: the exact runtime SVE2 feature is proven above.
             unsafe {
@@ -119,7 +124,7 @@ pub fn jensen_shannon_divergence(bins: &[u64], total: u64, target: &[f64]) -> f6
     #[cfg(target_arch = "aarch64")]
     {
         let features = detector.features_full();
-        if !cfg!(miri) && features.sve2 {
+        if !cfg!(miri) && features.sve2 && SVE2_KERNELS {
             telemetry::HISTOGRAM_SVE2_OPS.inc();
             // SAFETY: the exact runtime SVE2 feature is proven above.
             return unsafe { jensen_shannon_sve2(bins, total, target, len) };
