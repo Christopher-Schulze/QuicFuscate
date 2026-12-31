@@ -91,6 +91,15 @@ test("included features share one compile, others get their own and unavailable 
   expect(integrationGroups(native, [], "darwin", "arm64").size).toBe(0);
 });
 
+test("the Windows proof needs its named cases, not just a green summary", () => {
+  const names = ["the_kernel_takes_over_the_header_of_every_persona", "disabled_fingerprint_policy_requests_nothing"];
+  const lines = names.map((name) => `test stealth::outer_header::tests::${name} ... ok`);
+  const report = [...lines, "test result: ok. 2 passed; 0 failed;"].join("\r\n");
+  verifyTestOutput(report, ["outer header on Windows"], false);
+  expect(() => verifyTestOutput("test result: ok. 0 passed; 0 failed;", ["outer header on Windows"], false)).toThrow(names[0]);
+  expect(() => verifyTestOutput(report.replace(`${names[0]} ... ok`, `${names[0]} ... ignored`), ["outer header on Windows"], false)).toThrow(names[0]);
+});
+
 test("a green libtest summary cannot hide zero cases, a renamed case, a duplicate or a missing integration", () => {
   const source = readFileSync(join(REPO_ROOT, simd), "utf8");
   const passed = [...source.matchAll(/^#\[test\]\s+fn (\w+)\(/gm)].map(([, name]) => `test ${name} ... ok`);

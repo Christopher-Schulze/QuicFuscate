@@ -9,6 +9,7 @@ const PRODUCT = "quicfuscate";
 const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
 const SIMD = "rt-simd-selfcheck";
 const HISTOGRAM = "rt-histogram";
+const WINDOWS = "outer header on Windows";
 const LINUX = ["rt-transport-uring", "rt-io-hotpath-kernel-integration"];
 const SHARED = /^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/.*)$/;
 const INTEGRATION_INPUT = /^(?:build\.rs$|src\/|crates\/|config\/|scripts\/tests\/(?:rust|fixtures)\/|tests\/)/;
@@ -140,6 +141,7 @@ export function verifyTestOutput(output, targets, integrationsOnly = true) {
   const required = {
     [SIMD]: ["varint_roundtrip_and_consistency", "congestion_aggregation_matches_scalar"],
     [HISTOGRAM]: process.arch === "x64" ? ["decay_histogram_x86_backends_match_scalar", "jensen_shannon_x86_backends_match_scalar"] : [],
+    [WINDOWS]: ["stealth::outer_header::tests::the_kernel_takes_over_the_header_of_every_persona", "stealth::outer_header::tests::disabled_fingerprint_policy_requests_nothing"],
     "it-privilege-boundary": [
       "unknown_and_root_identities_fail_closed", "capability_cli_json_is_clean_and_reports_each_target_lookup",
       "capability_report_is_serializable_and_readiness_is_fail_closed",
@@ -235,6 +237,14 @@ export async function runRustTests(args) {
     if (paths === null) console.warn("Base unavailable: selecting all Rust integration targets");
     return runAffectedIntegrations(paths);
   }
+  if (scope === "windows") {
+    if (filters.length > 0) throw new UsageError("test windows takes no filter");
+    if (process.platform !== "win32") throw new CheckFailure(["test windows needs a Windows machine: it reads the options back from a real socket"]);
+    const output = await runHeavy(["cargo", "test", "--locked", "-p", PRODUCT, "--lib", "--features", "tun-windows,rust-tests", "--", "outer_header"], { capture: true });
+    console.log(output.trim());
+    verifyTestOutput(output, [WINDOWS], false);
+    return;
+  }
   const group = Object.hasOwn(WHOLE_GROUPS, scope) ? WHOLE_GROUPS[scope] : undefined;
   if (group) {
     if (filters.length > 0) throw new UsageError(`test ${scope} takes no filter`);
@@ -253,7 +263,7 @@ export async function runRustTests(args) {
     if (!/^test result: ok\. [1-9]\d* passed;/m.test(output)) throw new CheckFailure([`${scope}: no library tests passed for ${filters.join(" ")}. For an integration use test integration <target>.`]);
     return;
   }
-  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | desktop | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
+  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | desktop | windows | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
 
   const paths = changedPaths(REPO_ROOT);
   if (paths === null) {

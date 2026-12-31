@@ -235,6 +235,11 @@ jobs:
         with:
           toolchain: "1.99.1"
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
       - name: Cache cargo registry
         uses: actions/cache@v6
         with:
@@ -250,7 +255,7 @@ jobs:
         run: cargo build --locked --bin quicfuscate --features tun-windows
 
       - name: Outer header of the persona on a real socket
-        run: cargo test --locked --lib --features tun-windows,rust-tests -- outer_header
+        run: bun scripts/qf.js test windows
 
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
   frontend:
