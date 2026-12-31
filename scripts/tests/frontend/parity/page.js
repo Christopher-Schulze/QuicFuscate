@@ -27,7 +27,11 @@ export function prepare(host) {
     engine_logs_clear: () => null,
     detect_cpu_features: () => host.cpu ?? [],
     updater_runtime_enabled: () => false,
-    clipboard_read_text: () => "",
+    clipboard_read_text: () => host.clipboard ?? "",
+    qkey_parse: () => host.qkey ?? { qkeyId: "0123456789ab", remote: "203.0.113.10:4433", sni: "cdn.example.com", hasToken: true, stealth: "dynamic", fec: "auto", extra: null },
+    engine_connect: () => null,
+    engine_disconnect: () => null,
+    engine_rotate: () => null,
   };
   let callbacks = 0;
   /** @type {any} */ (window).__TAURI_INTERNALS__ = {
@@ -35,6 +39,7 @@ export function prepare(host) {
     transformCallback: () => (callbacks += 1),
     unregisterCallback: () => {},
     invoke: async (/** @type {string} */ command, /** @type {unknown} */ parameters) => {
+      if (host.pending?.includes(command)) return new Promise(() => {});
       if (host.failing?.includes(command)) throw `${command} failed in this test`;
       return commands[command] ? commands[command](parameters) : null;
     },
@@ -46,7 +51,7 @@ export function describe() {
   const round = (/** @type {number} */ value) => Math.round(value * 100) / 100;
   const visible = [...document.querySelectorAll("body *")].filter((element) => element.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
   const rows = visible.flatMap((element) => {
-    const text = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent?.trim()).filter(Boolean).join(" ");
+    const text = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent?.replace(/\s+/g, " ").trim()).filter(Boolean).join(" ");
     if (!text && !["BUTTON", "INPUT", "TEXTAREA", "IMG", "CANVAS", "svg", "NAV", "MAIN"].includes(element.tagName)) return [];
     const { x, y, width, height } = element.getBoundingClientRect();
     return [`${element.tagName.toLowerCase()} ${[x, y, width, height].map(round).join(",")} ${text}`];
@@ -55,10 +60,10 @@ export function describe() {
   const motion = document.getAnimations().flatMap(({ effect }) => {
     if (!(effect instanceof KeyframeEffect) || effect.getComputedTiming().endTime !== Infinity) return [];
     const { duration, easing, direction } = effect.getTiming();
-    return [`${effect.target?.tagName.toLowerCase()}${effect.pseudoElement ?? ""} ${duration} ${easing} ${direction} ${JSON.stringify(effect.getKeyframes())}`];
+    return [`${effect.target?.tagName.toLowerCase()}${effect.pseudoElement ?? ""} ${duration} ${easing} ${direction} ${JSON.stringify(effect.getKeyframes().map((frame) => Object.entries(frame).sort()))}`];
   }).sort();
   const focus = document.activeElement;
-  return { rows, motion, focus: focus && focus !== document.body ? `${focus.tagName.toLowerCase()} ${focus.getAttribute("aria-label") ?? focus.textContent?.trim().slice(0, 60)}` : "page" };
+  return { rows, motion, focus: focus && focus !== document.body ? `${focus.tagName.toLowerCase()} ${focus.getAttribute("aria-label") ?? focus.textContent?.replace(/\s/g, "").slice(0, 60)}` : "page" };
 }
 
 /** Bring every animation to its end, and the endless ones to their first frame. Resolves when the application was told about it. */

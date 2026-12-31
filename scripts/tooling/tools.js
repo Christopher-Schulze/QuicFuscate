@@ -50,6 +50,35 @@ const TOOLS = {
       "win32-x64": ["windows_amd64.zip", "6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9", "54ca21be3de4c7cfa26914aa8b61bd76bf573ef3caac5f80d110558cdf241718"],
     },
   },
+  "wasm-bindgen": {
+    // Has to be exactly the version of the wasm-bindgen crate in apps/dioxus/Cargo.toml.
+    versionKey: "WASM_BINDGEN_VERSION",
+    checkedVersion: "0.2.132",
+    binary: "wasm-bindgen",
+    /** @param {string} v @param {string} file */
+    url: (v, file) => `https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${v}/wasm-bindgen-${v}-${file}`,
+    files: {
+      "darwin-arm64": ["aarch64-apple-darwin.tar.gz", "b269bd7c7f44fb375227c587962e97dc45a5fdded31947d316ec0920c3ac5bdc", "5053aff8864653493732c91d55c63260bfb5c9400654b8ed8cfe0d01657f316c"],
+      "darwin-x64": ["x86_64-apple-darwin.tar.gz", "33a0e720fe634227bb59deda081c22b9526007bd706e6af73547c16be77c78ff", "6b74fde3d09aeccff844763a4773ca955fe6eed52c92d1756c1c192940321eed"],
+      "linux-arm64": ["aarch64-unknown-linux-musl.tar.gz", "69da2978c7561eec5ae601b49c14f5c50ac39cd82b4f9ac87d8ddf4ccc73ec11", "c00702e510da405f4ce189d2aed578d89c73d922c0686ad26030c25d418478b3"],
+      "linux-x64": ["x86_64-unknown-linux-musl.tar.gz", "b541dbefbab6f8aa68dd86bc0f52a3877bd5ef042bc851639616536ead9bc630", "eedc572f47afeed08976cfeadd67936154357df77db2401b4699dd644a7cab4f"],
+      "win32-x64": ["x86_64-pc-windows-msvc.tar.gz", "f3d052c0278859568b04c5e7a23594b8eae7a2f009c7ac5a33299e447ac938b5", "13a7c45ab14f6abab8ca878ead8fd972c0e50f0879eefcc65891744df7c85cdf"],
+    },
+  },
+  tailwindcss: {
+    versionKey: "TAILWIND_VERSION",
+    checkedVersion: "4.3.5",
+    binary: "tailwindcss",
+    /** The release file is the program itself, so both checksums are the same. @param {string} v @param {string} file */
+    url: (v, file) => `https://github.com/tailwindlabs/tailwindcss/releases/download/v${v}/tailwindcss-${file}`,
+    files: {
+      "darwin-arm64": ["macos-arm64", "f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc", "f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc"],
+      "darwin-x64": ["macos-x64", "a63702686a3ed048b3135d84a73be49ea9d47f880c9b20e54b3ef60934ad8cdf", "a63702686a3ed048b3135d84a73be49ea9d47f880c9b20e54b3ef60934ad8cdf"],
+      "linux-arm64": ["linux-arm64", "ffcd0d21dbd7c605dc12743ff0c0b47debc963c86b399674084c1c8f2c96ecad", "ffcd0d21dbd7c605dc12743ff0c0b47debc963c86b399674084c1c8f2c96ecad"],
+      "linux-x64": ["linux-x64", "e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc", "e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc"],
+      "win32-x64": ["windows-x64.exe", "2803583268c53f4713e89943e211081fddb186c0a4a7d07b5c342c6ae853ec95", "2803583268c53f4713e89943e211081fddb186c0a4a7d07b5c342c6ae853ec95"],
+    },
+  },
 };
 
 /** @typedef {keyof typeof TOOLS} ToolName */
@@ -103,12 +132,15 @@ export async function installTool(name) {
   const staging = `${directory}.${process.pid}`;
   mkdirSync(staging, { recursive: true });
   try {
-    const archivePath = join(staging, "archive");
-    await Bun.write(archivePath, archive);
-    // The system tar reads zip archives on macOS and Windows. Linux downloads are tarballs.
-    const unpack = Bun.spawnSync(["tar", "-xf", "archive"], { cwd: staging, stderr: "pipe" });
-    if (unpack.exitCode !== 0) throw new Error(`cannot unpack ${name}: ${unpack.stderr}`);
-    rmSync(archivePath);
+    if (sha256 === programSha256) await Bun.write(join(staging, executable), archive);
+    else {
+      const archivePath = join(staging, "archive");
+      await Bun.write(archivePath, archive);
+      // The system tar reads zip archives on macOS and Windows. Linux downloads are tarballs.
+      const unpack = Bun.spawnSync(["tar", "-xf", "archive"], { cwd: staging, stderr: "pipe" });
+      if (unpack.exitCode !== 0) throw new Error(`cannot unpack ${name}: ${unpack.stderr}`);
+      rmSync(archivePath);
+    }
     const found = readdirSync(staging, { recursive: true, encoding: "utf8" })
       .map((path) => join(staging, path))
       .filter((path) => basename(path) === executable);

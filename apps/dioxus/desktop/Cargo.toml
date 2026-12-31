@@ -1,0 +1,25 @@
+[package]
+name = "qf-ui-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus.workspace = true
+futures-util.workspace = true
+js-sys.workspace = true
+qf-ui-contracts.workspace = true
+qf-ui-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "AnimationEvent", "CanvasRenderingContext2d", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event",
+    "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "MediaQueryList", "Performance", "ResizeObserver", "ScrollIntoViewOptions",
+    "HtmlCollection", "ScrollLogicalPosition", "Window", "Crypto",
+] }
+
+[lints]
+workspace = true

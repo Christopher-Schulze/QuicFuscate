@@ -90,7 +90,7 @@ function rustProblems(sources) {
   /** @type {string[]} */
   const problems = [];
   for (const [path, text] of sources) {
-    if (!/^(?:src|crates|apps\/tauri\/src-tauri\/src)\/.*\.rs$/.test(path)) continue;
+    if (!/^(?:src|crates|apps\/dioxus|apps\/tauri\/src-tauri\/src)\/.*\.rs$/.test(path)) continue;
     if (text.includes("#![allow(") && !TEST_PATH.test(path)) {
       text.split("\n").forEach((line, index) => {
         if (BLANKET_ALLOW.test(line)) problems.push(`${path}:${index + 1}: module-wide allow switches off a required lint`);

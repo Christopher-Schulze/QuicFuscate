@@ -1,10 +1,11 @@
 // Local development: the running stack in one foreground command, browser tests and the disk cleanup.
 import { existsSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { CheckFailure, expectNoArguments, UsageError } from "./errors.js";
 import { acquireHeavyLock, runHeavy } from "./heavy.js";
 import { OwnedProcess, startServer, temporaryDirectory, waitFor, wasInterrupted } from "./product.js";
 import { REPO_ROOT } from "./repo.js";
+import { serve } from "./ui-parity.js";
 import { toolVersions } from "./versions.js";
 
 const APPS = { admin: "apps/svelte-admin", desktop: "apps/svelte-desktop" };
@@ -60,7 +61,9 @@ export async function runDev(args) {
 /** @param {string[]} args */
 export async function runBrowserTests(args) {
   const [app, ...options] = args;
-  if (!isApp(app)) throw new UsageError("Usage: bun scripts/qf.js e2e <admin|desktop> [playwright option...]");
+  if (!isApp(app)) throw new UsageError("Usage: bun scripts/qf.js e2e <admin|desktop> [--build=FOLDER] [playwright option...]");
+  const build = options[0]?.startsWith("--build=") ? resolve(/** @type {string} */ (options.shift()).slice("--build=".length)) : null;
+  if (build && !existsSync(join(build, "index.html"))) throw new UsageError(`no index.html in ${build}`);
   const cwd = join(REPO_ROOT, APPS[app]);
   const install = `run 'bun install --frozen-lockfile' and, in ${APPS[app]}, 'bun run test:e2e:install'`;
   /** @type {string} */
@@ -78,13 +81,21 @@ export async function runBrowserTests(args) {
   // Playwright warns about contradicting color settings in every worker.
   delete process.env.NO_COLOR;
   delete process.env.FORCE_COLOR;
-  await runHeavy([process.execPath, "run", "playwright", "test", ...options], { cwd, env: { NODE_PATH: join(cwd, "node_modules") } });
+  /** @type {Record<string, string>} */
+  const env = { NODE_PATH: join(cwd, "node_modules") };
+  const server = build ? serve(build, Number(new URL(DEV_URLS[app]).port)) : null;
+  if (server) env.PW_REUSE_SERVER = "1";
+  try {
+    await runHeavy([process.execPath, "run", "playwright", "test", ...options], { cwd, env });
+  } finally {
+    server?.stop(true);
+  }
 }
 
 // ---- disk cleanup ----
 
 const MINIMUM_FREE = 10_000_000_000;
-const MANIFESTS = ["Cargo.toml", "apps/tauri/src-tauri/Cargo.toml", "scripts/tests/fuzz/Cargo.toml"];
+const MANIFESTS = ["Cargo.toml", "apps/dioxus/Cargo.toml", "apps/tauri/src-tauri/Cargo.toml", "scripts/tests/fuzz/Cargo.toml"];
 
 /** Directories in which Cargo keeps the output of every workspace of this checkout. */
 function cargoOutputs() {

@@ -2609,6 +2609,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qf-ui-contracts"
+version = "0.6.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quicfuscate"
 version = "0.6.1"
 dependencies = [

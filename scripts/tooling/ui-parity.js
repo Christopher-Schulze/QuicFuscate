@@ -25,10 +25,10 @@ export const likeWebKit = (styles) => styles.replace(/\{[^{}]*\}/g, (rule) => {
   return value === undefined || /[{;\s]backdrop-filter:/.test(rule) ? rule : rule.replace("{", `{backdrop-filter:${value};`);
 });
 
-/** @param {string} directory */
-function serve(directory) {
+/** Serves a finished build, with the start page for every unknown path. @param {string} directory @param {number} [port] */
+export function serve(directory, port = 0) {
   return Bun.serve({
-    port: 0, hostname: "127.0.0.1",
+    port, hostname: "127.0.0.1",
     async fetch(request) {
       const path = join(directory, decodeURIComponent(new URL(request.url).pathname));
       const file = Bun.file(path);
@@ -49,7 +49,8 @@ const playwright = (app) => createRequire(join(REPO_ROOT, APPS[app], "package.js
  * drawn once more when all copies are there. Endless animations are removed, because the browser keeps moving parts at
  * whatever sharpness they had last. @param {import("playwright-core").Page} page */
 async function steadyScreenshot(page) {
-  await page.addStyleTag({ content: "*, ::before, ::after { animation: none !important; transition: none !important }" });
+  await page.addStyleTag({ content: "*, ::before, ::after { transition: none !important }" });
+  await page.evaluate(() => { for (const animation of document.getAnimations()) if (animation.effect?.getComputedTiming().endTime === Infinity) animation.cancel(); });
   await page.evaluate(() => Promise.all([...document.images].map((image) => image.decode())));
   await page.screenshot();
   const hidden = await page.addStyleTag({ content: "* { visibility: hidden !important }" });

@@ -46,6 +46,10 @@ const COMMANDS = {
     summary: "Run the browser tests of `admin` or `desktop`, options go to Playwright",
     run: async (args) => (await import("./tooling/dev.js")).runBrowserTests(args),
   },
+  ui: {
+    summary: "Build an interface from apps/dioxus into static files",
+    run: async (args) => (await import("./tooling/ui-build.js")).runInterfaceBuild(args),
+  },
   parity: {
     summary: "Capture every state of an interface build, or compare two captures pixel by pixel",
     run: async (args) => (await import("./tooling/ui-parity.js")).runParity(args),

@@ -1,0 +1,19 @@
+[package]
+name = "qf-ui-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus.workspace = true
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "AnimationEvent", "Clipboard", "CssStyleDeclaration", "Document", "DomRect", "Element", "EventTarget", "HtmlElement",
+    "Navigator", "NodeList", "Performance", "PointerEvent", "VisibilityState", "Window",
+] }
+
+[lints]
+workspace = true

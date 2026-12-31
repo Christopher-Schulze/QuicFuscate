@@ -31,8 +31,10 @@ members = [
     "crates/qf-transport-version",
     "crates/qf-transport-types",
     "crates/qf-transport-udp",
+    "crates/qf-ui-contracts",
 ]
 exclude = [
+    "apps/dioxus",
     "apps/tauri/src-tauri",
 ]
 resolver = "2"

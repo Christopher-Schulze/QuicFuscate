@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireHeavyLock } from "./heavy.js";
 import { REPO_ROOT } from "./repo.js";
-import { affectedIntegrations, affectedPackages, changedPaths, includedFeatures, integrationGroups, verifyTestOutput } from "./rust.js";
+import { affectedIntegrations, affectedPackages, affectsInterface, changedPaths, includedFeatures, integrationGroups, verifyTestOutput } from "./rust.js";
 
 const manifest = /** @type {{test: import("./rust.js").Integration[], features: Record<string, string[]>}} */ (
   Bun.TOML.parse(readFileSync(join(REPO_ROOT, "Cargo.toml"), "utf8"))
@@ -19,6 +19,10 @@ test("maps changes to the packages that own them", () => {
   expect(affectedPackages(["apps/tauri/src-tauri/src/main.rs"])).toEqual({ packages: [], desktop: true, everything: false });
   expect(affectedPackages(["Cargo.lock"]).everything).toBe(true);
   expect(affectedPackages(["README.md"])).toEqual({ packages: [], desktop: false, everything: false });
+});
+
+test("the interface is tested when it or its messages change", () => {
+  expect(["apps/dioxus/desktop/src/main.rs", "crates/qf-ui-contracts/src/desktop.rs", "crates/qf-fec/src/lib.rs"].map((path) => affectsInterface([path]))).toEqual([true, true, false]);
 });
 
 test("direct integration changes select Cargo targets by path, without library or binary harnesses", () => {

@@ -7,6 +7,7 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 
 const PRODUCT = "quicfuscate";
 const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
+const INTERFACE_MANIFEST = "apps/dioxus/Cargo.toml";
 const SIMD = "rt-simd-selfcheck";
 const HISTOGRAM = "rt-histogram";
 const WINDOWS = "outer header on Windows";
@@ -17,12 +18,14 @@ const INTEGRATION_INPUT = /^(?:build\.rs$|src\/|crates\/|config\/|scripts\/tests
 /** All failures of a long run at once, instead of one per run. */
 const WORKSPACE_TESTS = ["cargo", "test", "--locked", "--workspace", "--features", "rust-tests", "--no-fail-fast"];
 const DESKTOP_TESTS = ["cargo", "test", "--locked", "--manifest-path", DESKTOP_MANIFEST];
+const INTERFACE_TESTS = ["cargo", "test", "--locked", "--manifest-path", INTERFACE_MANIFEST];
 /** @type {Record<string, string[][] | undefined>} */
 const WHOLE_GROUPS = {
-  library: [["cargo", "test", "--locked", "--workspace", "--lib", "--features", "rust-tests"]],
+  library: [["cargo", "test", "--locked", "--workspace", "--lib", "--features", "rust-tests"], INTERFACE_TESTS],
+  interface: [INTERFACE_TESTS],
   workspace: [WORKSPACE_TESTS],
   desktop: [DESKTOP_TESTS],
-  all: [WORKSPACE_TESTS, DESKTOP_TESTS],
+  all: [WORKSPACE_TESTS, INTERFACE_TESTS, DESKTOP_TESTS],
   "all-features": [["cargo", "test", "--locked", "--workspace", "--all-features", "--lib"]],
 };
 
@@ -44,6 +47,9 @@ export function affectedPackages(paths) {
   }
   return { packages: [...packages].sort(), desktop, everything };
 }
+
+/** The interface has its own workspace and shares its messages with the product. @param {string[]} paths */
+export const affectsInterface = (paths) => paths.some((path) => /^(?:apps\/dioxus|crates\/qf-ui-contracts)\//.test(path));
 
 /** A missing comparison base means unknown impact. A missing repository is an error.
  * Two trees are compared, so a shallow checkout without a common ancestor works as well.
@@ -263,7 +269,7 @@ export async function runRustTests(args) {
     if (!/^test result: ok\. [1-9]\d* passed;/m.test(output)) throw new CheckFailure([`${scope}: no library tests passed for ${filters.join(" ")}. For an integration use test integration <target>.`]);
     return;
   }
-  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | desktop | windows | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
+  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | interface | desktop | windows | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
 
   const paths = changedPaths(REPO_ROOT);
   if (paths === null) {
@@ -278,6 +284,7 @@ export async function runRustTests(args) {
     await runHeavy(["cargo", "test", "--locked", ...selected, ...features, "--lib", "--bins"]);
   }
   await runAffectedIntegrations(paths);
+  if (affectsInterface(paths)) await runHeavy(INTERFACE_TESTS);
   if (desktop) await runCargoTests(DESKTOP_TESTS);
 }
 
@@ -312,4 +319,6 @@ export async function runRustLint(args) {
   await runHeavy(["cargo", "clippy", "--locked", "--workspace", "--all-targets", ...features, "--", "-D", "warnings"]);
   // Test helpers can hide a mistake that only the shipped build has, so the product is checked without them as well.
   await runHeavy(["cargo", "clippy", "--locked", "-p", PRODUCT, "--", "-D", "warnings"]);
+  await runHeavy(["cargo", "fmt", "--all", "--manifest-path", INTERFACE_MANIFEST, "--", "--check"]);
+  await runHeavy(["cargo", "clippy", "--locked", "--manifest-path", INTERFACE_MANIFEST, "--workspace", "--all-targets", "--", "-D", "warnings"]);
 }

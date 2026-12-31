@@ -4,9 +4,10 @@ import { CheckFailure, expectNoArguments } from "./errors.js";
 import { REPO_ROOT } from "./repo.js";
 import { installTool } from "./tools.js";
 
-/** Duplicate versions are only limited in the product graph. The desktop and fuzz graphs follow their frameworks. */
+/** Duplicate versions are only limited in the product graph. The interface, desktop and fuzz graphs follow their frameworks. */
 const LOCKED_GRAPHS = {
   "Cargo.toml": ["advisories", "bans", "licenses", "sources"],
+  "apps/dioxus/Cargo.toml": ["advisories", "licenses", "sources"],
   "apps/tauri/src-tauri/Cargo.toml": ["advisories", "licenses", "sources"],
   "scripts/tests/fuzz/Cargo.toml": ["advisories", "licenses", "sources"],
 };
