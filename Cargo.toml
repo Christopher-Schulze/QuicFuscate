@@ -301,8 +301,8 @@ path = "scripts/tests/rust/rt-baseline-oracles.rs"
 required-features = ["rust-tests"]
 
 [[test]]
-name = "rt-brain-histogram"
-path = "scripts/tests/rust/rt-brain-histogram.rs"
+name = "rt-histogram"
+path = "scripts/tests/rust/rt-histogram.rs"
 required-features = ["rust-tests"]
 
 [[test]]

@@ -45,7 +45,14 @@ pub mod error {
     }
 }
 /// Adaptive decision engine for runtime parameter tuning (FEC, stealth, transport).
-pub mod brain;
+pub mod adaptive_controller;
+/// Former name of [`adaptive_controller`].
+#[deprecated(note = "use quicfuscate::adaptive_controller")]
+pub mod brain {
+    pub use crate::adaptive_controller::{
+        AdaptiveController as StealthBrain, AdaptiveControllerConfig as StealthBrainConfig,
+    };
+}
 /// Versioned authenticated control-plane payloads for the canonical MASQUE carrier.
 pub mod control_plane {
     pub use qf_control_plane::*;

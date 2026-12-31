@@ -54,10 +54,10 @@ pub use bench::{bench_retry_case, bench_rustls_quic_handshake_latency, BenchRetr
 #[cfg(test)]
 mod tests;
 
-/// Adapts the concrete connection state machine to the root-independent Brain policy target.
+/// Adapts the concrete connection state machine to the root-independent controller policy target.
 impl qf_transport_types::TransportPolicyTarget for Connection {
-    fn brain_runtime_permissions(&self) -> qf_transport_types::BrainRuntimePermissions {
-        self.brain_runtime_permissions()
+    fn controller_permissions(&self) -> qf_transport_types::ControllerPermissions {
+        self.controller_permissions()
     }
 
     fn set_ack_eliciting_threshold(&mut self, threshold: u64) {

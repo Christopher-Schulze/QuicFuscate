@@ -25,7 +25,7 @@ pub struct StealthManager {
     probe_hits: Arc<AtomicUsize>,
     /// Probe-count-based escalation state machine (TODO-416).
     escalation_state: Arc<EscalationState>,
-    /// Connection-local Brain/probe level state.
+    /// Connection-local controller/probe level state.
     intelligent_level_hints: Arc<qf_transport_types::IntelligentLevelHints>,
     /// Optimization manager for memory pools
     _optimization_manager: Arc<OptimizationManager>,
@@ -134,7 +134,7 @@ impl StealthManager {
     ///
     /// `dynamic` installs the ledger at connect even though padding starts
     /// disabled: when the escalation engine later turns padding on through
-    /// the brain runtime delta, the stealth bytes flow through the shape
+    /// the controller runtime delta, the stealth bytes flow through the shape
     /// the connection committed to (TODO-1052/1059). The transport-side
     /// `stealth_padding_enabled` flag stays false until then, so an
     /// unescalated dynamic connection still emits zero stealth bytes.
@@ -144,7 +144,7 @@ impl StealthManager {
             return None;
         }
         // Every connection that can emit stealth bytes owns a ledger —
-        // `dynamic` because the brain may escalate later, every padded
+        // `dynamic` because the controller may escalate later, every padded
         // mode because the ledger is the only padding authority. A zero
         // cap means "operator never configured one": inherit the stealth
         // default. An operator who truly wants zero uses `off`, which
@@ -499,7 +499,7 @@ impl StealthManager {
             // Apply the graduated escalation.
             self.escalate_to_level(level);
 
-            // Inject pressure into the Brain's signal_other bucket so the next
+            // Inject pressure into the controller's signal_other bucket so the next
             // actuator derivation sees the escalation alongside probe_level.
             crate::optimize::telemetry::STEALTH_SIGNAL_OTHER.fetch_add(10, Ordering::Relaxed);
 
@@ -575,19 +575,19 @@ impl StealthManager {
         Arc::clone(&self.env_snapshot)
     }
 
-    /// Computes which transport knobs the brain is allowed to adjust at runtime.
+    /// Computes which transport knobs the controller is allowed to adjust at runtime.
     ///
-    /// TODO-1060 narrowed the Brain to the Reality/MASQUE armed bit, which
+    /// TODO-1060 narrowed the controller to the Reality/MASQUE armed bit, which
     /// travels through `IntelligentLevelHints`, and the congestion-driven ACK
     /// threshold. This permission gates the threshold, which is locked when
     /// the operator claimed it explicitly.
-    pub(crate) fn brain_runtime_permissions(&self) -> crate::transport::BrainRuntimePermissions {
+    pub(crate) fn controller_permissions(&self) -> crate::transport::ControllerPermissions {
         let ack_locked = self.config.transport_ack_threshold_override(&self.env_snapshot).is_some()
             || self.config.transport_ack_max_delay_override(&self.env_snapshot).is_some();
-        crate::transport::BrainRuntimePermissions { ack_threshold: !ack_locked }
+        crate::transport::ControllerPermissions { ack_threshold: !ack_locked }
     }
 
-    /// Returns the brain-computed Intelligent stealth escalation level (0 = inactive).
+    /// Returns the controller-computed Intelligent stealth escalation level (0 = inactive).
     pub(crate) fn intelligent_runtime_level(&self) -> u32 {
         if self.is_intelligent_runtime() {
             self.intelligent_level_hints.effective_level()
@@ -596,12 +596,12 @@ impl StealthManager {
         }
     }
 
-    /// Returns the connection-local level state shared with its Brain observer.
+    /// Returns the connection-local level state shared with its controller observer.
     pub(crate) fn intelligent_level_hints(&self) -> Arc<qf_transport_types::IntelligentLevelHints> {
         Arc::clone(&self.intelligent_level_hints)
     }
 
-    /// Apply the brain-computed intelligent level to runtime overrides.
+    /// Apply the controller-computed intelligent level to runtime overrides.
     /// Called periodically (e.g., from the connection tick) to keep the
     /// Reality/MASQUE armed bit in sync and to run probe-count de-escalation
     /// from `EscalationState`. TODO-1059: packet-shape knobs are frozen at
@@ -613,7 +613,7 @@ impl StealthManager {
 
         // Check if the quiet period has elapsed and de-escalate if so.
         // This runs on every tick so de-escalation happens promptly after
-        // the quiet period expires, without waiting for the brain's next
+        // the quiet period expires, without waiting for the controller's next
         // policy cycle.
         if let Some(new_level) = self.escalation_state.check_de_escalation() {
             info!("Stealth de-escalated to level {} after quiet period", new_level);
@@ -622,7 +622,7 @@ impl StealthManager {
             return;
         }
 
-        // The probe level already flows to the Brain through
+        // The probe level already flows to the controller through
         // `EscalationState` → `IntelligentLevelHints`; keep only the armed
         // MASQUE preference in sync. Packet-shape knobs stay frozen.
         self.maybe_escalate_masque_intelligent();
@@ -635,7 +635,7 @@ impl StealthManager {
     }
 
     fn desired_masque_preference(&self) -> bool {
-        // Read this connection's own brain hint, not the process-global telemetry counter. The
+        // Read this connection's own controller hint, not the process-global telemetry counter. The
         // global read let one connection's telemetry flip another connection's MASQUE preference.
         let hint = u64::from(self.intelligent_level_hints.prefer_masque());
         self.desired_masque_preference_with_hint(hint)
@@ -650,7 +650,7 @@ impl StealthManager {
     /// Escalate to a specific probe level (0 = quiet, 1 = probed, 2 = pressed).
     ///
     /// TODO-1059: escalation may only move the Reality/MASQUE armed bit. The
-    /// probe level already reached the Brain through `EscalationState` and
+    /// probe level already reached the controller through `EscalationState` and
     /// `IntelligentLevelHints`. The wire image is
     /// frozen at connect: padding set, timing, cover schedule, framing and
     /// AEAD never change mid-connection.
@@ -697,10 +697,10 @@ impl StealthManager {
         self.escalation_state.reset();
     }
 
-    /// Set the Brain-owned level for focused runtime tests.
+    /// Set the controller-owned level for focused runtime tests.
     #[cfg(any(test, feature = "rust-tests"))]
-    pub fn set_brain_level_for_test(&self, level: u8) {
-        self.intelligent_level_hints.set_brain_level_for_test(level);
+    pub fn set_controller_level_for_test(&self, level: u8) {
+        self.intelligent_level_hints.set_controller_level_for_test(level);
     }
 
     /// Get probe count in 60s window (test-only).

@@ -162,8 +162,8 @@ pub struct Connection {
     pub(super) stream_retransmit_bytes: usize,
     // Stealth timing: next eligible send time (if timing obfuscation enabled)
     // Fine-grained lock surface for explicit operator transport overrides.
-    pub(super) brain_runtime_permissions: crate::transport::BrainRuntimePermissions,
-    // Optional observer for external modules (Stealth/Brain) to tap into telemetry
+    pub(super) controller_permissions: crate::transport::ControllerPermissions,
+    // Optional observer for external modules (Stealth/controller) to tap into telemetry
     pub(super) observer: Option<Arc<dyn TransportObserver>>,
     // Optional HTTP/3 connection bound to this QUIC transport
     pub(super) h3: Option<crate::transport::h3::Connection>,

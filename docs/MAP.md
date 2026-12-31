@@ -89,7 +89,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | 7 | QUIC version | ordered v2/v1 policy -> `crates/qf-transport-version` -> `src/transport/packet/version_negotiation.rs` -> authenticated check in `src/transport/connection/lifecycle/tls_and_crypto.rs` |
 | 8 | Recovery and congestion | `src/transport/connection/` -> `crates/qf-transport-recovery` -> `crates/qf-transport-cc`. `OutboundPacer` in `src/core/connection/types.rs` gates emission |
 | 9 | FEC control | ACK and loss feedback from transport -> `src/core/` -> `AdaptiveFec` in `crates/qf-fec`. Mode changes on a live connection go through `QuicFuscateEngine::set_fec_mode` |
-| 10 | Brain | observer callbacks -> `StealthBrain` in `src/brain.rs` -> `reality_armed` in `crates/qf-stealth`. Output is limited to the ACK threshold and the MASQUE preference |
+| 10 | Controller | observer callbacks -> `AdaptiveController` in `src/adaptive_controller.rs` -> `reality_armed` in `crates/qf-stealth`. Output is limited to the ACK threshold and the MASQUE preference |
 | 11 | Stealth profile | `StealthConfig` -> `StealthManager` in `src/stealth/manager.rs`, frozen per connection. `StealthRuntimeOwner` in `src/stealth/runtime.rs` owns the shared background workers |
 | 12 | Probe relay | `LiveServerState::relay_probe` in both server receive loops -> `src/implementations/server/probe_relay.rs` -> cover host -> server socket |
 | 13 | 0-RTT replay | single-use rustls tickets plus the shared `StrikeRegister` in `crates/qf-transport-anti-replay`, checked in `src/transport/connection/recv.rs` before the packet number is accepted |
@@ -127,12 +127,12 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `src/qftls.rs`, `src/qftls/` | rustls provider, packet-owner snapshots, private cipher negotiation |
 | `src/stealth/` | stealth manager, shared runtime workers, outer IP/UDP header options |
 | `src/fec.rs` | public names of `qf-fec` |
-| `src/brain.rs`, `src/brain/` | adaptive policy |
+| `src/adaptive_controller.rs`, `src/adaptive_controller/` | adaptive policy |
 | `src/engine/` | embedded control plane and configuration projections |
 | `src/implementations/client/` | client runtime, I/O driver, circuits, DNS, kill switch, platform backends |
 | `src/implementations/server/` | server runtime, sessions, admission, routing, admin, metrics, QKey registry |
 | `src/interface.rs`, `src/interface/` | TUN contract, Linux, macOS and Windows devices |
-| `src/optimize/` | io_uring, optimization manager, Brain histogram kernels, telemetry projection |
+| `src/optimize/` | io_uring, optimization manager, histogram kernels, telemetry projection |
 | `src/crypto/`, `env_utils.rs`, `logging.rs`, `memory_lock.rs`, `metrics.rs`, `rng.rs`, `secret.rs`, `simd.rs`, `time_source.rs` | thin projections of leaf crates that keep old import paths valid |
 
 ## Workspace Crates

@@ -57,7 +57,7 @@ fn stealth_manager_constructs_without_a_tokio_runtime() {
 }
 
 #[test]
-fn brain_runtime_permissions_lock_operator_overrides() {
+fn controller_permissions_lock_operator_overrides() {
     let _env_lock = acquire_env_lock();
     let _ack = EnvGuard::set("QUICFUSCATE_ACK_THRESHOLD", "5");
 
@@ -68,7 +68,7 @@ fn brain_runtime_permissions_lock_operator_overrides() {
         Arc::new(OptimizationManager::new()),
         Arc::new(CryptoManager::new()),
     );
-    let permissions = manager.brain_runtime_permissions();
+    let permissions = manager.controller_permissions();
 
     assert!(!permissions.ack_threshold);
 }
@@ -370,10 +370,10 @@ fn test_dynamic_wire_image_frozen_under_probe_escalation() {
         Arc::new(CryptoManager::new()),
     );
 
-    // Baseline: stealth image gates are already open at level 0; the Brain
+    // Baseline: stealth image gates are already open at level 0; the controller
     // holds no packet-shape actuator at all — the permission table only
     // carries the congestion-driven ACK threshold (TODO-1060).
-    let perms = mgr.brain_runtime_permissions();
+    let perms = mgr.controller_permissions();
     assert!(perms.ack_threshold, "no operator override → ACK threshold unlocked");
     assert!(!mgr.masque_preferred());
 
@@ -385,7 +385,7 @@ fn test_dynamic_wire_image_frozen_under_probe_escalation() {
     assert_eq!(
         mgr.intelligent_level_hints().probe_level(),
         2,
-        "the Brain must see the probe level"
+        "the controller must see the probe level"
     );
 
     // The Reality/MASQUE armed bit may flip.
@@ -414,7 +414,7 @@ fn test_dynamic_performance_image_keeps_gates_closed_under_escalation() {
     assert_eq!(mgr.escalation_level(), 2);
     mgr.escalate_to_level(2);
 
-    // The Brain still sees the probe level.
+    // The controller still sees the probe level.
     assert_eq!(mgr.intelligent_level_hints().probe_level(), 2);
 }
 
@@ -708,7 +708,7 @@ fn test_chaff_generator_debug_format() {
 
 /// Two connections must not be able to change each other's MASQUE preference.
 ///
-/// The brain wrote `telemetry::MASQUE_HINT`, a process-global atomic, and every stealth manager
+/// The controller wrote `telemetry::MASQUE_HINT`, a process-global atomic, and every stealth manager
 /// read it back for policy. One connection's telemetry therefore flipped every other connection's
 /// MASQUE preference. The hint is now connection-owned, and the global counter is observability
 /// only.
@@ -740,7 +740,7 @@ fn masque_preference_is_connection_owned_and_does_not_leak_between_connections()
     assert!(!first_hints.prefer_masque(), "a fresh connection prefers nothing");
     assert!(!second_hints.prefer_masque());
 
-    // One connection's brain decides it prefers MASQUE.
+    // One connection's controller decides it prefers MASQUE.
     first_hints.set_prefer_masque(true);
 
     assert!(first_hints.prefer_masque(), "the deciding connection sees its own preference");

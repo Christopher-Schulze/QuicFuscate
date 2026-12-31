@@ -904,24 +904,24 @@ impl Connection {
         self.observer = obs;
     }
 
-    pub(crate) fn brain_runtime_permissions(&self) -> crate::transport::BrainRuntimePermissions {
-        self.brain_runtime_permissions
+    pub(crate) fn controller_permissions(&self) -> crate::transport::ControllerPermissions {
+        self.controller_permissions
     }
 
-    pub(crate) fn set_brain_runtime_permissions(
+    pub(crate) fn set_controller_permissions(
         &mut self,
-        permissions: crate::transport::BrainRuntimePermissions,
+        permissions: crate::transport::ControllerPermissions,
     ) {
-        self.brain_runtime_permissions = permissions;
+        self.controller_permissions = permissions;
     }
 
-    /// Overrides Brain runtime permissions for this connection (test helper).
+    /// Overrides controller runtime permissions for this connection (test helper).
     #[cfg(any(test, feature = "rust-tests"))]
-    pub fn set_brain_runtime_permissions_for_test(
+    pub fn set_controller_permissions_for_test(
         &mut self,
-        permissions: crate::transport::BrainRuntimePermissions,
+        permissions: crate::transport::ControllerPermissions,
     ) {
-        self.set_brain_runtime_permissions(permissions);
+        self.set_controller_permissions(permissions);
     }
 
     pub(super) fn install_recovery_fec_callbacks(&mut self) {

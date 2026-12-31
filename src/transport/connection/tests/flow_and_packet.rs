@@ -932,7 +932,7 @@ fn fec_escalation_threshold_default() {
     assert!(thr < 1.0, "FEC escalation threshold must be < 1.0");
 }
 
-// ---- Brain / Stealth Runtime -----------------------------------------
+// ---- controller / Stealth Runtime -----------------------------------------
 
 #[test]
 fn transport_stealth_jitter_disabled_when_external_pacing() {

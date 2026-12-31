@@ -4,8 +4,13 @@
 //! function dispatching to select the best hardware-accelerated implementation.
 //! It also includes foundational structures for zero-copy operations and memory pooling.
 
-/// Brain-driven adaptive optimization hints.
-pub mod brain;
+/// Histogram decay and divergence for the adaptive controller.
+pub mod histogram;
+/// Former name of [`histogram`].
+#[deprecated(note = "use quicfuscate::optimize::histogram")]
+pub mod brain {
+    pub use super::histogram::{decay_histogram, jensen_shannon_divergence};
+}
 /// Runtime telemetry counters for optimization subsystems.
 pub mod telemetry;
 /// Transport-layer optimization helpers.

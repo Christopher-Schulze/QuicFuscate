@@ -1,4 +1,5 @@
-// QuicFuscate Brain (single-file, removable feature)
+//! Adaptive controller of one connection: turns transport observations into an ACK threshold,
+//! the escalation level and the MASQUE preference.
 
 use crossbeam_utils::CachePadded;
 use log::trace;
@@ -7,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::optimize::brain as brain_accel;
+use crate::optimize::histogram;
 use qf_transport_types::{TransportObserver, TransportPolicyTarget};
 
 mod state;
@@ -15,11 +16,11 @@ use state::*;
 
 const PACKET_IAT_SAMPLE_INTERVAL: u64 = 8;
 
-/// Brain and probe escalation levels for one StealthManager connection.
+/// controller and probe escalation levels for one StealthManager connection.
 ///
 /// The two levels remain separate so a pressure decision cannot erase a
 /// probe-threshold decision, and a quiet probe window cannot erase an active
-/// Brain pressure decision. Consumers use the maximum of both levels.
+/// controller pressure decision. Consumers use the maximum of both levels.
 /// Half-life of the reorder observation window.
 ///
 /// Policy reads a decaying recent window rather than lifetime totals, so a burst of reordering
@@ -56,15 +57,15 @@ pub(crate) fn reorder_ratio_from_window(recent_packets: f64, recent_reorders: f6
     }
 }
 
+pub use qf_transport_types::AdaptiveControllerConfig;
 pub(crate) use qf_transport_types::IntelligentLevelHints;
-pub use qf_transport_types::StealthBrainConfig;
 
 #[inline]
 fn elapsed_since(instant: Instant) -> Duration {
     crate::time_source::now_instant().checked_duration_since(instant).unwrap_or_default()
 }
 
-// ===== Brain ==================================================================
+// ===== controller ==================================================================
 /// Sensor-fusion engine that observes transport signals and steers two things
 /// (TODO-1060): the Reality/MASQUE armed bit and the congestion-driven ACK
 /// threshold.
@@ -73,9 +74,9 @@ fn elapsed_since(instant: Instant) -> Duration {
 /// The bandit/pattern generator that tuned padding, timing and CC profiles
 /// is gone — a converging bandit is a stable fingerprint; the wire image is
 /// frozen at connect (TODO-1059).
-pub struct StealthBrain {
-    cfg: StealthBrainConfig,
-    st: RwLock<StealthBrainState>,
+pub struct AdaptiveController {
+    cfg: AdaptiveControllerConfig,
+    st: RwLock<AdaptiveControllerState>,
     level_hints: Arc<IntelligentLevelHints>,
     // Lock-free buffers for observer callbacks - drained in apply_policy's single write lock.
     // Each per-packet counter and every histogram bin sits on its own cacheline:
@@ -94,29 +95,29 @@ pub struct StealthBrain {
     loss_rate: AtomicU32, // 0..1000 => 0.0%..100.0% in 0.1% units
 }
 
-impl StealthBrain {
-    /// Creates a new brain instance with connection-local runtime state.
-    pub fn new(cfg: StealthBrainConfig) -> Arc<Self> {
+impl AdaptiveController {
+    /// Creates a new controller instance with connection-local runtime state.
+    pub fn new(cfg: AdaptiveControllerConfig) -> Arc<Self> {
         Self::new_with_level_hints(cfg, Arc::new(IntelligentLevelHints::new()))
     }
 
-    /// Creates a brain attached to the level state owned by one StealthManager.
+    /// Creates a controller attached to the level state owned by one StealthManager.
     pub(crate) fn new_with_level_hints(
-        cfg: StealthBrainConfig,
+        cfg: AdaptiveControllerConfig,
         level_hints: Arc<IntelligentLevelHints>,
     ) -> Arc<Self> {
         let cfg = match cfg.validate() {
             Ok(()) => cfg,
             Err(error) => {
-                log::warn!("Invalid StealthBrain configuration: {error}; using defaults");
-                StealthBrainConfig::default()
+                log::warn!("Invalid AdaptiveController configuration: {error}; using defaults");
+                AdaptiveControllerConfig::default()
             }
         };
         let packet_time_base = crate::time_source::now_instant();
         let size_bins = cfg.size_bins.max(1);
         let iat_bins = cfg.iat_bins.max(1);
         Arc::new(Self {
-            st: RwLock::new(StealthBrainState::new(&cfg)),
+            st: RwLock::new(AdaptiveControllerState::new(&cfg)),
             cfg,
             level_hints,
             pending_ecn: CachePadded::new(AtomicU64::new(0)),
@@ -208,7 +209,7 @@ impl StealthBrain {
     }
 }
 
-impl TransportObserver for StealthBrain {
+impl TransportObserver for AdaptiveController {
     fn on_ack(&self, ack_delay: u64, _ranges: &[(u64, u64)]) {
         // Aggregate every callback until apply_policy drains the batch. A mutex
         // keeps the sum/count snapshot coherent without losing samples between
@@ -362,17 +363,16 @@ impl TransportObserver for StealthBrain {
                 4
             }
             .clamp(self.cfg.ack_min, self.cfg.ack_max);
-            let prefer_masque_brain =
-                qf_stealth::reality_armed(qf_stealth::IntelligentStealthInputs {
-                    ce_ratio_recent,
-                    reorder_ratio,
-                    rtt_spike_weight,
-                    size_div,
-                    iat_div,
-                    signal_rst,
-                    signal_tos,
-                    probe_level: self.level_hints.probe_level(),
-                });
+            let prefer_masque = qf_stealth::reality_armed(qf_stealth::IntelligentStealthInputs {
+                ce_ratio_recent,
+                reorder_ratio,
+                rtt_spike_weight,
+                size_div,
+                iat_div,
+                signal_rst,
+                signal_tos,
+                probe_level: self.level_hints.probe_level(),
+            });
             let loss_pressure = ce_ratio_recent.min(1.0) as f32;
             let jitter_pressure =
                 (jitter_us / (self.cfg.jitter_max_us.max(1) as f64)).min(1.0) as f32;
@@ -434,9 +434,9 @@ impl TransportObserver for StealthBrain {
                     .observe();
                 }
             }
-            self.level_hints.set_brain_level(effective_level);
-            if can_toggle && st.last_masque_hint != prefer_masque_brain {
-                st.last_masque_hint = prefer_masque_brain;
+            self.level_hints.set_controller_level(effective_level);
+            if can_toggle && st.last_masque_hint != prefer_masque {
+                st.last_masque_hint = prefer_masque;
                 st.last_masque_hint_change = now;
             }
             let prefer_masque_effective = st.last_masque_hint;
@@ -473,13 +473,13 @@ impl TransportObserver for StealthBrain {
             .store(u64::from(actuators.prefer_masque_effective), Ordering::Relaxed);
 
         // The congestion-driven ACK threshold is the only transport knob the
-        // Brain still writes — gated by the operator-lock permission.
-        if actuators.do_ack && conn.brain_runtime_permissions().ack_threshold {
+        // controller still writes — gated by the operator-lock permission.
+        if actuators.do_ack && conn.controller_permissions().ack_threshold {
             conn.set_ack_eliciting_threshold(actuators.thr);
         }
 
         trace!(
-            "brain: policy ack_thr={}{} reality_armed={} ce_recent={:.3}",
+            "controller: policy ack_thr={}{} reality_armed={} ce_recent={:.3}",
             actuators.thr,
             if actuators.do_ack { "*" } else { "" },
             actuators.prefer_masque_effective,
@@ -574,8 +574,8 @@ mod intelligent_hysteresis_tests {
 
     #[test]
     fn histogram_divergence_keeps_total_synchronized_after_decay() {
-        let config = StealthBrainConfig { size_bins: 4, iat_bins: 4, ..Default::default() };
-        let mut state = StealthBrainState::new(&config);
+        let config = AdaptiveControllerConfig { size_bins: 4, iat_bins: 4, ..Default::default() };
+        let mut state = AdaptiveControllerState::new(&config);
 
         for _ in 0..10 {
             state.size.add(0);
@@ -593,25 +593,25 @@ mod intelligent_hysteresis_tests {
     }
 
     #[test]
-    fn brain_config_rejects_interdependent_ranges() {
-        let invalid_ack = StealthBrainConfig { ack_min: 4, ack_max: 2, ..Default::default() };
+    fn controller_config_rejects_interdependent_ranges() {
+        let invalid_ack = AdaptiveControllerConfig { ack_min: 4, ack_max: 2, ..Default::default() };
         assert!(invalid_ack.validate().is_err());
 
-        let invalid_bins = StealthBrainConfig { size_bins: 0, ..Default::default() };
+        let invalid_bins = AdaptiveControllerConfig { size_bins: 0, ..Default::default() };
         assert!(invalid_bins.validate().is_err());
 
-        assert!(StealthBrainConfig::default().validate().is_ok());
+        assert!(AdaptiveControllerConfig::default().validate().is_ok());
     }
 
     #[test]
-    fn brain_snapshot_retains_defaults_for_invalid_numeric_values() {
+    fn controller_snapshot_retains_defaults_for_invalid_numeric_values() {
         let environment = crate::env_utils::EnvSnapshot::from_pairs([
             ("QUICFUSCATE_BRAIN_HIST_DECAY", "-inf"),
             ("QUICFUSCATE_BRAIN_ACK_MAX", "not-a-number"),
         ]);
-        let config = StealthBrainConfig::from_env_with_snapshot(&environment);
-        assert_eq!(config.hist_decay, StealthBrainConfig::default().hist_decay);
-        assert_eq!(config.ack_max, StealthBrainConfig::default().ack_max);
+        let config = AdaptiveControllerConfig::from_env_with_snapshot(&environment);
+        assert_eq!(config.hist_decay, AdaptiveControllerConfig::default().hist_decay);
+        assert_eq!(config.ack_max, AdaptiveControllerConfig::default().ack_max);
     }
 }
 
@@ -620,7 +620,7 @@ mod time_source_tests {
     use super::*;
     use crate::time_source::TimeSource;
     use crate::transport::{
-        BrainRuntimePermissions, Config, Connection, TransportObserver, PROTOCOL_VERSION,
+        Config, Connection, ControllerPermissions, TransportObserver, PROTOCOL_VERSION,
     };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::Arc;
@@ -677,15 +677,15 @@ mod time_source_tests {
     }
 
     #[test]
-    fn brain_never_touches_the_frozen_wire_shape() {
+    fn controller_never_touches_the_frozen_wire_shape() {
         let base_instant = Instant::now();
         let base_system = UNIX_EPOCH + Duration::from_secs(20);
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual.clone());
 
-        let brain = StealthBrain::new(StealthBrainConfig::default());
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
         // Shape is chosen at connect time via Config — the image a `stealth`
-        // connection froze. The Brain must leave every bit of it alone.
+        // connection froze. The controller must leave every bit of it alone.
         let mut conn = test_connection_with(4460, 4461, |cfg| {
             cfg.set_stealth_timing(true, 750);
             cfg.set_stealth_padding(true);
@@ -693,11 +693,11 @@ mod time_source_tests {
 
         // Feed sensors so the policy has real input to steer on.
         for pn in 0..64 {
-            brain.on_packet_recv(pn, 96 + ((pn as usize) & 127));
+            controller.on_packet_recv(pn, 96 + ((pn as usize) & 127));
         }
-        brain.on_ack(9_000, &[]);
+        controller.on_ack(9_000, &[]);
         manual.advance(Duration::from_millis(400));
-        brain.apply_policy(&mut conn);
+        controller.apply_policy(&mut conn);
 
         assert!(conn.stealth_timing_enabled_for_test());
         assert_eq!(conn.stealth_timing_max_jitter_us_for_test(), 750);
@@ -705,7 +705,7 @@ mod time_source_tests {
 
         // A clean connection without shaping stays unshaped, too.
         let mut thin = test_connection(4462, 4463);
-        brain.apply_policy(&mut thin);
+        controller.apply_policy(&mut thin);
         assert!(!thin.stealth_timing_enabled_for_test());
         assert!(!thin.stealth_padding_enabled_for_test());
     }
@@ -720,7 +720,7 @@ mod time_source_tests {
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual.clone());
 
-        let brain = StealthBrain::new(StealthBrainConfig::default());
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
         let mut conn = test_connection_with(4474, 4475, |cfg| {
             cfg.set_stealth_timing(true, 900);
             cfg.set_stealth_padding(true);
@@ -734,12 +734,12 @@ mod time_source_tests {
                 pn += 1;
                 // Reorder every 5th packet, vary sizes across classes.
                 let observed = if pn.is_multiple_of(5) { pn + 1 } else { pn };
-                brain.on_packet_recv(observed, 64 + ((tick * 37) & 1023));
+                controller.on_packet_recv(observed, 64 + ((tick * 37) & 1023));
             }
-            brain.on_ack(2_000 + ((tick % 9) as u64) * 2_500, &[]);
-            brain.on_ecn_update(0, 0, (tick % 7) as u64);
+            controller.on_ack(2_000 + ((tick % 9) as u64) * 2_500, &[]);
+            controller.on_ecn_update(0, 0, (tick % 7) as u64);
             manual.advance(Duration::from_millis(120));
-            brain.apply_policy(&mut conn);
+            controller.apply_policy(&mut conn);
         }
 
         assert!(conn.stealth_timing_enabled_for_test());
@@ -754,13 +754,13 @@ mod time_source_tests {
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual.clone());
 
-        let brain = StealthBrain::new(StealthBrainConfig::default());
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
         let mut conn = test_connection(4464, 4465);
         conn.set_ack_eliciting_threshold(7);
 
-        brain.on_ack(20_000, &[]);
+        controller.on_ack(20_000, &[]);
         manual.advance(Duration::from_millis(400));
-        brain.apply_policy(&mut conn);
+        controller.apply_policy(&mut conn);
 
         assert!(
             conn.ack_eliciting_threshold() < 7,
@@ -769,31 +769,29 @@ mod time_source_tests {
     }
 
     #[test]
-    fn brain_respects_ack_threshold_lock() {
+    fn controller_respects_ack_threshold_lock() {
         let base_instant = Instant::now();
         let base_system = UNIX_EPOCH + Duration::from_secs(40);
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual.clone());
 
-        let brain = StealthBrain::new(StealthBrainConfig::default());
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
         let mut conn = test_connection(4466, 4467);
-        conn.set_brain_runtime_permissions_for_test(BrainRuntimePermissions {
-            ack_threshold: false,
-        });
+        conn.set_controller_permissions_for_test(ControllerPermissions { ack_threshold: false });
         conn.set_ack_eliciting_threshold(7);
 
-        brain.on_ack(20_000, &[]);
+        controller.on_ack(20_000, &[]);
         manual.advance(Duration::from_millis(400));
-        brain.apply_policy(&mut conn);
+        controller.apply_policy(&mut conn);
 
         assert_eq!(conn.ack_eliciting_threshold(), 7, "locked ACK threshold must not move");
 
         // The same policy tick may still steer the unlocked actuators.
         let mut unlocked = test_connection(4468, 4469);
         unlocked.set_ack_eliciting_threshold(7);
-        brain.on_ack(20_000, &[]);
+        controller.on_ack(20_000, &[]);
         manual.advance(Duration::from_millis(400));
-        brain.apply_policy(&mut unlocked);
+        controller.apply_policy(&mut unlocked);
         assert!(unlocked.ack_eliciting_threshold() < 7);
     }
 
@@ -804,15 +802,15 @@ mod time_source_tests {
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual);
 
-        let brain = StealthBrain::new(StealthBrainConfig::default());
-        brain.on_packet_recv(10, 64);
-        brain.on_packet_recv(8, 2048);
-        brain.on_packet_recv(12, 128);
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
+        controller.on_packet_recv(10, 64);
+        controller.on_packet_recv(8, 2048);
+        controller.on_packet_recv(12, 128);
 
-        assert_eq!(brain.pending_packet_count.load(Ordering::Relaxed), 3);
-        assert_eq!(brain.pending_reorder_count.load(Ordering::Relaxed), 1);
+        assert_eq!(controller.pending_packet_count.load(Ordering::Relaxed), 3);
+        assert_eq!(controller.pending_reorder_count.load(Ordering::Relaxed), 1);
         assert_eq!(
-            brain
+            controller
                 .pending_size_bins
                 .iter()
                 .map(|counter| counter.load(Ordering::Relaxed))
@@ -820,7 +818,7 @@ mod time_source_tests {
             3
         );
         assert_eq!(
-            brain
+            controller
                 .pending_iat_bins
                 .iter()
                 .map(|counter| counter.load(Ordering::Relaxed))
@@ -829,30 +827,30 @@ mod time_source_tests {
         );
 
         let mut conn = test_connection(4466, 4467);
-        brain.apply_policy(&mut conn);
-        let state = brain.st.read();
+        controller.apply_policy(&mut conn);
+        let state = controller.st.read();
         assert_eq!(state.pkt_count, 3);
         assert_eq!(state.reorder_count, 1);
         assert_eq!(state.max_pn_seen, 12);
         assert_eq!(state.iat.total, 0);
-        assert_eq!(brain.pending_packet_count.load(Ordering::Relaxed), 0);
-        assert_eq!(brain.pending_reorder_count.load(Ordering::Relaxed), 0);
+        assert_eq!(controller.pending_packet_count.load(Ordering::Relaxed), 0);
+        assert_eq!(controller.pending_reorder_count.load(Ordering::Relaxed), 0);
     }
 
     #[test]
     fn ack_batch_accumulates_all_samples_before_policy_tick() {
-        let brain = StealthBrain::new(StealthBrainConfig::default());
-        brain.on_ack(1_000, &[]);
-        brain.on_ack(3_000, &[]);
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
+        controller.on_ack(1_000, &[]);
+        controller.on_ack(3_000, &[]);
         {
-            let pending = brain.pending_ack.lock();
+            let pending = controller.pending_ack.lock();
             assert_eq!(pending.count, 2);
             assert_eq!(pending.sum_us, 4_000);
         }
 
         let mut conn = test_connection(4470, 4471);
-        brain.apply_policy(&mut conn);
-        let state = brain.st.read();
+        controller.apply_policy(&mut conn);
+        let state = controller.st.read();
         assert_eq!(state.ack_delay_sample_count, 2);
         assert_eq!(state.ack_delay_ewma_us, 2_000.0);
         assert_eq!(state.ack_delay_long_ewma_us, 2_000.0);
@@ -865,13 +863,13 @@ mod time_source_tests {
         let manual = Arc::new(ManualTimeSource::new(base_instant, base_system));
         let _time_guard = crate::time_source::install_for_test(manual.clone());
 
-        let brain = StealthBrain::new(StealthBrainConfig::default());
-        brain.on_packet_recv(10, 64);
-        brain.on_packet_recv(9, 64);
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
+        controller.on_packet_recv(10, 64);
+        controller.on_packet_recv(9, 64);
         let mut conn = test_connection(4472, 4473);
-        brain.apply_policy(&mut conn);
+        controller.apply_policy(&mut conn);
         {
-            let state = brain.st.read();
+            let state = controller.st.read();
             assert_eq!(state.reorder_count, 1);
             assert!(
                 (state.reorder_recent_count / state.reorder_recent_packets - 0.5).abs() < 0.001
@@ -880,10 +878,10 @@ mod time_source_tests {
 
         manual.advance(Duration::from_secs(30));
         for pn in 11..111 {
-            brain.on_packet_recv(pn, 64);
+            controller.on_packet_recv(pn, 64);
         }
-        brain.apply_policy(&mut conn);
-        let state = brain.st.read();
+        controller.apply_policy(&mut conn);
+        let state = controller.st.read();
         let recent_ratio = state.reorder_recent_count / state.reorder_recent_packets;
         assert!(recent_ratio < 0.02, "recent reorder ratio remained {recent_ratio}");
         assert_eq!(state.reorder_count, 1);
@@ -891,14 +889,14 @@ mod time_source_tests {
 
     #[test]
     fn packet_observer_samples_interarrival_histogram() {
-        let brain = StealthBrain::new(StealthBrainConfig::default());
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
         for pn in 0..=8 {
-            brain.on_packet_recv(pn, 128);
+            controller.on_packet_recv(pn, 128);
         }
 
-        assert_eq!(brain.pending_packet_count.load(Ordering::Relaxed), 9);
+        assert_eq!(controller.pending_packet_count.load(Ordering::Relaxed), 9);
         assert_eq!(
-            brain
+            controller
                 .pending_iat_bins
                 .iter()
                 .map(|counter| counter.load(Ordering::Relaxed))
@@ -909,35 +907,35 @@ mod time_source_tests {
 
     #[test]
     fn packet_observer_accumulates_concurrent_callbacks() {
-        let brain = StealthBrain::new(StealthBrainConfig::default());
+        let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
         const WORKERS: usize = 4;
         const PACKETS_PER_WORKER: u64 = 512;
 
         std::thread::scope(|scope| {
             for worker in 0..WORKERS {
-                let brain = Arc::clone(&brain);
+                let controller = Arc::clone(&controller);
                 scope.spawn(move || {
                     let base = worker as u64 * PACKETS_PER_WORKER;
                     for offset in 0..PACKETS_PER_WORKER {
                         let pn = base + offset;
-                        brain.on_packet_recv(pn, 96 + ((pn as usize * 17) & 511));
+                        controller.on_packet_recv(pn, 96 + ((pn as usize * 17) & 511));
                     }
                 });
             }
         });
 
         assert_eq!(
-            brain.pending_packet_count.load(Ordering::Relaxed),
+            controller.pending_packet_count.load(Ordering::Relaxed),
             (WORKERS as u64) * PACKETS_PER_WORKER
         );
         let mut conn = test_connection(4468, 4469);
-        brain.apply_policy(&mut conn);
-        let state = brain.st.read();
+        controller.apply_policy(&mut conn);
+        let state = controller.st.read();
         assert_eq!(state.pkt_count, (WORKERS as u64) * PACKETS_PER_WORKER);
         assert!(state.reorder_count <= state.pkt_count);
         assert!(state.size.total <= state.pkt_count);
         assert_eq!(
-            brain
+            controller
                 .pending_size_bins
                 .iter()
                 .map(|counter| counter.load(Ordering::Relaxed))

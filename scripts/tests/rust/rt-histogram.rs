@@ -40,7 +40,7 @@ fn decay_histogram_matches_scalar() {
     for &decay in &[0.0, 0.25, 0.5, 0.98, 1.0] {
         let bins: Vec<u64> = (0..32).map(|_| rng.random_range(0..10_000)).collect();
         let mut accel_bins = bins.clone();
-        quicfuscate::optimize::brain::decay_histogram(&mut accel_bins, decay);
+        quicfuscate::optimize::histogram::decay_histogram(&mut accel_bins, decay);
         let expected = scalar_decay(bins.clone(), decay);
         assert_eq!(accel_bins, expected, "decay {} mismatch", decay);
     }
@@ -63,7 +63,8 @@ fn jensen_shannon_matches_scalar() {
         }
 
         let expected = scalar_js(&bins, total, &target);
-        let accel = quicfuscate::optimize::brain::jensen_shannon_divergence(&bins, total, &target);
+        let accel =
+            quicfuscate::optimize::histogram::jensen_shannon_divergence(&bins, total, &target);
         assert!(
             (expected - accel).abs() < 1e-9,
             "divergence mismatch (len={bins_len}): expected {expected}, accel {accel}"
@@ -95,7 +96,8 @@ fn jensen_shannon_extreme_shapes() {
         normalize(&mut target);
         let total = bins.iter().sum::<u64>().max(1);
         let expected = scalar_js(&bins, total, &target);
-        let accel = quicfuscate::optimize::brain::jensen_shannon_divergence(&bins, total, &target);
+        let accel =
+            quicfuscate::optimize::histogram::jensen_shannon_divergence(&bins, total, &target);
         assert!(
             (expected - accel).abs() < 1e-9,
             "divergence mismatch ({label}): expected {expected}, accel {accel}"
@@ -115,7 +117,7 @@ fn decay_histogram_extremes() {
     for &decay in &decay_values {
         for (label, bins) in cases {
             let mut accel_bins = bins.clone();
-            quicfuscate::optimize::brain::decay_histogram(&mut accel_bins, decay);
+            quicfuscate::optimize::histogram::decay_histogram(&mut accel_bins, decay);
             let expected = scalar_decay(bins.clone(), decay);
             assert_eq!(accel_bins, expected, "decay {decay} mismatch ({label})");
         }
@@ -135,19 +137,22 @@ fn decay_histogram_x86_backends_match_scalar() {
             && std::is_x86_feature_detected!("avx512dq")
         {
             let mut avx512_bins = bins.clone();
-            quicfuscate::optimize::brain::__test_decay_histogram_avx512(&mut avx512_bins, decay);
+            quicfuscate::optimize::histogram::__test_decay_histogram_avx512(
+                &mut avx512_bins,
+                decay,
+            );
             assert_eq!(avx512_bins, expected, "AVX-512 decay mismatch for decay={decay}");
         }
 
         if std::is_x86_feature_detected!("avx2") {
             let mut avx2_bins = bins.clone();
-            quicfuscate::optimize::brain::__test_decay_histogram_avx2(&mut avx2_bins, decay);
+            quicfuscate::optimize::histogram::__test_decay_histogram_avx2(&mut avx2_bins, decay);
             assert_eq!(avx2_bins, expected, "AVX2 decay mismatch for decay={decay}");
         }
 
         if std::is_x86_feature_detected!("sse4.1") {
             let mut sse_bins = bins.clone();
-            quicfuscate::optimize::brain::__test_decay_histogram_sse41(&mut sse_bins, decay);
+            quicfuscate::optimize::histogram::__test_decay_histogram_sse41(&mut sse_bins, decay);
             assert_eq!(sse_bins, expected, "SSE4.1 decay mismatch for decay={decay}");
         }
     }
@@ -176,20 +181,22 @@ fn jensen_shannon_x86_backends_match_scalar() {
             && std::is_x86_feature_detected!("avx512bw")
             && std::is_x86_feature_detected!("avx512dq")
         {
-            let val =
-                quicfuscate::optimize::brain::__test_jensen_shannon_avx512(&bins, total, &target);
+            let val = quicfuscate::optimize::histogram::__test_jensen_shannon_avx512(
+                &bins, total, &target,
+            );
             assert!((expected - val).abs() < 1e-9, "AVX-512 JS divergence mismatch");
         }
 
         if std::is_x86_feature_detected!("avx2") {
             let val =
-                quicfuscate::optimize::brain::__test_jensen_shannon_avx2(&bins, total, &target);
+                quicfuscate::optimize::histogram::__test_jensen_shannon_avx2(&bins, total, &target);
             assert!((expected - val).abs() < 1e-9, "AVX2 JS divergence mismatch");
         }
 
         if std::is_x86_feature_detected!("sse4.1") {
-            let val =
-                quicfuscate::optimize::brain::__test_jensen_shannon_sse41(&bins, total, &target);
+            let val = quicfuscate::optimize::histogram::__test_jensen_shannon_sse41(
+                &bins, total, &target,
+            );
             assert!((expected - val).abs() < 1e-9, "SSE4.1 JS divergence mismatch");
         }
     }

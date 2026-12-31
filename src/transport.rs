@@ -1,9 +1,12 @@
 pub use qf_transport_types::{
-    BrainRuntimePermissions, BrowserProfile, CongestionControlAlgorithm, ConnectionId,
-    DatagramClass, EcnCounts, EcnMark, Epoch, FecRole, Frame, Header, PacketType, PathStats,
-    RecvInfo, SendInfo, Stats, TransportError as Error, TransportObserver, TransportPolicyTarget,
-    FEC_SOURCE_TAG_LEN, MAX_CONN_ID_LEN,
+    BrowserProfile, CongestionControlAlgorithm, ConnectionId, ControllerPermissions, DatagramClass,
+    EcnCounts, EcnMark, Epoch, FecRole, Frame, Header, PacketType, PathStats, RecvInfo, SendInfo,
+    Stats, TransportError as Error, TransportObserver, TransportPolicyTarget, FEC_SOURCE_TAG_LEN,
+    MAX_CONN_ID_LEN,
 };
+/// Former name of [`ControllerPermissions`].
+#[deprecated(note = "use ControllerPermissions")]
+pub type BrainRuntimePermissions = ControllerPermissions;
 pub use qf_transport_version::{is_supported_version, PROTOCOL_VERSION, PROTOCOL_VERSION_V2};
 use std::collections::BTreeMap;
 

@@ -60,7 +60,7 @@ mod stealth_coverage_tests {
         let first = make_manager(StealthConfig::dynamic());
         let second = make_manager(StealthConfig::dynamic());
 
-        first.set_brain_level_for_test(2);
+        first.set_controller_level_for_test(2);
         assert_eq!(first.intelligent_runtime_level(), 2);
         assert_eq!(second.intelligent_runtime_level(), 0);
     }
@@ -402,11 +402,11 @@ mod stealth_coverage_tests {
     }
 
     // =========================================================================
-    // 11. brain_runtime_permissions
+    // 11. controller_permissions
     // =========================================================================
 
     #[test]
-    fn brain_permissions_all_unlocked_by_default() {
+    fn controller_permissions_all_unlocked_by_default() {
         let _lock = acquire_env_lock();
         // TODO-1060: the permission table only gates the congestion-driven
         // ACK threshold — unlocked unless an operator override claims it.
@@ -422,7 +422,7 @@ mod stealth_coverage_tests {
         for cfg in [StealthConfig::dynamic(), StealthConfig::stealth()] {
             let manager = make_manager(cfg);
             assert!(
-                manager.brain_runtime_permissions().ack_threshold,
+                manager.controller_permissions().ack_threshold,
                 "no operator override → ACK threshold unlocked"
             );
         }

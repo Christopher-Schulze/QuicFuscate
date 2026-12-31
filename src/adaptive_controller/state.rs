@@ -37,13 +37,13 @@ pub(super) struct PendingAckSamples {
 #[inline]
 pub(super) fn decay_histogram_and_divergence(hist: &mut Hist, target: &[f64], decay: f64) -> f64 {
     let bins = hist.bins.make_contiguous();
-    brain_accel::decay_histogram(bins, decay);
+    histogram::decay_histogram(bins, decay);
     hist.total = bins.iter().copied().sum();
-    brain_accel::jensen_shannon_divergence(bins, hist.total, target)
+    histogram::jensen_shannon_divergence(bins, hist.total, target)
 }
 
 #[derive(Debug)]
-pub(super) struct StealthBrainState {
+pub(super) struct AdaptiveControllerState {
     pub(super) ack_delay_ewma_us: f64,
     pub(super) rtt_jitter_ewma_us: f64,
     pub(super) ack_delay_sample_count: u64,
@@ -86,8 +86,8 @@ pub(super) struct PolicyActuatorSnap {
     pub(super) prefer_masque_effective: bool,
 }
 
-impl StealthBrainState {
-    pub(super) fn new(cfg: &StealthBrainConfig) -> Self {
+impl AdaptiveControllerState {
+    pub(super) fn new(cfg: &AdaptiveControllerConfig) -> Self {
         Self {
             ack_delay_ewma_us: 0.0,
             rtt_jitter_ewma_us: 0.0,
@@ -115,8 +115,8 @@ impl StealthBrainState {
             reorder_window_updated_at: crate::time_source::now_instant(),
             last_intelligent_level: 0,
             last_intelligent_level_change: crate::time_source::now_instant(),
-            size_profile_target: StealthBrain::size_profile_target(cfg.size_bins),
-            iat_profile_target: StealthBrain::iat_profile_target(cfg.iat_bins),
+            size_profile_target: AdaptiveController::size_profile_target(cfg.size_bins),
+            iat_profile_target: AdaptiveController::iat_profile_target(cfg.iat_bins),
         }
     }
 

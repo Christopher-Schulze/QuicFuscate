@@ -99,7 +99,7 @@ impl ProbeHistory {
 /// - Level 1 -> 2: requires >= `threshold_l2` probes within 120 seconds.
 /// - De-escalation: after `quiet_period_secs` with zero probe detections.
 ///
-/// This complements the brain's pressure-based hysteresis by providing
+/// This complements the controller's pressure-based hysteresis by providing
 /// probe-count-driven escalation that matches the TODO-416 acceptance criteria.
 pub struct EscalationState {
     /// Current escalation level (0=performance, 1=stealth, 2=Stealth MAX).
@@ -110,7 +110,7 @@ pub struct EscalationState {
     last_probe_detection_time: AtomicU64,
     /// Time of the last level change (epoch millis, 0 = none).
     last_level_change_time: AtomicU64,
-    /// Connection-local level state shared with the Brain.
+    /// Connection-local level state shared with the controller.
     level_hints: Arc<IntelligentLevelHints>,
     /// Threshold for L0->L1 escalation (default: 3 probes in 60s).
     threshold_l1: u32,

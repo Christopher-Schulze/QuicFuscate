@@ -219,9 +219,9 @@ fn update_state_applies_validated_path_migrations_and_updates_peer() {
 }
 
 #[test]
-fn update_state_keeps_ack_and_pacing_owned_outside_fec_when_brain_disabled() {
+fn update_state_keeps_ack_and_pacing_owned_outside_fec_when_controller_disabled() {
     let _env_lock = acquire_env_lock();
-    let _brain = EnvGuard::set("QUICFUSCATE_BRAIN", "0");
+    let _controller = EnvGuard::set("QUICFUSCATE_BRAIN", "0");
 
     let local = addr(4454);
     let peer = addr(4455);

@@ -2,7 +2,7 @@
 //!
 //! These values deliberately contain no connection, FEC, stealth runtime, or optimizer behavior.
 //! They form the stable data boundary that later transport and FEC workspace leaves can consume
-//! without importing the monolithic root crate; the Brain configuration uses only the shared
+//! without importing the monolithic root crate; the controller configuration uses only the shared
 //! environment snapshot contract, and the MASQUE queue is a bounded ownership contract.
 
 use smallvec::SmallVec;
@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 #[doc(hidden)]
-pub mod brain;
+pub mod controller;
 #[doc(hidden)]
 #[doc(hidden)]
 pub mod h3;
@@ -33,7 +33,7 @@ pub mod stealth;
 pub mod traffic;
 #[doc(hidden)]
 pub mod tun;
-pub use brain::StealthBrainConfig;
+pub use controller::AdaptiveControllerConfig;
 pub use h3::{MasqueFlowPurpose, MasqueUdpTarget};
 pub use handlers::{CapsuleHandler, DatagramHandler};
 pub use masque::{
@@ -42,7 +42,7 @@ pub use masque::{
 pub use observer::{TransportObserver, TransportPolicyTarget};
 pub use path::PathEvent;
 pub use protocol::{Epoch, Header, PacketType, TransportError, QUIC_FIXED_BIT};
-pub use runtime::{BrainRuntimePermissions, IntelligentLevelHints};
+pub use runtime::{ControllerPermissions, IntelligentLevelHints};
 pub use stealth::BrowserProfile;
 pub use traffic::{TrafficAnalysisDefense, TrafficAnalysisPolicy};
 pub use tun::{

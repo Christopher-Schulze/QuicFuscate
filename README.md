@@ -31,7 +31,7 @@
   - [Stealth Techniques](#stealth-techniques)
   - [Packet Protection](#packet-protection)
   - [Adaptive FEC](#adaptive-fec--recovery)
-  - [StealthBrain](#adaptive-runtime-intelligence-stealthbrain)
+  - [Adaptive Controller](#adaptive-controller)
   - [Control Plane](#server-authoritative-control-plane-qkey--admin-web)
   - [Performance Optimizations](#performance-optimizations)
 - [Architecture Overview](#architecture-overview)
@@ -73,7 +73,7 @@ QuicFuscate is a stealth transport and VPN runtime built on a custom QUIC-based 
 - Adaptive FEC: a sliding-window code over GF(2^8) that costs nothing on a clean link and adapts its repair rate to the measured loss
 - Zero-copy I/O with tunable memory pool and optional io_uring UDP fast path (Linux)
 - Active-probe mitigation: senders without a QKey are relayed to a cover host of your choice and get its genuine QUIC answers
-- Adaptive StealthBrain control loop for the ACK policy and the MASQUE preference
+- Adaptive controller for the ACK policy and the MASQUE preference
 - Server-authoritative control plane: Admin Web/API issues and revokes QKeys; server-side enforcement applies embedded stealth/FEC policy at runtime
 - Modular script suite: build/utils, test runners (incl. fuzz), benchmarks (Criterion, FEC CSV),
   TLS fingerprint verification, and in-tree tooling (no external quiche dependency)
@@ -95,7 +95,7 @@ QuicFuscate organizes its runtime into four explicit layers. This layering defin
 ### 2. Adaptive Policy/Control
 - runtime control loops that decide how capability is applied
 - examples:
-  - `src/brain.rs`
+  - `src/adaptive_controller.rs`
   - `src/stealth/`
   - the controller in `crates/qf-fec/`
 
@@ -157,7 +157,7 @@ AEGIS is not a QUIC or TLS cipher suite. The shipped config is `mode = "dynamic"
 - **Operational Controls**: The available settings and their defaults are listed in the [FEC Operations Guide](./docs/DOCUMENTATION.md#fec-operations-guide)<br>
 - **Outcome**: High stability on lossy/high-jitter paths with minimal overhead under clean network conditions
 
-### Adaptive Runtime Intelligence (StealthBrain)
+### Adaptive Controller
 - **Telemetry-Driven Policy Engine**: Consumes ACK delay windows, ECN, delivery/loss dynamics, IAT/size divergence, and reorder signals to adapt transport and stealth behavior in real time<br>
 - **ACK Policy Optimization**: Adjusts the ACK threshold with cooldowns and step limits to avoid oscillation<br>
 - **Cross-Layer Hints**: Emits the MASQUE preference. Packet shape is fixed per connection<br>
@@ -193,7 +193,7 @@ flowchart LR
   transport["transport/\nconnection, packet, recovery, cc/, h3, anti_replay"]
   stealth["stealth/ + qftls.rs\nStealth, Native TLS profile injection"]
   data["crypto/ + fec\nAEAD, key exchange, adaptive sliding-window FEC"]
-  control["brain.rs + engine/\nPolicy loop, control-plane API"]
+  control["adaptive_controller.rs + engine/\nPolicy loop, control-plane API"]
   runtime["implementations/ + optimize/\nRuntime wiring, SIMD, memory, telemetry"]
 
   apps --> core
@@ -301,7 +301,7 @@ The transport subsystem uses `src/transport.rs` as the module root and focused s
 | Key Exchange        | X25519 (ephemeral); Perfect Forward Secrecy by default                      |
 | Error Correction    | Adaptive sliding-window FEC over GF(2^8)                                   |
 | Stealth/Obfuscation | rustls-backed RealTLS, HTTP/3/QPACK shaping, cover targets, DoH, adaptive padding/timing/protocol mimicry, active-probe relay to a cover host; Core H3/MASQUE is the production TUN carrier and no standalone XOR obfuscation layer exists |
-| Adaptive Intelligence | StealthBrain policy engine (ACK threshold, MASQUE preference) |
+| Adaptive controller | Policy engine (ACK threshold, MASQUE preference) |
 | Control Plane       | Server-authoritative QKey lifecycle (issue/revoke/persist), Admin Web/API policy enforcement |
 | Platforms           | Linux, macOS, Windows                                                      |
 | Architecture        | x86_64, ARM64                                                              |

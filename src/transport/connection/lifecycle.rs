@@ -325,7 +325,7 @@ impl Connection {
             next_stream_transmission_id: 0,
             stream_retransmit_bytes: 0,
 
-            brain_runtime_permissions: crate::transport::BrainRuntimePermissions::default(),
+            controller_permissions: crate::transport::ControllerPermissions::default(),
             observer: None,
             h3: None,
             strike_register: None,

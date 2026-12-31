@@ -277,7 +277,7 @@ impl QuicFuscateConnection {
     /// Atomically change the operator-owned FEC policy for this live connection.
     ///
     /// The existing connection mutex serializes this command with lifecycle,
-    /// Brain feedback, loss feedback, send, and receive. Source datagrams already
+    /// controller feedback, loss feedback, send, and receive. Source datagrams already
     /// owned by the output queue remain byte-identical; repair-only datagrams are
     /// retired before the command is acknowledged. Both codec directions restart
     /// from empty state so Auto never inherits stale Off-era or prior-Auto evidence.
@@ -524,7 +524,7 @@ impl QuicFuscateConnection {
         }
 
         // --- ASYNC STEALTH SCHEDULER ---
-        // If we are currently throttled by the StealthManager (Brain), yield immediately.
+        // If we are currently throttled by the StealthManager (controller), yield immediately.
         //
         // Production invariant:
         // Never delay Initial/Handshake flights. Delaying them can stall the connection setup and

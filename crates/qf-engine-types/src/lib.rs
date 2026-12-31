@@ -1153,7 +1153,7 @@ pub enum EngineEvent {
     Error { error: EngineError },
     /// Periodic statistics snapshot update.
     StatsUpdated { stats: StatsSnapshot },
-    /// Stealth level was automatically escalated by the brain.
+    /// Stealth level was automatically escalated by the controller.
     StealthEscalated { from: u8, to: u8 },
 }
 

@@ -8,7 +8,7 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 const PRODUCT = "quicfuscate";
 const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
 const SIMD = "rt-simd-selfcheck";
-const HISTOGRAM = "rt-brain-histogram";
+const HISTOGRAM = "rt-histogram";
 const LINUX = ["rt-transport-uring", "rt-io-hotpath-kernel-integration"];
 const SHARED = /^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/.*)$/;
 const INTEGRATION_INPUT = /^(?:build\.rs$|src\/|crates\/|config\/|scripts\/tests\/(?:rust|fixtures)\/|tests\/)/;

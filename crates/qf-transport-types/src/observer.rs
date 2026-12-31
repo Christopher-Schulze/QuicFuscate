@@ -1,16 +1,16 @@
-//! Root-independent transport observation and Brain-policy target contracts.
+//! Root-independent transport observation and controller-policy target contracts.
 
-use crate::BrainRuntimePermissions;
+use crate::ControllerPermissions;
 
-/// Root-independent target that receives Brain-controlled transport mutations.
+/// Root-independent target that receives controller-controlled transport mutations.
 ///
 /// TODO-1060: the only mutation left is the congestion-driven ACK-eliciting
 /// threshold. The Reality/MASQUE armed bit travels through
 /// `IntelligentLevelHints`, not through this trait.
 #[doc(hidden)]
 pub trait TransportPolicyTarget {
-    /// Returns the operator/runtime permissions for Brain actuators.
-    fn brain_runtime_permissions(&self) -> BrainRuntimePermissions;
+    /// Returns the operator/runtime permissions for controller actuators.
+    fn controller_permissions(&self) -> ControllerPermissions;
 
     /// Sets the ACK-eliciting threshold after permission checks at the caller.
     fn set_ack_eliciting_threshold(&mut self, threshold: u64);
@@ -35,17 +35,17 @@ pub trait TransportObserver: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::{TransportObserver, TransportPolicyTarget};
-    use crate::BrainRuntimePermissions;
+    use crate::ControllerPermissions;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[derive(Default)]
     struct Target {
-        permissions: BrainRuntimePermissions,
+        permissions: ControllerPermissions,
         threshold: u64,
     }
 
     impl TransportPolicyTarget for Target {
-        fn brain_runtime_permissions(&self) -> BrainRuntimePermissions {
+        fn controller_permissions(&self) -> ControllerPermissions {
             self.permissions
         }
 

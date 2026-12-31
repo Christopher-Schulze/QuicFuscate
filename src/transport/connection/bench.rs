@@ -247,12 +247,12 @@ pub fn bench_retry_case() -> BenchRetryCase {
 
 #[cfg(feature = "benches")]
 impl Connection {
-    /// Configure Brain runtime gates for transport/brain benchmarks.
-    pub fn bench_set_brain_runtime(
+    /// Configure controller runtime gates for transport/controller benchmarks.
+    pub fn bench_set_controller_permissions(
         &mut self,
-        permissions: crate::transport::BrainRuntimePermissions,
+        permissions: crate::transport::ControllerPermissions,
     ) {
-        self.set_brain_runtime_permissions(permissions);
+        self.set_controller_permissions(permissions);
     }
 
     /// Seed the recovery owner's sent state for ACK accounting benchmarks.

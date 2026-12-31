@@ -80,10 +80,10 @@ pub static MASQUE_ACTIVE: AtomicU64 = AtomicU64::new(0);
 /// 1 after a performance-mode libaegis AEGIS-128L payload owner is installed, otherwise 0.
 pub static AEGIS_PLAN: AtomicU64 = AtomicU64::new(0);
 
-/// Brain MASQUE hint: 0 = no preference, 1 = prefer MASQUE path.
-/// Last MASQUE preference any connection's brain computed.
+/// controller MASQUE hint: 0 = no preference, 1 = prefer MASQUE path.
+/// Last MASQUE preference any connection's controller computed.
 ///
-/// Observability only. This used to be the channel through which a brain told the stealth manager
+/// Observability only. This used to be the channel through which a controller told the stealth manager
 /// its preference, which meant one connection's telemetry flipped every other connection's MASQUE
 /// preference. The policy value is now connection-owned in `IntelligentLevelHints`, and nothing
 /// reads this back.
@@ -187,18 +187,18 @@ impl Default for Counter {
 /// IoSlice scatter/gather operations performed.
 pub static IOSLICE_OPERATIONS: Counter = Counter::new();
 
-/// Brain histogram computations via AVX-512.
-pub static BRAIN_HISTOGRAM_AVX512_OPS: Counter = Counter::new();
-/// Brain histogram computations via AVX2.
-pub static BRAIN_HISTOGRAM_AVX2_OPS: Counter = Counter::new();
-/// Brain histogram computations via SSE.
-pub static BRAIN_HISTOGRAM_SSE_OPS: Counter = Counter::new();
-/// Brain histogram computations via NEON.
-pub static BRAIN_HISTOGRAM_NEON_OPS: Counter = Counter::new();
-/// Brain histogram computations via SVE2.
-pub static BRAIN_HISTOGRAM_SVE2_OPS: Counter = Counter::new();
-/// Brain histogram computations via scalar fallback.
-pub static BRAIN_HISTOGRAM_SCALAR_OPS: Counter = Counter::new();
+/// controller histogram computations via AVX-512.
+pub static HISTOGRAM_AVX512_OPS: Counter = Counter::new();
+/// controller histogram computations via AVX2.
+pub static HISTOGRAM_AVX2_OPS: Counter = Counter::new();
+/// controller histogram computations via SSE.
+pub static HISTOGRAM_SSE_OPS: Counter = Counter::new();
+/// controller histogram computations via NEON.
+pub static HISTOGRAM_NEON_OPS: Counter = Counter::new();
+/// controller histogram computations via SVE2.
+pub static HISTOGRAM_SVE2_OPS: Counter = Counter::new();
+/// controller histogram computations via scalar fallback.
+pub static HISTOGRAM_SCALAR_OPS: Counter = Counter::new();
 
 /// Data-plane AEAD operations using libaegis AEGIS-128L.
 pub static DATA_AEAD_BACKEND_AEGIS_L_TOTAL: Counter = Counter::new();

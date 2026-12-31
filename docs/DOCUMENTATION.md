@@ -88,7 +88,7 @@ Every part of the code belongs to exactly one layer.
 | Layer | Purpose | Examples |
 |---|---|---|
 | Product path | behavior a user relies on | `src/core/`, `src/transport/connection/`, `src/implementations/` |
-| Adaptive policy | loops that tune the product path inside fixed limits | `src/brain.rs`, `src/stealth/`, the controller in `crates/qf-fec/` |
+| Adaptive policy | loops that tune the product path inside fixed limits | `src/adaptive_controller.rs`, `src/stealth/`, the controller in `crates/qf-fec/` |
 | Platform acceleration | hardware detection, SIMD and kernel fast paths | `crates/qf-cpu/`, `crates/qf-simd/`, `crates/qf-transport-udp/`, `src/optimize/uring_batch/` |
 | Compatibility, test and experiment | old import paths, parity hooks, gated features | `src/simd.rs`, `rust-tests`, `benches` |
 
@@ -754,8 +754,8 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | Variable | Default | Effect |
 |---|---|---|
 | `QUICFUSCATE_STEALTH_JITTER_US` | mode value: 750, or 3000 with rotation | Maximum per-packet jitter in microseconds, 0 turns it off. Also delays cover records. |
-| `QUICFUSCATE_ACK_THRESHOLD` | transport value | Fixed ACK threshold. Locks the Brain out of ACK control. |
-| `QUICFUSCATE_ACK_MAX_DELAY_MS` | transport value | Fixed maximum ACK delay. Locks the Brain out of ACK control. |
+| `QUICFUSCATE_ACK_THRESHOLD` | transport value | Fixed ACK threshold. Locks the controller out of ACK control. |
+| `QUICFUSCATE_ACK_MAX_DELAY_MS` | transport value | Fixed maximum ACK delay. Locks the controller out of ACK control. |
 | `QUICFUSCATE_EXTERNAL_PACING` | on in `Stealth MAX`, else off | On turns the transport jitter gate off |
 | `QUICFUSCATE_STEALTH_ESCALATION_PROBE_THRESHOLD_L1` | 3 | Probe count for escalation level 1, minimum 1 |
 | `QUICFUSCATE_STEALTH_ESCALATION_PROBE_THRESHOLD_L2` | 8 | Probe count for level 2, at least the level 1 value |
@@ -763,17 +763,17 @@ Removed keys: `enable_server_push_cover` and the other `server_push_*` keys are 
 | `QUICFUSCATE_MASQUE_PROXY` | first cover target, else the connection host | Authority of the CONNECT-IP request |
 | `QUICFUSCATE_MASQUE_DATAGRAM` | off | Drains MASQUE datagrams without an active TUN sink |
 
-#### Brain Variables
+#### Controller Variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `QUICFUSCATE_BRAIN` | on | Attaches the Brain to a connection |
-| `QUICFUSCATE_BRAIN_ACK_MAX` | 12 | Highest ACK threshold the Brain may set |
-| `QUICFUSCATE_BRAIN_JITTER_MAX_US` | 5000 | Scale for the measured jitter signal. It adds no delay. |
-| `QUICFUSCATE_BRAIN_SIZE_BINS` | 16 | Packet-size histogram bins, 8 to 64 |
-| `QUICFUSCATE_BRAIN_IAT_BINS` | 16 | Arrival-time histogram bins, 8 to 64 |
-| `QUICFUSCATE_BRAIN_POLICY_COOLDOWN_MS` | 300 | Minimum time between policy changes |
-| `QUICFUSCATE_BRAIN_HIST_DECAY` | 0.98 | Histogram decay, 0.80 to 0.999 |
+| `QUICFUSCATE_CONTROLLER` | on | Attaches the controller to a connection |
+| `QUICFUSCATE_CONTROLLER_ACK_MAX` | 12 | Highest ACK threshold the controller may set |
+| `QUICFUSCATE_CONTROLLER_JITTER_MAX_US` | 5000 | Scale for the measured jitter signal. It adds no delay. |
+| `QUICFUSCATE_CONTROLLER_SIZE_BINS` | 16 | Packet-size histogram bins, 8 to 64 |
+| `QUICFUSCATE_CONTROLLER_IAT_BINS` | 16 | Arrival-time histogram bins, 8 to 64 |
+| `QUICFUSCATE_CONTROLLER_POLICY_COOLDOWN_MS` | 300 | Minimum time between policy changes |
+| `QUICFUSCATE_CONTROLLER_HIST_DECAY` | 0.98 | Histogram decay, 0.80 to 0.999 |
 
 #### FEC Variables
 
@@ -1614,9 +1614,9 @@ The capture of a real browser shows no packet of its own after the handshake: it
 - Padding, timing and the [traffic-analysis scheduler](#traffic-analysis-scheduler) remain. The scheduler is the way to hide idle phases, at the cost of bandwidth.
 - `circuit.hops.policy.enable_cover_ping` of older releases is ignored with a warning. `enable_server_push_cover = true` is an error in the standalone parser, and the engine schema has no such key.
 
-### StealthBrain Runtime Control
+### Adaptive Controller
 
-`StealthBrain` (`src/brain.rs`) reads transport signals and gives hints. It runs per connection in all modes. `QUICFUSCATE_BRAIN=0` disables it.
+`AdaptiveController` (`src/adaptive_controller.rs`) reads transport signals and gives hints. It runs per connection in all modes. `QUICFUSCATE_CONTROLLER=0` disables it.
 
 Inputs: ACK delay, packet size and arrival histograms, ECN counters, RTT spikes, reordering, reset and anomaly counters, probe level.
 
@@ -1627,9 +1627,9 @@ It controls two things and nothing else:
 | ACK-eliciting threshold | 1 to 12, one step per change, at most one change per `policy_cooldown_ms` |
 | MASQUE preference | At most one change per 800 ms. Used only in `dynamic` |
 
-It does not control FEC, timing, padding, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the Brain.
+It does not control FEC, timing, padding, pacing or congestion control. This is a design decision: a learned pattern would itself become a fingerprint. Setting `QUICFUSCATE_ACK_THRESHOLD` or `QUICFUSCATE_ACK_MAX_DELAY_MS` locks the ACK threshold for the controller.
 
-The `QUICFUSCATE_BRAIN_*` variables in [Configuration Reference (Full)](#configuration-reference-full) tune its limits.
+The `QUICFUSCATE_CONTROLLER_*` variables in [Configuration Reference (Full)](#configuration-reference-full) tune its limits. The former names `QUICFUSCATE_BRAIN` and `QUICFUSCATE_BRAIN_*` still work. If both are set, the current name wins.
 
 Invalid combinations fall back to the defaults with a warning. Level changes are exported as `quicfuscate_stealth_intelligent_transitions_total`, `quicfuscate_stealth_intelligent_deescalations_total` and `quicfuscate_stealth_intelligent_reason_*_total`.
 
@@ -1712,7 +1712,7 @@ An exact match with an active OS scanner is not claimed.
 All variables are listed in [Configuration Reference (Full)](#configuration-reference-full). Most settings have no working variable: `StealthConfig::apply_env_overrides` is called only by tests and library users. Use TOML or CLI flags.
 
 - `QUICFUSCATE_ACK_THRESHOLD`, `QUICFUSCATE_ACK_MAX_DELAY_MS`, `QUICFUSCATE_EXTERNAL_PACING` and `QUICFUSCATE_STEALTH_JITTER_US` change client connections. A server does not apply them to its connections.
-- Setting one of the two ACK variables also stops the Brain from changing the ACK threshold, on both sides.
+- Setting one of the two ACK variables also stops the controller from changing the ACK threshold, on both sides.
 - The padding variables do not change QUIC padding. The wire budget ledger takes its shape from the configuration.
 
 ### Removed Stealth Settings
@@ -2314,7 +2314,7 @@ Metrics start with `quicfuscate_io_uring_`, for example `quicfuscate_io_uring_fa
 
 `TransportObserver` (`crates/qf-transport-types/src/observer.rs`) has four callbacks: `on_ack`, `on_packet_recv`, `on_ecn_update` and `apply_policy`. `apply_policy` gets a narrow target that can only change the ACK threshold, and only if the operator allows it.
 
-The Brain is the only observer of a product connection. `QUICFUSCATE_BRAIN=0` leaves it out. It sets the ACK threshold and the MASQUE preference.
+The controller is the only observer of a product connection. `QUICFUSCATE_CONTROLLER=0` leaves it out. It sets the ACK threshold and the MASQUE preference.
 
 ## TUN Data Path
 
@@ -2901,14 +2901,14 @@ These accelerated helpers are used by the product:
 | QPACK Huffman encode | HTTP/3 headers | AVX2, NEON |
 | `decode_packet_number` | Packet open | Accepts lengths 1 to 4. Other lengths return the expected number unchanged. |
 | `aggregate_congestion` | Congestion statistics | AVX-512 VNNI, AVX2, NEON |
-| Histogram decay and Jensen-Shannon divergence | StealthBrain | AVX-512, AVX2, SSE4.1, SVE2, NEON |
+| Histogram decay and Jensen-Shannon divergence | Adaptive controller | AVX-512, AVX2, SSE4.1, SVE2, NEON |
 | `AsciiSimdBackend` | HTTP/3 request headers | AVX2, SSE2, NEON |
 
 QPACK Huffman decoding uses the table codec in `crates/qf-simd/src/qpack.rs`.
 
 A kernel without a product caller is deleted, together with its counters and tests. Do not add one for later use.
 
-The telemetry export shows the detected features as `quicfuscate_cpu_feature_mask`. Histogram backends count in `BRAIN_HISTOGRAM_{AVX512,AVX2,SSE,NEON,SVE2,SCALAR}_OPS`.
+The telemetry export shows the detected features as `quicfuscate_cpu_feature_mask`. Histogram backends count in `HISTOGRAM_{AVX512,AVX2,SSE,NEON,SVE2,SCALAR}_OPS`.
 
 ### Matrix Extensions and AVX10 State
 
@@ -3036,7 +3036,7 @@ Global atomics are used where a lock on the packet path would cost too much.
 | `NEXT_MEMORY_POOL_ID` | `crates/qf-memory-pool` | Pool identity for thread caches |
 | `NEXT_STEALTH_RUNTIME_GENERATION` | `src/stealth/runtime.rs` | Runtime owner identity |
 
-Brain hints are not global. `IntelligentLevelHints` belongs to one connection. New shared state should follow that pattern. Use a global only for metrics, ID counters and process-wide settings.
+Controller hints are not global. `IntelligentLevelHints` belongs to one connection. New shared state should follow that pattern. Use a global only for metrics, ID counters and process-wide settings.
 
 ## Performance Tuning
 

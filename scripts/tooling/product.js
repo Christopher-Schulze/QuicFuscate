@@ -187,7 +187,7 @@ export class OwnedProcess {
 /** Environment without the caller's product settings and home, so no test depends on or touches them. @param {string} directory */
 function productEnvironment(directory) {
   const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith("QUICFUSCATE_"));
-  return { .../** @type {Record<string, string>} */ (Object.fromEntries(inherited)), HOME: directory, USERPROFILE: directory, RUST_LOG: "info", QUICFUSCATE_BRAIN: "0" };
+  return { .../** @type {Record<string, string>} */ (Object.fromEntries(inherited)), HOME: directory, USERPROFILE: directory, RUST_LOG: "info", QUICFUSCATE_CONTROLLER: "0" };
 }
 
 /**

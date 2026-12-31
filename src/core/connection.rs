@@ -17,7 +17,7 @@ mod send;
 mod tests;
 mod types;
 
-use crate::brain::StealthBrain;
+use crate::adaptive_controller::AdaptiveController;
 use crate::crypto::CryptoManager;
 use crate::fec::wire::{self, SourceTag, WireFecReceiver, WirePacketMeta, WireProfile};
 use crate::fec::{AdaptiveFec, FecConfig, FecPacket};
@@ -744,13 +744,15 @@ impl QuicFuscateConnection {
             #[cfg(target_os = "linux")]
             udp_gso_path_blocked: false,
         };
-        s.conn.set_brain_runtime_permissions(s.stealth_manager.brain_runtime_permissions());
-        if environment.flag("QUICFUSCATE_BRAIN", true) {
-            let brain = StealthBrain::new_with_level_hints(
-                crate::brain::StealthBrainConfig::from_env_with_snapshot(&environment),
+        s.conn.set_controller_permissions(s.stealth_manager.controller_permissions());
+        if environment.flag_first(["QUICFUSCATE_CONTROLLER", "QUICFUSCATE_BRAIN"]).unwrap_or(true) {
+            let controller = AdaptiveController::new_with_level_hints(
+                crate::adaptive_controller::AdaptiveControllerConfig::from_env_with_snapshot(
+                    &environment,
+                ),
                 s.stealth_manager.intelligent_level_hints(),
             );
-            s.conn.set_observer(Some(brain));
+            s.conn.set_observer(Some(controller));
         }
 
         // Enable and configure RealTLS (always on, including Performance mode)
@@ -1335,7 +1337,7 @@ impl QuicFuscateConnection {
             // TODO-1059: no `apply_intelligent_traffic_analysis_level` call
             // here - the traffic-analysis policy (chaff rate/size, constant
             // rate, defense) is part of the frozen wire image. The probe
-            // level still reaches the Brain through the level hints and may
+            // level still reaches the controller through the level hints and may
             // only move the Reality/MASQUE armed bit.
         });
     }

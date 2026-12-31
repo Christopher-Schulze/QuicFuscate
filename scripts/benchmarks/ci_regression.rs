@@ -658,16 +658,16 @@ fn bench_stream_scheduler_multistream(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------------------
-// Brain: TransportObserver policy application
+// controller: TransportObserver policy application
 // ---------------------------------------------------------------------------
-fn bench_brain_apply_policy(c: &mut Criterion) {
-    use quicfuscate::brain::{StealthBrain, StealthBrainConfig};
+fn bench_controller_apply_policy(c: &mut Criterion) {
+    use quicfuscate::adaptive_controller::{AdaptiveController, AdaptiveControllerConfig};
     use quicfuscate::transport::{
-        bench_paired_1rtt_connections, BrainRuntimePermissions, TransportObserver,
+        bench_paired_1rtt_connections, ControllerPermissions, TransportObserver,
     };
 
     #[derive(Clone, Copy)]
-    struct BrainCase {
+    struct ControllerCase {
         name: &'static str,
         policy_cooldown_ms: u64,
         ack_delay: u64,
@@ -675,25 +675,25 @@ fn bench_brain_apply_policy(c: &mut Criterion) {
         ce: u64,
     }
 
-    let mut group = c.benchmark_group("brain_apply_policy");
+    let mut group = c.benchmark_group("controller_apply_policy");
     group.throughput(Throughput::Elements(1));
 
     for case in [
-        BrainCase {
+        ControllerCase {
             name: "clean_observer",
             policy_cooldown_ms: 300,
             ack_delay: 900,
             ect0: 10_000,
             ce: 0,
         },
-        BrainCase {
+        ControllerCase {
             name: "intelligent_clean",
             policy_cooldown_ms: 300,
             ack_delay: 900,
             ect0: 10_000,
             ce: 0,
         },
-        BrainCase {
+        ControllerCase {
             name: "intelligent_pressure_actuating",
             policy_cooldown_ms: 0,
             ack_delay: 18_000,
@@ -703,21 +703,21 @@ fn bench_brain_apply_policy(c: &mut Criterion) {
     ] {
         group.bench_function(case.name, |bench| {
             let mut pair = bench_paired_1rtt_connections();
-            pair.client.bench_set_brain_runtime(BrainRuntimePermissions::default());
+            pair.client.bench_set_controller_permissions(ControllerPermissions::default());
 
-            let brain = StealthBrain::new(StealthBrainConfig {
+            let controller = AdaptiveController::new(AdaptiveControllerConfig {
                 policy_cooldown_ms: case.policy_cooldown_ms,
                 ..Default::default()
             });
             for pn in 0..256u64 {
-                brain.on_packet_recv(pn, 64 + ((pn as usize * 37) & 1023));
+                controller.on_packet_recv(pn, 64 + ((pn as usize * 37) & 1023));
             }
             let ranges = [(1u64, 16u64)];
 
             bench.iter(|| {
-                brain.on_ack(black_box(case.ack_delay), black_box(&ranges));
-                brain.on_ecn_update(black_box(case.ect0), black_box(0), black_box(case.ce));
-                brain.apply_policy(black_box(&mut pair.client));
+                controller.on_ack(black_box(case.ack_delay), black_box(&ranges));
+                controller.on_ecn_update(black_box(case.ect0), black_box(0), black_box(case.ce));
+                controller.apply_policy(black_box(&mut pair.client));
             });
         });
     }
@@ -726,35 +726,35 @@ fn bench_brain_apply_policy(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------------------
-// Brain: concurrent packet observer hotpath (TODO-575)
+// controller: concurrent packet observer hotpath (TODO-575)
 // ---------------------------------------------------------------------------
-fn bench_brain_packet_observer(c: &mut Criterion) {
-    use quicfuscate::brain::{StealthBrain, StealthBrainConfig};
+fn bench_controller_packet_observer(c: &mut Criterion) {
+    use quicfuscate::adaptive_controller::{AdaptiveController, AdaptiveControllerConfig};
     use quicfuscate::transport::TransportObserver;
     use std::sync::Arc;
     use std::thread;
 
     const PACKETS_PER_WORKER: u64 = 1024;
-    let mut group = c.benchmark_group("brain_packet_observer");
+    let mut group = c.benchmark_group("controller_packet_observer");
 
     for workers in [1usize, 4, 8] {
         group.throughput(Throughput::Elements((workers as u64) * PACKETS_PER_WORKER));
         group.bench_function(format!("workers_{workers}"), |bench| {
             bench.iter(|| {
-                let brain = StealthBrain::new(StealthBrainConfig::default());
+                let controller = AdaptiveController::new(AdaptiveControllerConfig::default());
                 thread::scope(|scope| {
                     for worker in 0..workers {
-                        let brain = Arc::clone(&brain);
+                        let controller = Arc::clone(&controller);
                         scope.spawn(move || {
                             let base = worker as u64 * PACKETS_PER_WORKER;
                             for index in 0..PACKETS_PER_WORKER {
                                 let pn = base + index;
-                                brain.on_packet_recv(pn, 64 + ((pn as usize * 37) & 1023));
+                                controller.on_packet_recv(pn, 64 + ((pn as usize * 37) & 1023));
                             }
                         });
                     }
                 });
-                black_box(brain);
+                black_box(controller);
             });
         });
     }
@@ -782,8 +782,8 @@ criterion_group!(
     bench_connection_1rtt_stealth_compare,
     bench_stream_frame_encoding,
     bench_stream_scheduler_multistream,
-    bench_brain_apply_policy,
-    bench_brain_packet_observer,
+    bench_controller_apply_policy,
+    bench_controller_packet_observer,
 );
 
 // ---------------------------------------------------------------------------

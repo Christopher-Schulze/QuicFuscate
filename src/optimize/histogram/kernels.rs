@@ -26,7 +26,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
         let features = detector.features_full();
         let matrix = features.simd_dispatch_matrix();
         if features.avx512f && features.avx512dq && features.avx2 {
-            telemetry::BRAIN_HISTOGRAM_AVX512_OPS.inc();
+            telemetry::HISTOGRAM_AVX512_OPS.inc();
             // SAFETY: the exact AVX2+AVX-512F+DQ intersection is proven above.
             unsafe {
                 decay_histogram_avx512(bins, decay);
@@ -35,7 +35,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
         }
 
         if matrix.avx2 {
-            telemetry::BRAIN_HISTOGRAM_AVX2_OPS.inc();
+            telemetry::HISTOGRAM_AVX2_OPS.inc();
             // SAFETY: the exact AVX2 runtime feature is proven by the dispatch matrix.
             unsafe {
                 decay_histogram_avx2(bins, decay);
@@ -44,7 +44,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
         }
 
         if features.sse41 {
-            telemetry::BRAIN_HISTOGRAM_SSE_OPS.inc();
+            telemetry::HISTOGRAM_SSE_OPS.inc();
             // SAFETY: the exact SSE4.1 runtime feature is proven above.
             unsafe {
                 decay_histogram_sse41(bins, decay);
@@ -57,7 +57,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
     {
         let features = detector.features_full();
         if !cfg!(miri) && features.sve2 {
-            telemetry::BRAIN_HISTOGRAM_SVE2_OPS.inc();
+            telemetry::HISTOGRAM_SVE2_OPS.inc();
             // SAFETY: the exact runtime SVE2 feature is proven above.
             unsafe {
                 decay_histogram_sve2(bins, decay);
@@ -66,7 +66,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
         }
 
         if !cfg!(miri) && features.neon {
-            telemetry::BRAIN_HISTOGRAM_NEON_OPS.inc();
+            telemetry::HISTOGRAM_NEON_OPS.inc();
             // SAFETY: the exact runtime NEON feature is proven above.
             unsafe {
                 decay_histogram_neon(bins, decay);
@@ -76,7 +76,7 @@ pub fn decay_histogram(bins: &mut [u64], decay: f64) {
     }
 
     // Scalar fallback
-    crate::optimize::telemetry::BRAIN_HISTOGRAM_SCALAR_OPS.inc();
+    crate::optimize::telemetry::HISTOGRAM_SCALAR_OPS.inc();
     for bin in bins.iter_mut() {
         *bin = ((*bin as f64) * decay).floor() as u64;
     }
@@ -98,19 +98,19 @@ pub fn jensen_shannon_divergence(bins: &[u64], total: u64, target: &[f64]) -> f6
         let features = detector.features_full();
         let matrix = features.simd_dispatch_matrix();
         if features.avx512f && features.avx512dq && features.avx2 {
-            telemetry::BRAIN_HISTOGRAM_AVX512_OPS.inc();
+            telemetry::HISTOGRAM_AVX512_OPS.inc();
             // SAFETY: the exact AVX2+AVX-512F+DQ intersection is proven above.
             return unsafe { jensen_shannon_avx512(bins, total, target, len) };
         }
 
         if matrix.avx2 {
-            telemetry::BRAIN_HISTOGRAM_AVX2_OPS.inc();
+            telemetry::HISTOGRAM_AVX2_OPS.inc();
             // SAFETY: the exact AVX2 runtime feature is proven by the dispatch matrix.
             return unsafe { jensen_shannon_avx2(bins, total, target, len) };
         }
 
         if features.sse41 {
-            telemetry::BRAIN_HISTOGRAM_SSE_OPS.inc();
+            telemetry::HISTOGRAM_SSE_OPS.inc();
             // SAFETY: the exact SSE4.1 runtime feature is proven above.
             return unsafe { jensen_shannon_sse41(bins, total, target, len) };
         }
@@ -120,20 +120,20 @@ pub fn jensen_shannon_divergence(bins: &[u64], total: u64, target: &[f64]) -> f6
     {
         let features = detector.features_full();
         if !cfg!(miri) && features.sve2 {
-            telemetry::BRAIN_HISTOGRAM_SVE2_OPS.inc();
+            telemetry::HISTOGRAM_SVE2_OPS.inc();
             // SAFETY: the exact runtime SVE2 feature is proven above.
             return unsafe { jensen_shannon_sve2(bins, total, target, len) };
         }
 
         if !cfg!(miri) && features.neon {
-            telemetry::BRAIN_HISTOGRAM_NEON_OPS.inc();
+            telemetry::HISTOGRAM_NEON_OPS.inc();
             // SAFETY: the exact runtime NEON feature is proven above.
             return unsafe { jensen_shannon_neon(bins, total, target, len) };
         }
     }
 
     // Scalar fallback
-    crate::optimize::telemetry::BRAIN_HISTOGRAM_SCALAR_OPS.inc();
+    crate::optimize::telemetry::HISTOGRAM_SCALAR_OPS.inc();
     scalar_jensen_shannon(&bins[..len], total, &target[..len])
 }
 

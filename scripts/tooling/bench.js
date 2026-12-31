@@ -96,9 +96,9 @@ export const BENCHMARKS = {
   },
   stealth: {
     unit: "elem/s",
-    summary: "Padding decision and Brain policy",
+    summary: "Padding decision and controller policy",
     target: REGRESSION,
-    cells: ["stealth_padding_choice/", "brain_apply_policy/", "brain_packet_observer/"],
+    cells: ["stealth_padding_choice/", "controller_apply_policy/", "controller_packet_observer/"],
   },
   fingerprint: {
     unit: "B/s",
