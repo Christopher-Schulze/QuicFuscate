@@ -91,6 +91,64 @@ impl QuicFuscateConnection {
         }
     }
 
+    /// Datagrams that still have to be sent, including the packets that wait for their turn.
+    pub(crate) fn queued_datagrams(&self) -> usize {
+        self.conn.dgram_send_queue_len() + self.tunnel_queue.len()
+    }
+
+    /// Datagrams that the transport holds ready: two bursts, so it never runs dry. What waits
+    /// longer stays in the tunnel queue, where the order can still change.
+    fn ready_datagrams(&self) -> usize {
+        (2 * self.conn.send_quantum()).div_ceil(self.conn.effective_path_mtu().max(1)).max(4)
+    }
+
+    /// Sends an IP packet on MASQUE stream `stream_id` when its turn comes.
+    pub(crate) fn queue_tunnel_packet(
+        &mut self,
+        stream_id: u64,
+        packet: &[u8],
+    ) -> Result<(), crate::transport::h3::Error> {
+        if self.tunnel_queue.len() == 0 && self.conn.dgram_send_queue_len() < self.ready_datagrams()
+        {
+            let h3 = self.h3_conn.as_mut().ok_or(crate::transport::h3::Error::InternalError)?;
+            return h3.send_masque_datagram(&mut self.conn, stream_id, packet);
+        }
+        self.tunnel_stream = stream_id;
+        self.tunnel_queue.push(packet, self.conn.dgram_send_limit(), self.clock.now());
+        self.count_tunnel_queue_signals();
+        Ok(())
+    }
+
+    fn release_tunnel_packets(&mut self, now: Instant) {
+        if self.tunnel_queue.len() == 0 {
+            return;
+        }
+        let ready = self.ready_datagrams();
+        while self.conn.dgram_send_queue_len() < ready {
+            let Some(packet) = self.tunnel_queue.pop(now) else { break };
+            if let Some(h3) = self.h3_conn.as_mut() {
+                // The path may have shrunk since the packet arrived. Then it counts as lost.
+                if let Err(error) =
+                    h3.send_masque_datagram(&mut self.conn, self.tunnel_stream, &packet)
+                {
+                    log::debug!("tunnel packet of {} bytes dropped: {error}", packet.len());
+                }
+            }
+            self.tunnel_queue.recycle(packet);
+        }
+        self.count_tunnel_queue_signals();
+    }
+
+    fn count_tunnel_queue_signals(&mut self) {
+        let signals = self.tunnel_queue.take_signals();
+        if signals.marked > 0 {
+            crate::telemetry::TUNNEL_QUEUE_MARKED.inc_by(signals.marked);
+        }
+        if signals.dropped > 0 {
+            crate::telemetry::TUNNEL_QUEUE_DROPPED.inc_by(signals.dropped);
+        }
+    }
+
     /// Whether a matured `BlockOutgoing` window currently gates outgoing
     /// traffic. Pure-ACK output is never blocked (TODO-1061): when the
     /// only pending sendable is the ACK queue, the block yields false so
@@ -103,7 +161,7 @@ impl QuicFuscateConnection {
             return false;
         }
         let ack_only = self.conn.has_pending_application_ack()
-            && self.conn.dgram_send_queue_len() == 0
+            && self.queued_datagrams() == 0
             && !self.conn.has_sendable_path_control();
         !ack_only
     }
@@ -166,7 +224,7 @@ impl QuicFuscateConnection {
             // one packet per cycle.
             return;
         }
-        let burst_in_progress = self.conn.dgram_send_queue_len() > 0
+        let burst_in_progress = self.queued_datagrams() > 0
             || !self.outgoing_fec_packets.is_empty()
             || self
                 .last_bulk_queued
@@ -494,6 +552,9 @@ impl QuicFuscateConnection {
             .post_handshake_datagram_ready()
             .map_err(|error| crate::error::ConnectionError::Transport(error.to_string()))?;
         let path_control_pending = self.conn.has_sendable_path_control();
+        if established {
+            self.release_tunnel_packets(now);
+        }
 
         // TODO-1061: expire Maybenot timers once per send poll and charge
         // matured padding actions onto the ledger before production.
@@ -564,7 +625,7 @@ impl QuicFuscateConnection {
         {
             self.send_yield_counts[1].set(self.send_yield_counts[1].get() + 1);
             log::trace!("connection.send: outbound_pacer blocked dgram_queue={} out_fec={} bytes_in_flight={} cwnd={}",
-                self.conn.dgram_send_queue_len(), self.outgoing_fec_packets.len(), self.conn.bytes_in_flight(), self.conn.cwnd());
+                self.queued_datagrams(), self.outgoing_fec_packets.len(), self.conn.bytes_in_flight(), self.conn.cwnd());
             return Ok((
                 0,
                 crate::transport::SendInfo {
@@ -727,7 +788,7 @@ impl QuicFuscateConnection {
     pub(crate) const WINDOW_ABORT_DEPTH: usize = 256;
 
     pub(crate) fn gather_pressure(&self) -> bool {
-        self.conn.dgram_send_queue_len() >= Self::WINDOW_PRESSURE_DEPTH
+        self.queued_datagrams() >= Self::WINDOW_PRESSURE_DEPTH
     }
 
     pub(crate) fn skip_fresh_window(&self, now: Instant) -> bool {
@@ -744,7 +805,7 @@ impl QuicFuscateConnection {
         if !self.deferral_window_open(now) {
             return;
         }
-        if self.conn.dgram_send_queue_len() < Self::WINDOW_ABORT_DEPTH {
+        if self.queued_datagrams() < Self::WINDOW_ABORT_DEPTH {
             return;
         }
         self.bulk_window_release.set(None);
@@ -760,7 +821,7 @@ impl QuicFuscateConnection {
         if !self.gather_pressure() {
             return;
         }
-        let refill = self.conn.dgram_send_queue_len().min(Self::DRAIN_BUDGET_MAX);
+        let refill = self.queued_datagrams().min(Self::DRAIN_BUDGET_MAX);
         if refill > 0 {
             self.drain_budget.set(refill);
         }
@@ -772,7 +833,7 @@ impl QuicFuscateConnection {
     /// deep backlog cannot stretch the train past a bounded burst.
     fn arm_burst_drain(&self) {
         self.burst_draining.set(true);
-        let backlog = self.conn.dgram_send_queue_len().saturating_add(1);
+        let backlog = self.queued_datagrams().saturating_add(1);
         self.drain_budget.set(backlog.min(Self::DRAIN_BUDGET_MAX));
         self.send_yield_counts[5].set(self.send_yield_counts[5].get() + 1);
     }
@@ -829,7 +890,7 @@ impl QuicFuscateConnection {
         if self.conn.transport_stealth_timing_active() {
             return 1;
         }
-        let queued = self.conn.dgram_send_queue_len();
+        let queued = self.queued_datagrams();
         if queued >= 2 {
             queued.min(8)
         } else {
@@ -888,7 +949,7 @@ impl QuicFuscateConnection {
             Ok(v) => v,
             Err(crate::error::ConnectionError::Done) => {
                 log::trace!("connection.send: conn.send returned Done dgram_queue={} out_fec={} bytes_in_flight={} cwnd={}",
-                    self.conn.dgram_send_queue_len(), self.outgoing_fec_packets.len(), self.conn.bytes_in_flight(), self.conn.cwnd());
+                    self.queued_datagrams(), self.outgoing_fec_packets.len(), self.conn.bytes_in_flight(), self.conn.cwnd());
                 drop(send_buffer);
                 // Done doubles as the congestion gate (RFC 9002 sec. 7.2):
                 // with transport backlog still queued the drain must stay
@@ -896,7 +957,7 @@ impl QuicFuscateConnection {
                 // clearing here would reopen a window per packet. Queued
                 // members likewise keep it armed so the tail emits
                 // unpaced. Only a fully emptied state ends the drain.
-                if self.conn.dgram_send_queue_len() == 0 && self.outgoing_fec_packets.is_empty() {
+                if self.queued_datagrams() == 0 && self.outgoing_fec_packets.is_empty() {
                     self.burst_draining.set(false);
                 }
                 self.send_yield_counts[3].set(self.send_yield_counts[3].get() + 1);
@@ -915,7 +976,7 @@ impl QuicFuscateConnection {
         if write == 0 {
             log::trace!("connection.send: conn.send returned write=0");
             drop(send_buffer);
-            if self.conn.dgram_send_queue_len() == 0 && self.outgoing_fec_packets.is_empty() {
+            if self.queued_datagrams() == 0 && self.outgoing_fec_packets.is_empty() {
                 self.burst_draining.set(false);
             }
             self.send_yield_counts[3].set(self.send_yield_counts[3].get() + 1);
@@ -1050,7 +1111,7 @@ impl QuicFuscateConnection {
         log::trace!(
             "connection.send: emitting packet len={} dgram_queue_after={} remaining_fec={}",
             len,
-            self.conn.dgram_send_queue_len(),
+            self.queued_datagrams(),
             self.outgoing_fec_packets.len()
         );
         if self.fec.telemetry_enabled() {
@@ -1108,7 +1169,7 @@ impl QuicFuscateConnection {
                 // `Done` also covers congestion gating while datagrams are
                 // still queued - the drain epoch ends only when the
                 // transport backlog is actually empty.
-                if self.conn.dgram_send_queue_len() == 0 {
+                if self.queued_datagrams() == 0 {
                     self.burst_draining.set(false);
                 }
                 self.send_yield_counts[3].set(self.send_yield_counts[3].get() + 1);
@@ -1120,7 +1181,7 @@ impl QuicFuscateConnection {
             Err(e) => return Err(crate::error::ConnectionError::Transport(e.to_string())),
         };
         if write == 0 {
-            if self.conn.dgram_send_queue_len() == 0 {
+            if self.queued_datagrams() == 0 {
                 self.burst_draining.set(false);
             }
             self.send_yield_counts[3].set(self.send_yield_counts[3].get() + 1);
@@ -1194,7 +1255,7 @@ impl QuicFuscateConnection {
         log::trace!(
             "connection.send: emitting packet len={} dgram_queue_after={} remaining_fec={}",
             write,
-            self.conn.dgram_send_queue_len(),
+            self.queued_datagrams(),
             self.outgoing_fec_packets.len()
         );
         if self.fec.telemetry_enabled() {

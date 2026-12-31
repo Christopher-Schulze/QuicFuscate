@@ -15,6 +15,7 @@ mod request_headers;
 mod send;
 #[cfg(test)]
 mod tests;
+mod tunnel_queue;
 mod types;
 
 use crate::adaptive_controller::AdaptiveController;
@@ -207,6 +208,10 @@ pub struct QuicFuscateConnection {
     /// transport Done drains apart without trace-level logging.
     pub(crate) send_yield_counts: [std::cell::Cell<u64>; 6],
     outbound_pacer: OutboundPacer,
+    /// IP packets of the tunnel that wait for the congestion window.
+    tunnel_queue: tunnel_queue::TunnelQueue,
+    /// MASQUE stream that carries them.
+    tunnel_stream: u64,
     /// Linux UDP_GSO emission was rejected by this peer's route (EMSGSIZE);
     /// further sends to it skip run planning and go out per-packet. Path MTU
     /// is a property of the route, so the block lasts for the connection.
@@ -741,6 +746,8 @@ impl QuicFuscateConnection {
             drain_budget: std::cell::Cell::new(0),
             send_yield_counts: std::array::from_fn(|_| std::cell::Cell::new(0)),
             outbound_pacer: OutboundPacer::default(),
+            tunnel_queue: tunnel_queue::TunnelQueue::default(),
+            tunnel_stream: 0,
             #[cfg(target_os = "linux")]
             udp_gso_path_blocked: false,
         };

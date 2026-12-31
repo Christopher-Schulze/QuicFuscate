@@ -290,6 +290,10 @@ pub fn export_telemetry_text() -> String {
             "quicfuscate_fec_repairs_budget_dropped_total {}",
             FEC_REPAIRS_BUDGET_DROPPED.get()
         );
+        let _ =
+            writeln!(out, "quicfuscate_tunnel_queue_marked_total {}", TUNNEL_QUEUE_MARKED.get());
+        let _ =
+            writeln!(out, "quicfuscate_tunnel_queue_dropped_total {}", TUNNEL_QUEUE_DROPPED.get());
         let _ = writeln!(
             out,
             "quicfuscate_cover_ping_budget_skipped_total {}",

@@ -811,8 +811,8 @@ impl QuicFuscateConnection {
         if packet.len() <= self.effective_masque_mtu() {
             match self.ensure_masque_tunnel_for_send() {
                 Ok(Some(sid)) => {
-                    if let Some(ref mut h3) = self.h3_conn {
-                        match h3.send_masque_datagram(&mut self.conn, sid, packet) {
+                    if self.h3_conn.is_some() {
+                        match self.queue_tunnel_packet(sid, packet) {
                             Ok(()) => {
                                 log::trace!("MASQUE TX: sid={} {}B", sid, packet.len());
                                 return Ok(());
@@ -976,14 +976,14 @@ impl QuicFuscateConnection {
 
         if payload.len() <= self.effective_masque_mtu() {
             if let Some(sid) = peer_stream_id {
-                if let Some(ref mut h3) = self.h3_conn {
-                    match h3.send_masque_datagram(&mut self.conn, sid, payload) {
+                if self.h3_conn.is_some() {
+                    match self.queue_tunnel_packet(sid, payload) {
                         Ok(()) => {
                             log::trace!(
                                 "MASQUE downlink TX: sid={} {}B dgram_queue={}",
                                 sid,
                                 payload.len(),
-                                self.conn.dgram_send_queue_len()
+                                self.queued_datagrams()
                             );
                             return Ok(());
                         }

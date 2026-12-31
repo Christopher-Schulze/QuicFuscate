@@ -400,6 +400,10 @@ pub static FEC_SYMBOL_RESOURCE_LIMITED: Counter = Counter::new();
 /// exhausted at production time - repairs are never sent over the cap
 /// (TODO-1052). Losing mimicry under heavy loss is recorded, not hidden.
 pub static FEC_REPAIRS_BUDGET_DROPPED: Counter = Counter::new();
+/// Tunnel packets that got a congestion mark because their flow kept a standing queue.
+pub static TUNNEL_QUEUE_MARKED: Counter = Counter::new();
+/// Tunnel packets dropped because their flow kept a standing queue or the queue was full.
+pub static TUNNEL_QUEUE_DROPPED: Counter = Counter::new();
 /// Cover PING ticks skipped because the shared wire byte budget was
 /// exhausted (TODO-1052).
 pub static COVER_PING_BUDGET_SKIPPED: Counter = Counter::new();

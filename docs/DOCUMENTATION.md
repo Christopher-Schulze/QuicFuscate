@@ -2228,6 +2228,10 @@ Any other value is rejected. A change through the engine applies to the next con
 
 A paced sender pauses after each burst. A burst holds what the rate carries in one millisecond, because the timers of the event loop have that resolution. It has at least 3 packets. `bbr2` and `bbr3` send at most 64 KiB at once, `cubic` and `reno` at most 10 packets. If a timer fires late, the sender makes up for at most one burst.
 
+Packets of the tunnel that wait for the congestion window stand in a fair queue (FQ-CoDel, RFC 8290). Every connection inside the tunnel has a queue of its own, and one that sends little goes first, so a download does not delay a call. If packets of a connection wait longer than 5 ms for 100 ms, its sender gets a congestion mark (ECN), or loses a packet if it does not support marks. A full queue drops from its longest connection. The counters are `quicfuscate_tunnel_queue_marked_total` and `quicfuscate_tunnel_queue_dropped_total`. On a 50 Mbit/s link with a 20 ms round trip, round trips stay below 40 ms during a transfer.
+
+`bbr3` measures the minimum RTT again when it is older than its filter window and the queue has not emptied by itself since. The window shrinks to half a bandwidth-delay product until the known round trip shows up, for at most 200 ms or two round trips.
+
 A quiet application does not lower the bandwidth estimate of `bbr2` and `bbr3` and does not end their Startup. `bbr3` also keeps it under random loss. It lowers the estimate only when a queue never empties during a gain cycle or more than half of all packets are lost. After persistent congestion its window grows back to the initial window.
 
 If the round trip stays longer for several cycles, for example after a change of the route, `bbr2` and `bbr3` measure the minimum RTT again at once. They do not wait for the end of its filter window.

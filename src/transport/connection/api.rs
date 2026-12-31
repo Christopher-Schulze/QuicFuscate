@@ -567,6 +567,13 @@ impl Connection {
     pub fn dgram_send_queue_byte_size(&self) -> usize {
         self.dgram_send_queue.iter().map(|v| v.data.len()).sum()
     }
+    /// Most datagrams that may wait to be sent.
+    pub(crate) fn dgram_send_limit(&self) -> usize {
+        match self.config.dgram_send_max_queue_len {
+            0 => 1024,
+            limit => limit,
+        }
+    }
     fn is_dgram_send_queue_full(&self) -> bool {
         let lim = self.config.dgram_send_max_queue_len;
         lim > 0 && self.dgram_send_queue.len() - self.fec_frame_costs.len() >= lim
