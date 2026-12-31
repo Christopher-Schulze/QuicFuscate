@@ -148,6 +148,28 @@ impl TokenBucket {
         }
     }
 
+    /// The same rate and burst in up to a hundred small refills per interval.
+    ///
+    /// With a single one, a sender above the rate loses everything from the end of its burst to
+    /// the end of the interval. That stopped every fast upload for up to a second.
+    pub(super) fn even_at(
+        capacity: u64,
+        refill_rate: u64,
+        refill_interval: Duration,
+        now: Instant,
+    ) -> Self {
+        // Both have to divide evenly, or the rate would change.
+        let interval = refill_interval.as_nanos();
+        let steps = (1..=100u32)
+            .rev()
+            .find(|steps| {
+                refill_rate.is_multiple_of(u64::from(*steps))
+                    && interval.is_multiple_of(u128::from(*steps))
+            })
+            .unwrap_or(1);
+        Self::new_at(capacity, refill_rate / u64::from(steps), refill_interval / steps, now)
+    }
+
     pub(super) fn consume_at(&mut self, amount: u64, now: Instant) -> bool {
         self.last_seen = now;
         self.refill(now);
@@ -243,7 +265,7 @@ impl RateLimiter {
         let burst = self.config.effective_burst();
         let mut buckets = self.packet_buckets.lock();
         let bucket = buckets.entry(key).or_insert_with(|| {
-            TokenBucket::new_at(
+            TokenBucket::even_at(
                 burst,
                 self.config.max_pps,
                 self.config.refill_interval,
@@ -275,7 +297,7 @@ impl RateLimiter {
         };
         let mut buckets = self.byte_buckets.lock();
         let bucket = buckets.entry(key).or_insert_with(|| {
-            TokenBucket::new_at(
+            TokenBucket::even_at(
                 capacity,
                 self.config.max_bps,
                 self.config.refill_interval,

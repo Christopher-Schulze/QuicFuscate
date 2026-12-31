@@ -1074,3 +1074,38 @@ fn blacklist_custom_ca_rejects_missing_and_malformed_bundles() {
     .is_err());
     std::fs::remove_file(malformed).unwrap();
 }
+
+#[test]
+fn a_sender_above_the_rate_loses_the_excess_and_never_everything() {
+    const RATE: u64 = 10_000;
+    let start = Instant::now();
+    let mut bucket = TokenBucket::even_at(2 * RATE, RATE, Duration::from_secs(1), start);
+    // 14,000 packets per second for ten seconds.
+    let (mut passed, mut blocked_in_a_row, mut longest) = (0u64, 0u32, 0u32);
+    for number in 0..140_000u64 {
+        let now = start + Duration::from_nanos(number * 1_000_000_000 / 14_000);
+        if bucket.consume_at(1, now) {
+            passed += 1;
+            blocked_in_a_row = 0;
+        } else {
+            blocked_in_a_row += 1;
+            longest = longest.max(blocked_in_a_row);
+        }
+    }
+    // The burst and ten seconds of the rate, exactly as before.
+    assert!((119_900..=120_000).contains(&passed), "{passed}");
+    assert!(longest < 14_000 / 100, "{longest} packets in a row");
+}
+
+#[test]
+fn even_refills_keep_every_configured_rate() {
+    let start = Instant::now();
+    for (rate, interval) in [(1, 1_000), (3, 1_000), (10_000, 1_000), (999_983, 250), (7, 60_000)] {
+        let interval = Duration::from_millis(interval);
+        let mut bucket = TokenBucket::even_at(rate, rate, interval, start);
+        assert!(bucket.consume_at(rate, start));
+        assert!(!bucket.consume_at(1, start));
+        assert!(bucket.consume_at(rate, start + interval), "{rate} in {interval:?}");
+        assert!(!bucket.consume_at(1, start + interval), "{rate} in {interval:?}");
+    }
+}

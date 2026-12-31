@@ -470,7 +470,7 @@ Every incoming datagram passes these checks in order:
 1. Global packet limit, 50,000 packets per second.
 2. GeoIP policy, if configured. A lookup error drops the packet.
 3. External blacklist.
-4. Packet and byte limit per source address. Default 10,000 packets per second with double burst and no byte limit; change with `QUICFUSCATE_RATE_LIMIT_PPS`, `QUICFUSCATE_RATE_LIMIT_BPS` and `QUICFUSCATE_RATE_LIMIT_REFILL_MS`.
+4. Packet and byte limit per source address. Default 10,000 packets per second with double burst and no byte limit; change with `QUICFUSCATE_RATE_LIMIT_PPS`, `QUICFUSCATE_RATE_LIMIT_BPS` and `QUICFUSCATE_RATE_LIMIT_REFILL_MS`. The budget refills evenly, up to 100 times per interval. It also counts the packets of connected clients, so the default limits one address to about 100 Mbit/s of upload.
 5. During a detected flood, a stateless QUIC Retry for new connections. Established connections keep the normal cost.
 
 GeoIP is active when `QUICFUSCATE_GEOIP_DB_PATH` and `QUICFUSCATE_GEOIP_BLOCKED_COUNTRIES` are set. A missing, empty or invalid database stops startup. The external blacklist accepts only HTTPS feeds, is bounded in size and entries, and keeps the last good list if an update fails.
