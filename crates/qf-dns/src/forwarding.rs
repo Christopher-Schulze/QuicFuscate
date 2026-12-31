@@ -205,7 +205,6 @@ pub fn build_doh_client() -> Result<reqwest::Client, DnsProxyError> {
         .connect_timeout(std::time::Duration::from_secs(3))
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("quicfuscate-doh/1.0")
         .build()
         .map_err(|e| DnsProxyError::DohError(format!("HTTP client build failed: {e}")))
 }
@@ -261,6 +260,39 @@ fn doh_addresses(
     Ok(addresses)
 }
 
+/// Browser whose DoH requests are imitated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DohBrowser {
+    /// Chrome, Edge and every other browser on the Chromium network stack.
+    Chromium,
+    /// Firefox.
+    Firefox,
+}
+
+/// Headers that a DoH request carries besides its media types.
+///
+/// Chromium names itself without a version (`net/dns/dns_http_attempt.cc`), Firefox removes its
+/// name (`netwerk/dns/TRR.cpp`). Our own name would tell the resolver who uses this product, so
+/// nothing is sent without a browser to imitate.
+pub(super) fn doh_headers(browser: Option<DohBrowser>) -> reqwest::header::HeaderMap {
+    use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
+    let headers: &[(HeaderName, &'static str)] = match browser {
+        Some(DohBrowser::Chromium) => &[
+            (header::ACCEPT_LANGUAGE, "*"),
+            (header::USER_AGENT, "Chrome"),
+            (header::ACCEPT_ENCODING, "identity"),
+        ],
+        Some(DohBrowser::Firefox) => {
+            &[(header::CACHE_CONTROL, "no-store"), (header::ACCEPT_ENCODING, "")]
+        }
+        None => &[],
+    };
+    headers
+        .iter()
+        .map(|(name, value)| (name.clone(), HeaderValue::from_static(value)))
+        .collect::<HeaderMap>()
+}
+
 /// Build a DoH client with static resolution overrides for each endpoint.
 ///
 /// The overrides are deliberately resolved synchronously before a client-side
@@ -278,6 +310,7 @@ pub fn build_doh_client_for_endpoints(
     addresses: &[std::net::IpAddr],
     allow_system_lookup: bool,
     persona_ciphers: Option<&[u16]>,
+    browser: Option<DohBrowser>,
 ) -> Result<reqwest::Client, DnsProxyError> {
     if endpoints.is_empty() {
         return Err(DnsProxyError::ConfigError(
@@ -295,7 +328,7 @@ pub fn build_doh_client_for_endpoints(
         .connect_timeout(std::time::Duration::from_secs(3))
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("quicfuscate-doh/1.0");
+        .default_headers(doh_headers(browser));
 
     if let Some(ciphers) = persona_ciphers {
         builder = builder.use_preconfigured_tls(persona_rustls_config(ciphers)?);

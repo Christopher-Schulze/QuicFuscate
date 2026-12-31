@@ -29,7 +29,7 @@ use forwarding::{
 };
 pub use forwarding::{
     build_doh_client, build_doh_client_for_endpoints, forward_dns_query, resolve_via_dns_upstreams,
-    resolve_via_doh, resolve_via_doh_with_client,
+    resolve_via_doh, resolve_via_doh_with_client, DohBrowser,
 };
 use forwarding::{resolve_via_dns_upstreams_async, resolve_via_doh_endpoints};
 
@@ -826,6 +826,8 @@ pub struct DnsProxyConfig {
     /// the DoH client's rustls config so the DoH ClientHello matches the
     /// tunnel persona fixture. `None` keeps the reqwest rustls default.
     pub doh_persona_ciphers: Option<Vec<u16>>,
+    /// Browser whose request headers the DoH client sends. `None` sends no name at all.
+    pub doh_browser: Option<DohBrowser>,
     /// Configured addresses of the DoH server, instead of a lookup of its name.
     pub doh_addresses: Vec<std::net::IpAddr>,
     /// Cached shared DoH HTTP client (lazily initialized). Cloning the
@@ -857,6 +859,23 @@ impl DnsProxyConfig {
         allow_udp_fallback: bool,
         persona_ciphers: Option<Vec<u16>>,
     ) -> Result<Self, DnsProxyError> {
+        Self::for_client_persona(
+            doh_endpoints,
+            doh_addresses,
+            allow_udp_fallback,
+            persona_ciphers,
+            None,
+        )
+    }
+
+    /// Like [`Self::for_client_endpoints_with_policy`], with the request headers of `doh_browser`.
+    pub fn for_client_persona(
+        doh_endpoints: Vec<String>,
+        doh_addresses: Vec<std::net::IpAddr>,
+        allow_udp_fallback: bool,
+        persona_ciphers: Option<Vec<u16>>,
+        doh_browser: Option<DohBrowser>,
+    ) -> Result<Self, DnsProxyError> {
         if doh_endpoints.is_empty() {
             return Err(DnsProxyError::ConfigError(
                 "at least one DoH endpoint is required".to_string(),
@@ -870,6 +889,7 @@ impl DnsProxyConfig {
             admission: DnsAdmissionConfig::client_default(),
             allow_udp_fallback,
             doh_persona_ciphers: persona_ciphers,
+            doh_browser,
             doh_addresses,
             doh_client: Arc::new(parking_lot::Mutex::new(None)),
         };
@@ -888,6 +908,7 @@ impl DnsProxyConfig {
             &self.doh_addresses,
             self.allow_udp_fallback,
             self.doh_persona_ciphers.as_deref(),
+            self.doh_browser,
         )?;
         *self.doh_client.lock() = Some(client);
         Ok(())
@@ -910,6 +931,7 @@ impl DnsProxyConfig {
             &self.doh_addresses,
             self.allow_udp_fallback,
             self.doh_persona_ciphers.as_deref(),
+            self.doh_browser,
         )?;
         *guard = Some(client.clone());
         Ok(client)
@@ -932,6 +954,7 @@ impl Default for DnsProxyConfig {
             admission: DnsAdmissionConfig::server_default(),
             allow_udp_fallback: true,
             doh_persona_ciphers: None,
+            doh_browser: None,
             doh_addresses: Vec::new(),
             doh_client: Arc::new(parking_lot::Mutex::new(None)),
         }

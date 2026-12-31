@@ -797,6 +797,7 @@ async fn test_doh_client_is_cached_and_shared() {
         admission: DnsAdmissionConfig::client_default(),
         allow_udp_fallback: true,
         doh_persona_ciphers: None,
+        doh_browser: None,
         doh_addresses: Vec::new(),
         doh_client: Arc::new(parking_lot::Mutex::new(None)),
     };
@@ -1093,4 +1094,50 @@ fn test_ech_param_malformed_rdata_returns_none() {
     rdata.extend_from_slice(&[0u8; 8]);
     let response = https_response("relay.example.com", Some(rdata));
     assert_eq!(crate::https_record::extract_ech_config_list(&response), None);
+}
+
+/// Sends one query to a plain HTTP server on this host and returns the request head.
+async fn doh_request_head(browser: Option<DohBrowser>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let endpoint = format!("http://{}/dns-query", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("request");
+        let mut head = Vec::new();
+        while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).await.expect("request head");
+            head.push(byte[0]);
+        }
+        stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await.ok();
+        String::from_utf8(head).expect("text").to_ascii_lowercase()
+    });
+    let client = reqwest::Client::builder()
+        .default_headers(forwarding::doh_headers(browser))
+        .build()
+        .expect("client");
+    let query = [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, b'a', 0, 0, 1, 0, 1];
+    let _ = resolve_via_doh_with_client(&query, &endpoint, &client).await;
+    server.await.expect("server")
+}
+
+#[tokio::test]
+async fn a_doh_request_names_the_imitated_browser_and_never_this_product() {
+    let chromium = doh_request_head(Some(DohBrowser::Chromium)).await;
+    for line in
+        ["user-agent: chrome\r\n", "accept-language: *\r\n", "accept-encoding: identity\r\n"]
+    {
+        assert!(chromium.contains(line), "{line} in {chromium}");
+    }
+    let firefox = doh_request_head(Some(DohBrowser::Firefox)).await;
+    assert!(firefox.contains("cache-control: no-store\r\n"), "{firefox}");
+    let plain = doh_request_head(None).await;
+    for head in [&firefox, &plain] {
+        assert!(!head.contains("user-agent"), "{head}");
+        assert!(!head.contains("accept-language"), "{head}");
+    }
+    for head in [&chromium, &firefox, &plain] {
+        assert!(!head.contains("quicfuscate"), "{head}");
+        assert!(head.contains("accept: application/dns-message\r\n"), "{head}");
+    }
 }

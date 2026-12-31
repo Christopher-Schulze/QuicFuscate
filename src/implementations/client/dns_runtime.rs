@@ -18,8 +18,9 @@ use crate::dns::{
     DnsProxyConfig, DnsProxyError, DNS_MESSAGE_MAX_SIZE,
 };
 use crate::time_source::ProtocolClock;
+use qf_dns::DohBrowser;
 use qf_engine_types::{EngineConfig, EngineError};
-use qf_stealth::{StealthConfig, StealthMode};
+use qf_stealth::{BrowserProfile, StealthConfig, StealthMode};
 
 const DNS_LISTEN_PORT: u16 = 53;
 const LOCAL_DNS_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -44,12 +45,13 @@ impl ClientDnsRuntime {
     /// DoH ClientHello; `off`/`performance` keep plain rustls DoH and may
     /// fall back to cleartext DNS.
     pub fn prepare(stealth: &StealthConfig) -> Result<DnsProxyConfig, EngineError> {
-        let (allow_udp_fallback, persona_ciphers) = stealth_dns_policy(stealth)?;
+        let (allow_udp_fallback, persona_ciphers, browser) = stealth_dns_policy(stealth)?;
         Self::prepare_endpoint_with_policy(
             &stealth.doh_provider,
             stealth.doh_addresses.clone(),
             allow_udp_fallback,
             persona_ciphers,
+            browser,
         )
     }
 
@@ -60,6 +62,7 @@ impl ClientDnsRuntime {
         addresses: Vec<IpAddr>,
         allow_udp_fallback: bool,
         persona_ciphers: Option<Vec<u16>>,
+        browser: Option<DohBrowser>,
     ) -> Result<DnsProxyConfig, EngineError> {
         let endpoint = endpoint.trim();
         if endpoint.is_empty() {
@@ -67,11 +70,12 @@ impl ClientDnsRuntime {
                 "DoH is enabled but stealth.doh_provider is empty".to_string(),
             ));
         }
-        DnsProxyConfig::for_client_endpoints_with_policy(
+        DnsProxyConfig::for_client_persona(
             vec![endpoint.to_string()],
             addresses,
             allow_udp_fallback,
             persona_ciphers,
+            browser,
         )
         .map_err(|error| EngineError::Config(format!("client DNS proxy configuration: {error}")))
     }
@@ -297,9 +301,12 @@ fn redirect_system_resolver(
 /// - all stealth modes: UDP/53 is forbidden outright, and the DoH ClientHello
 ///   carries the same cipher list the frozen tunnel persona fixture emits
 ///   (`profile_from_fingerprint(..).cipher_suites`).
-fn stealth_dns_policy(stealth: &StealthConfig) -> Result<(bool, Option<Vec<u16>>), EngineError> {
+#[allow(clippy::type_complexity)]
+fn stealth_dns_policy(
+    stealth: &StealthConfig,
+) -> Result<(bool, Option<Vec<u16>>, Option<DohBrowser>), EngineError> {
     if matches!(stealth.mode, StealthMode::Off | StealthMode::Performance) {
-        return Ok((true, None));
+        return Ok((true, None, None));
     }
     let fingerprint =
         crate::stealth::FingerprintProfile::try_new(stealth.initial_browser, stealth.initial_os)
@@ -307,7 +314,13 @@ fn stealth_dns_policy(stealth: &StealthConfig) -> Result<(bool, Option<Vec<u16>>
                 EngineError::Config(format!("stealth persona unsupported for DoH: {error}"))
             })?;
     let profile = qf_stealth::profile_from_fingerprint(&fingerprint);
-    Ok((false, Some(profile.cipher_suites)))
+    let browser = match stealth.initial_browser {
+        BrowserProfile::Chrome | BrowserProfile::Edge => Some(DohBrowser::Chromium),
+        BrowserProfile::Firefox => Some(DohBrowser::Firefox),
+        // The system resolves names for Safari, and no request of it was captured.
+        BrowserProfile::Safari => None,
+    };
+    Ok((false, Some(profile.cipher_suites), browser))
 }
 
 fn bind_local_socket(runtime: &Handle, address: SocketAddr) -> Result<UdpSocket, EngineError> {
@@ -396,6 +409,23 @@ mod tests {
 
     fn test_runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("Tokio runtime")
+    }
+
+    #[test]
+    fn dns_requests_carry_the_browser_of_the_persona() {
+        for (browser, expected) in [
+            (BrowserProfile::Chrome, Some(DohBrowser::Chromium)),
+            (BrowserProfile::Edge, Some(DohBrowser::Chromium)),
+            (BrowserProfile::Firefox, Some(DohBrowser::Firefox)),
+        ] {
+            let mut stealth = StealthConfig { mode: StealthMode::Stealth, ..Default::default() };
+            stealth.initial_browser = browser;
+            let (cleartext, ciphers, imitated) = stealth_dns_policy(&stealth).unwrap();
+            assert_eq!((cleartext, imitated), (false, expected));
+            assert!(ciphers.is_some_and(|ciphers| !ciphers.is_empty()));
+            stealth.mode = StealthMode::Performance;
+            assert_eq!(stealth_dns_policy(&stealth).unwrap(), (true, None, None));
+        }
     }
 
     #[test]
