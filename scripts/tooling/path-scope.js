@@ -7,6 +7,7 @@ const TRACKED = [
   [/^(?:\.gitattributes|\.gitignore|Cargo\.(?:lock|toml)|README\.md|SECURITY\.md|LICENSE|CODE_OF_CONDUCT\.md|build\.rs|bun\.lock|deny\.toml|package\.json|rust-toolchain\.toml|rustfmt\.toml)$/, "project root"],
   [/^\.cargo\//, "cargo configuration"],
   [/^\.github\//, "ci"],
+  [/^apps\/dioxus\//, "interfaces in Rust"],
   [/^apps\/svelte-admin\//, "admin frontend"],
   [/^apps\/svelte-desktop\//, "desktop frontend"],
   [/^apps\/tauri\//, "desktop host"],

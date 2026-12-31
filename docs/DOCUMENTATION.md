@@ -1147,6 +1147,8 @@ Durations, rate limits, sessions and protocol timers use a monotonic clock, so c
 
 Both interfaces are SvelteKit single-page applications (Svelte 5, TypeScript, Vite, Tailwind CSS 4, static adapter). They share the workspace packages `ui`, `theme`, `types`, `time`, `i18n` and `error-reporting`. Error reports are sent only if `PUBLIC_SENTRY_DSN` was set at build time.
 
+Their successor is `apps/dioxus/`, written in Rust with Dioxus Web. It is not shipped yet. The desktop part has every view and dialog and is pixel-identical to the present one. Its messages to the host are the types of `crates/qf-ui-contracts`. `bun scripts/qf.js ui desktop [release]` builds it with Cargo and pinned releases of `wasm-bindgen` and Tailwind CSS, without `node_modules`. Compare two builds with `parity capture` and `parity compare`, and test one with `e2e desktop --build=FOLDER`.
+
 ### Desktop App
 
 The frontend is `apps/svelte-desktop/`. The native host is `apps/tauri/src-tauri/` (Tauri 2, Rust). It runs the QuicFuscate client engine inside the desktop process; there is no sidecar.
@@ -3424,7 +3426,7 @@ bun scripts/qf.js help
 | Group | Commands | Purpose |
 |---|---|---|
 | Rust | `test`, `lint` | affected packages and integration targets, named selections or a whole group, formatting and strict Clippy |
-| Product | `test product`, `e2e`, `parity`, `dev` | tests of the real server process, browser tests, pixel comparison of two interface builds, local UI and server in one foreground command |
+| Product | `test product`, `ui`, `e2e`, `parity`, `dev` | tests of the real server process, build of the Dioxus interface, browser tests, pixel comparison of two interface builds, local UI and server in one foreground command |
 | Checks | `check ...` | docs, paths, product source rules, dependencies, pinned versions, tooling types, frontend bundle size and the private task register |
 | Measurement | `bench`, `fuzz` | named benchmarks against a baseline of the same host; all fuzz targets over seeds and generated inputs |
 | Packages | `package ...` | admin web assets, server bundle, source archive, pinned Windows tunnel driver |

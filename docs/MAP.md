@@ -15,7 +15,7 @@ Current task status and evidence ownership are canonical only in `docs/todo.md`,
 
 ## System Overview
 
-QuicFuscate is a Cargo workspace with one product package, 30 leaf crates, two Svelte applications and a Tauri host.
+QuicFuscate is a Cargo workspace with one product package, 31 leaf crates, two Svelte applications and a Tauri host.
 
 ```text
  quicfuscate CLI      desktop app (Tauri)      embedded engine user
@@ -169,6 +169,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `qf-transport-types` | shared transport values and contracts without behavior |
 | `qf-transport-udp` | Linux GSO, GRO, sendmmsg and recvmmsg |
 | `qf-transport-version` | QUIC v1/v2 negotiation and Version Information |
+| `qf-ui-contracts` | messages between an interface and the program behind it, plain data only |
 
 ## Binaries, Benchmarks and Examples
 
@@ -189,6 +190,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `apps/svelte-desktop/` | desktop UI (SvelteKit, static build) |
 | `apps/tauri/src-tauri/` | native host: commands, state, secrets, engine ownership; its own Cargo workspace and lockfile |
 | `apps/svelte-admin/` | web admin UI (SvelteKit, static build) |
+| `apps/dioxus/` | successor of both interfaces in Rust (Dioxus Web), its own Cargo workspace and lockfile. `desktop/` is complete and not shipped yet, `shared/` holds the common controls |
 | `packages/ui/`, `packages/theme/` | shared components and CSS |
 | `packages/types/`, `packages/i18n/`, `packages/time/`, `packages/error-reporting/` | shared types, locale, clock and error helpers |
 
@@ -199,13 +201,14 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 |-- .cargo/              Cargo configuration
 |-- .github/             workflows and issue templates
 |-- apps/
+|   |-- dioxus/          both interfaces in Rust, not shipped yet
 |   |-- svelte-admin/    web admin UI
 |   |-- svelte-desktop/  desktop UI
 |   `-- tauri/           desktop host
 |-- assets/              logo; web-admin/ is generated and ignored
 |-- benches/             Criterion benchmarks
 |-- config/              sample and default configuration, pinned tool versions
-|-- crates/              30 leaf crates
+|-- crates/              31 leaf crates
 |-- docs/                DOCUMENTATION.md, MAP.md, CONTRIBUTING.md
 |-- examples/            Rust examples
 |-- packages/            shared frontend packages
