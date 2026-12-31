@@ -37,7 +37,7 @@ const MATRIX_EXCLUDED = {
   "tun-windows": "compiles only on Windows",
 };
 /** Test access, key export and unproven code. None of it may reach a packaged build. */
-const NEVER_SHIPPED = /^(?:benches|dev-certs|experimental|internal_.*|masque-tests|process-probes|rust-tests|simd-selfcheck|test-suite|tun-tests|wire-proof)$/;
+const NEVER_SHIPPED = /^(?:benches|dev-certs|engine-probe|experimental|internal_.*|masque-tests|process-probes|rust-tests|simd-selfcheck|test-suite|tun-tests|wire-proof)$/;
 /** A Cargo feature cannot prove a CPU capability. These must stay runtime detection. */
 const CPU_FEATURE = /^(?:aes|amx.*|avx.*|bmi\d|crc|fma|gfni|neon|sha\d*|simd-all|sse.*|sve\d?|vaes|vpclmulqdq)$/;
 

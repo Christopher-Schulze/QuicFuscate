@@ -236,6 +236,8 @@ fn stats_snapshot_projects_atomic_values() {
     stats.bytes_sent.store(11, Ordering::Relaxed);
     stats.packets_received.store(7, Ordering::Relaxed);
     stats.fec_recovered_packets.store(3, Ordering::Relaxed);
+    stats.rtt_us.store(23_400, Ordering::Relaxed);
+    stats.loss_ppm.store(4_000, Ordering::Relaxed);
     stats.fec_received_packets.store(5, Ordering::Relaxed);
     stats.data_plane_ready.store(1, Ordering::Relaxed);
     assert_eq!(
@@ -244,6 +246,8 @@ fn stats_snapshot_projects_atomic_values() {
             bytes_sent: 11,
             packets_received: 7,
             fec_recovered_packets: 3,
+            rtt_us: 23_400,
+            loss_ppm: 4_000,
             fec_received_packets: 5,
             data_plane_ready: 1,
             ..StatsSnapshot::default()

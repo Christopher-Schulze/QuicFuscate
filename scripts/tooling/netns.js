@@ -818,7 +818,7 @@ export async function runTunnelTests(args) {
   if (!existsSync("/dev/net/tun")) throw new CheckFailure(["UNAVAILABLE: /dev/net/tun is missing"]);
   let binary = process.env.QF_BINARY;
   if (!binary) {
-    await runHeavy(["cargo", "build", "--locked", "--features", "wire-proof", "--bin", "quicfuscate", "--bin", "qf-aead-wire-proof"]);
+    await runHeavy(["cargo", "build", "--locked", "--features", "wire-proof,engine-probe", "--bin", "quicfuscate", "--bin", "qf-aead-wire-proof", "--bin", "qf-e2e-desktop"]);
     binary = join(REPO_ROOT, "target/debug/quicfuscate");
   }
   const files = (args.length > 0 ? args : names).map((name) => join(TESTS, `${name}.test.js`));

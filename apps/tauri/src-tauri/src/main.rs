@@ -1257,8 +1257,8 @@ async fn engine_stats(
         .unwrap_or_default();
 
     Ok(Some(ConnectionStats {
-        latency_ms: stats.rtt_ms as f64,
-        loss_percent: stats.loss_percent as f64,
+        latency_ms: stats.rtt_us as f64 / 1000.0,
+        loss_percent: stats.loss_ppm as f64 / 10_000.0,
         bytes_in: stats.bytes_received,
         bytes_out: stats.bytes_sent,
         packets_in: stats.packets_received,

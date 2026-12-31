@@ -124,7 +124,11 @@ pub struct ClientDataPlane {
     state: CircuitLifecycleState,
     generation: u64,
     circuit_id: Option<[u8; 16]>,
+    next_update: std::time::Instant,
 }
+
+/// The connections adapt to losses, probes and path changes this often, as the standalone client does.
+const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
 impl ClientDataPlane {
     pub(super) fn single(connection: QuicFuscateConnection) -> Self {
@@ -143,6 +147,7 @@ impl ClientDataPlane {
             state: CircuitLifecycleState::EstablishingHop(0),
             generation: 0,
             circuit_id: None,
+            next_update: started_at,
         }
     }
 
@@ -157,7 +162,8 @@ impl ClientDataPlane {
             ));
         }
         let mut hop_started_at = vec![None; topology.hops.len()];
-        hop_started_at[0] = Some(entry.protocol_clock().now());
+        let started_at = entry.protocol_clock().now();
+        hop_started_at[0] = Some(started_at);
         let mut circuit_id = [0u8; 16];
         crate::rng::fill_secure(&mut circuit_id).map_err(|error| {
             EngineError::Internal(format!("circuit identity entropy failed: {error}"))
@@ -182,6 +188,7 @@ impl ClientDataPlane {
             state: CircuitLifecycleState::EstablishingHop(0),
             generation: 0,
             circuit_id: Some(circuit_id),
+            next_update: started_at,
         })
     }
 
@@ -225,6 +232,7 @@ impl ClientDataPlane {
 
     /// Progress H3 flow establishment, inner receive delivery, and nested QUIC output.
     pub fn drive(&mut self) -> Result<(), EngineError> {
+        self.update_connections();
         let result = self
             .enforce_connect_deadlines()
             .and_then(|()| self.poll_established_h3())
@@ -239,6 +247,19 @@ impl ClientDataPlane {
             self.refresh_lifecycle_state();
         }
         result
+    }
+
+    /// Let every connection evaluate what it learned since the last time: losses for FEC, the stealth level, path events
+    /// and statistics.
+    fn update_connections(&mut self) {
+        let now = self.hops[0].protocol_clock().now();
+        if now < self.next_update {
+            return;
+        }
+        self.next_update = now + UPDATE_INTERVAL;
+        for hop in &mut self.hops {
+            hop.update_state();
+        }
     }
 
     fn mark_ready_hops_authenticated(&mut self) -> Result<(), EngineError> {

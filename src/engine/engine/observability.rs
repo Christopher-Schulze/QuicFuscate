@@ -11,19 +11,28 @@ impl QuicFuscateEngine {
 
     pub(super) fn refresh_stats(&self) {
         let metrics = &self.instrumentation;
-        let (recovered, received) = match self.server_metrics.as_ref() {
-            Some(server) => (
+        let connection = self
+            .client_runtime
+            .as_ref()
+            .filter(|_| self.server_metrics.is_none())
+            .and_then(|runtime| runtime.connection());
+        let (recovered, received) = match (self.server_metrics.as_ref(), connection) {
+            (Some(server), _) => (
                 server.fec_packets_recovered.load(Ordering::Relaxed),
                 server.fec_packets_decoded.load(Ordering::Relaxed),
             ),
-            None => self
-                .client_runtime
-                .as_ref()
-                .and_then(|runtime| runtime.connection())
-                .map_or((0, 0), |connection| connection.fec_recovery()),
+            (None, Some(connection)) => connection.fec_recovery(),
+            (None, None) => (0, 0),
         };
         self.stats.fec_recovered_packets.store(recovered, Ordering::Relaxed);
         self.stats.fec_received_packets.store(received, Ordering::Relaxed);
+        // A server has many clients, so it has no single value for these.
+        let rtt_us = connection.map_or(0.0, |connection| connection.rtt_ms() * 1000.0) as u64;
+        let loss_ppm = connection.map_or(0.0, |connection| connection.loss_rate() * 1e6) as u64;
+        self.stats.rtt_us.store(rtt_us, Ordering::Relaxed);
+        self.stats.rtt_ms.store((rtt_us + 500) / 1000, Ordering::Relaxed);
+        self.stats.loss_ppm.store(loss_ppm, Ordering::Relaxed);
+        self.stats.loss_percent.store((loss_ppm + 5000) / 10_000, Ordering::Relaxed);
         if let Some(metrics) = self.server_metrics.as_ref() {
             self.stats
                 .bytes_sent
@@ -40,8 +49,6 @@ impl QuicFuscateEngine {
             self.stats
                 .active_streams
                 .store(metrics.clients_active.load(Ordering::Relaxed), Ordering::Relaxed);
-            self.stats.rtt_ms.store(0, Ordering::Relaxed);
-            self.stats.loss_percent.store(0, Ordering::Relaxed);
             self.stats
                 .data_plane_ready
                 .store(metrics.tun_data_plane_ready.load(Ordering::Acquire), Ordering::Relaxed);
@@ -68,12 +75,6 @@ impl QuicFuscateEngine {
                 .map(|conn| u64::from(conn.is_established()))
                 .unwrap_or(0);
             self.stats.active_streams.store(active_streams, Ordering::Relaxed);
-            self.stats
-                .rtt_ms
-                .store(metrics.transport.avg_rtt_ms().round() as u64, Ordering::Relaxed);
-            self.stats
-                .loss_percent
-                .store(metrics.transport.loss_rate().round() as u64, Ordering::Relaxed);
             if let Some(runtime) = self.client_runtime.as_ref() {
                 self.stats
                     .data_plane_ready

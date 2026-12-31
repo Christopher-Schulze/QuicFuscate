@@ -137,6 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.connection.qkey_token = qk.token.clone();
     cfg.connection.qkey_id = Some(qkey::id(&qkey_value));
     cfg.connection.qkey_hidden_id = qk.hidden_id;
+    if let Ok(path) = std::env::var("QF_E2E_CA_FILE") {
+        cfg.connection.ca_file = path;
+    }
 
     if let Some(ref stealth) = qk.stealth {
         cfg.stealth.mode = map_stealth_mode(stealth);
@@ -176,6 +179,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if hold_ms > 0 {
         std::thread::sleep(Duration::from_millis(hold_ms));
     }
+
+    let stats = engine.stats();
+    println!(
+        "live rtt_us={} rtt_ms={} loss_ppm={} bytes_received={} fec_received={} fec_recovered={}",
+        stats.rtt_us,
+        stats.rtt_ms,
+        stats.loss_ppm,
+        stats.bytes_received,
+        stats.fec_received_packets,
+        stats.fec_recovered_packets
+    );
 
     engine.disconnect().map_err(|e| format!("engine disconnect failed: {e}"))?;
     engine.stop().map_err(|e| format!("engine stop failed: {e}"))?;

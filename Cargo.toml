@@ -186,7 +186,9 @@ internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 
 # --- Test-only features ---
 rust-tests = ["simd-selfcheck", "qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
-process-probes = ["client", "server", "rate_limiter", "rust-tests"]
+process-probes = ["client", "server", "rate_limiter", "rust-tests", "engine-probe"]
+# Builds `qf-e2e-desktop`, the engine of the desktop application without its window. Changes nothing else.
+engine-probe = ["client"]
 benches = ["qf-crypto/benches", "qf-fec/benches", "dep:maybenot-simulator"]
 masque-tests = []
 # TLS and private packet key export for the packet-capture proof. Never part of
@@ -273,7 +275,7 @@ required-features = ["process-probes"]
 [[bin]]
 name = "qf-e2e-desktop"
 path = "src/bin/qf-e2e-desktop.rs"
-required-features = ["process-probes"]
+required-features = ["engine-probe"]
 
 [[example]]
 name = "tun_factory_example"

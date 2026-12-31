@@ -1358,7 +1358,7 @@ impl QuicFuscateConnection {
 
     /// Returns the current estimated RTT in milliseconds.
     pub fn rtt_ms(&self) -> f32 {
-        self.stats.rtt
+        self.stats.rtt * 1000.0
     }
 
     /// TODO-1016 diagnostics: empty-`send()` counts by cause -

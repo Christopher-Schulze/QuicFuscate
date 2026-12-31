@@ -3369,7 +3369,7 @@ Default: `client`, `server`, `rate_limiter`, `io_uring`.
 | Platform | `tun-windows` | Native Wintun device |
 | Certificates | `dev-certs` | Self-signed development certificates |
 | Desktop IPC | `specta` | TypeScript type generation |
-| Test access | `rust-tests`, `process-probes`, `benches`, `test-suite`, `masque-tests`, `tun-tests`, `simd-selfcheck` | Never ship |
+| Test access | `rust-tests`, `process-probes`, `engine-probe`, `benches`, `test-suite`, `masque-tests`, `tun-tests`, `simd-selfcheck` | Never ship |
 | Key export | `wire-proof` | Writes TLS and payload keys for packet-capture proof. Never ship. |
 | Experimental | `internal_avx10_preview`, `experimental` | Never ship |
 

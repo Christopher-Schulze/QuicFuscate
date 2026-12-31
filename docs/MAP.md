@@ -177,7 +177,8 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 |---|---|---|
 | `quicfuscate` | default | client and server |
 | `quicfuscate-ctl` | default | admin CLI over the Unix socket |
-| `qf-audit-probe`, `qf-ddos-policy-probe`, `qf-e2e-client`, `qf-e2e-desktop` | feature `process-probes` | process tests |
+| `qf-audit-probe`, `qf-ddos-policy-probe`, `qf-e2e-client` | feature `process-probes` | process tests |
+| `qf-e2e-desktop` | feature `engine-probe` | the engine of the desktop application in a real tunnel |
 | `qf-logging-probe`, `qf-privilege-probe` | feature `rust-tests` | process tests |
 | `qf-aead-wire-proof` | feature `wire-proof` | packet-capture proof that can export keys; never packaged |
 | `benches/`, `scripts/benchmarks/` | feature `benches` | Criterion benchmarks, run with `bun scripts/qf.js bench` |

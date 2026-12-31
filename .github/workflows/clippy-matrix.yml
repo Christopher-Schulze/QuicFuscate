@@ -25,6 +25,7 @@ jobs:
           - ""
           - "rust-tests"
           - "process-probes"
+          - "engine-probe"
           - "simd-selfcheck"
           - "internal_avx10_preview"
           - "io_uring"
