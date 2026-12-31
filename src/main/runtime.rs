@@ -43,7 +43,18 @@ fn application_main() -> std::io::Result<()> {
         quicfuscate::privilege::enable_no_new_privileges()
             .map_err(|error| std::io::Error::other(error.to_string()))?;
     }
-    let mut runtime_builder = tokio::runtime::Builder::new_multi_thread();
+    // The client is one event loop. On a multi-threaded runtime it would wait on this thread for
+    // events that a worker receives, which costs two thread switches each. The server stays as it
+    // is: with one core and one loop it answered sooner, but in smaller bursts, and was slower.
+    // The engine data plane of a circuit blocks on a runtime of its own, which only workers allow.
+    let single_loop = matches!(&cli.command, Commands::Client { .. })
+        && worker_threads.is_none()
+        && !startup_engine_config.as_ref().is_some_and(needs_engine_data_plane);
+    let mut runtime_builder = if single_loop {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
     // Unset (0) defers to Tokio's default, which already matches
     // `available_parallelism` — a fixed 8 only added idle-worker wakeups on
     // small VMs.
@@ -64,6 +75,31 @@ fn application_main() -> std::io::Result<()> {
     let _ = harden_server_runtime;
     let runtime = runtime_builder.build()?;
     runtime.block_on(async_main(cli, startup_engine_config))
+}
+
+/// A configured circuit or an armed outer-hop fallback both require the canonical engine data
+/// plane: the standalone loop owns exactly one direct-UDP connection and cannot ferry inner QUIC
+/// through MASQUE.
+fn needs_engine_data_plane(config: &quicfuscate::engine::EngineConfig) -> bool {
+    config.circuit.is_some() || config.connection.outer_hop != qf_engine_types::OuterHop::None
+}
+
+/// Run a blocking step of the client setup. The caller waits for it on every runtime.
+fn blocking_step<T: Send>(step: impl FnOnce() -> T + Send) -> T {
+    let handle = tokio::runtime::Handle::current();
+    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+        return tokio::task::block_in_place(step);
+    }
+    // A step may drive a runtime of its own, which is impossible on the thread of this one.
+    let result = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _context = handle.enter();
+                step()
+            })
+            .join()
+    });
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 fn command_config_path(cli: &Cli) -> Option<&Path> {
@@ -1814,5 +1850,38 @@ mod housekeeping_rearm_tests {
             observable_inbound_silence(Duration::from_secs(20), Duration::from_secs(16))
                 >= Duration::from_millis(15_000)
         );
+    }
+}
+
+#[cfg(test)]
+mod blocking_step_tests {
+    use super::blocking_step;
+
+    #[test]
+    fn a_blocking_step_may_drive_its_own_runtime_on_both_runtimes() {
+        let build = |mut builder: tokio::runtime::Builder| builder.enable_all().build().unwrap();
+        for outer in [
+            build(tokio::runtime::Builder::new_current_thread()),
+            build(tokio::runtime::Builder::new_multi_thread()),
+        ] {
+            let result = outer.block_on(async {
+                blocking_step(|| {
+                    // The context of the caller stays available, as DNS and profile workers need it.
+                    let spawned = tokio::spawn(async { 40 });
+                    let inner = build(tokio::runtime::Builder::new_current_thread());
+                    (inner.block_on(async { 2 }), spawned)
+                })
+            });
+            assert_eq!(result.0 + outer.block_on(result.1).unwrap(), 42);
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_blocking_step_reaches_the_caller() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async { blocking_step(|| panic!("step failed")) })
+        }));
+        assert_eq!(caught.unwrap_err().downcast_ref::<&str>(), Some(&"step failed"));
     }
 }

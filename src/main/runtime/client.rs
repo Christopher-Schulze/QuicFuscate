@@ -187,12 +187,7 @@ pub(super) async fn run_client(
     if let (Some(config_path), Some(mut engine_config)) = (config_path, engine_config) {
         split_tunnel |= engine_config.interface.split_tunnel;
         engine_config.interface.split_tunnel = split_tunnel;
-        // A configured circuit or an armed outer-hop fallback both require the
-        // canonical engine data plane: the standalone loop owns exactly one
-        // direct-UDP connection and cannot ferry inner QUIC through MASQUE.
-        if engine_config.circuit.is_some()
-            || engine_config.connection.outer_hop != qf_engine_types::OuterHop::None
-        {
+        if super::needs_engine_data_plane(&engine_config) {
             stealth_flags
                 .apply(&mut engine_config.stealth, &mut engine_config.fingerprint_rotation)
                 .map_err(|error| {
@@ -352,7 +347,7 @@ pub(super) async fn run_client(
     // keep plain rustls DoH and may fall back to cleartext DNS.
     if tun_enable && stealth_config.enable_doh {
         prepared_dns = Some(
-            tokio::task::block_in_place(|| {
+            super::blocking_step(|| {
                 quicfuscate::implementations::client::ClientDnsRuntime::prepare(&stealth_config)
             })
             .map_err(|error| {
@@ -1427,7 +1422,7 @@ pub(super) async fn run_client(
                     (&client_routes, &tun_writer, stealth_config.enable_doh)
                 {
                     // The LAN resolver would answer outside the tunnel.
-                    let started = tokio::task::block_in_place(|| {
+                    let started = super::blocking_step(|| {
                         quicfuscate::implementations::client::ClientDnsRuntime::start_with_servers(
                             &tunnel_dns,
                             tun.name(),
@@ -1629,7 +1624,7 @@ pub(super) async fn run_client(
     };
 
     let route_removal_error = client_routes.as_mut().and_then(|routes| {
-        tokio::task::block_in_place(|| routes.remove()).err().map(|error| error.to_string())
+        super::blocking_step(|| routes.remove()).err().map(|error| error.to_string())
     });
 
     // Publish cooperative shutdown before dropping the receiver so the reader
