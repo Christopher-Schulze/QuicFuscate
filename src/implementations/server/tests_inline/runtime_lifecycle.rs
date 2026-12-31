@@ -1,4 +1,6 @@
 use super::*;
+use crate::implementations::server::service_shutdown::ServiceShutdown;
+
 #[test]
 fn test_server_runtime_new() {
     let engine_config = EngineConfig::default();
@@ -556,18 +558,18 @@ async fn test_standalone_runtime_shutdown_trips_registered_service_signals() {
         StandaloneAdminWebBootstrap::default(),
     )
     .unwrap();
-    let admin = Arc::new(AtomicBool::new(false));
-    let admin_web = Arc::new(AtomicBool::new(false));
-    let metrics = Arc::new(AtomicBool::new(false));
+    let admin = Arc::new(ServiceShutdown::default());
+    let admin_web = Arc::new(ServiceShutdown::default());
+    let metrics = Arc::new(ServiceShutdown::default());
 
     runtime.register_admin_shutdown(admin.clone());
     runtime.register_admin_web_shutdown(admin_web.clone());
     runtime.register_metrics_shutdown(metrics.clone());
     runtime.shutdown_live(b"test_shutdown");
 
-    assert!(admin.load(Ordering::SeqCst));
-    assert!(admin_web.load(Ordering::SeqCst));
-    assert!(metrics.load(Ordering::SeqCst));
+    assert!(admin.is_requested());
+    assert!(admin_web.is_requested());
+    assert!(metrics.is_requested());
 }
 
 /// Direct `stop()` must signal every auxiliary service, not only the drain paths.
@@ -592,25 +594,25 @@ async fn direct_stop_signals_every_registered_service_and_is_idempotent() {
     )
     .unwrap();
 
-    let admin = Arc::new(AtomicBool::new(false));
-    let admin_web = Arc::new(AtomicBool::new(false));
-    let metrics = Arc::new(AtomicBool::new(false));
+    let admin = Arc::new(ServiceShutdown::default());
+    let admin_web = Arc::new(ServiceShutdown::default());
+    let metrics = Arc::new(ServiceShutdown::default());
     runtime.register_admin_shutdown(admin.clone());
     runtime.register_admin_web_shutdown(admin_web.clone());
     runtime.register_metrics_shutdown(metrics.clone());
 
     runtime.stop().expect("direct stop");
 
-    assert!(admin.load(Ordering::SeqCst), "direct stop must signal the admin service");
-    assert!(admin_web.load(Ordering::SeqCst), "direct stop must signal the web service");
-    assert!(metrics.load(Ordering::SeqCst), "direct stop must signal the metrics service");
+    assert!(admin.is_requested(), "direct stop must signal the admin service");
+    assert!(admin_web.is_requested(), "direct stop must signal the web service");
+    assert!(metrics.is_requested(), "direct stop must signal the metrics service");
 
     // A service registered after the first stop must still be signalled by a repeated stop,
     // and the repeat itself must stay successful.
-    let late = Arc::new(AtomicBool::new(false));
+    let late = Arc::new(ServiceShutdown::default());
     runtime.register_admin_shutdown(late.clone());
     runtime.stop().expect("repeated stop stays successful");
-    assert!(late.load(Ordering::SeqCst), "a repeated stop must not skip signalling");
+    assert!(late.is_requested(), "a repeated stop must not skip signalling");
 }
 
 #[tokio::test]

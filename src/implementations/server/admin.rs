@@ -647,7 +647,7 @@ impl AdminHandler for DefaultAdminHandler {
 pub struct AdminServer {
     socket_path: std::path::PathBuf,
     handler: Arc<dyn AdminHandler>,
-    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
     bound_socket: parking_lot::Mutex<Option<AdminSocketIdentity>>,
 }
 
@@ -658,19 +658,21 @@ impl AdminServer {
         Self {
             socket_path: socket_path.as_ref().to_path_buf(),
             handler,
-            shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutdown: Arc::default(),
             bound_socket: parking_lot::Mutex::new(None),
         }
     }
 
     /// Get shutdown signal.
-    pub fn shutdown_signal(&self) -> Arc<std::sync::atomic::AtomicBool> {
+    pub fn shutdown_signal(
+        &self,
+    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 
     /// Shutdown the server.
     pub fn shutdown(&self) {
-        self.shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shutdown.request();
     }
 
     fn cleanup_bound_socket(&self) {
@@ -709,11 +711,13 @@ impl AdminServer {
         secure_bound_admin_socket(&self.socket_path, identity)?;
         log::info!("Admin socket listening on {:?}", self.socket_path);
 
-        while !self.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
-            match tokio::time::timeout(tokio::time::Duration::from_millis(100), listener.accept())
-                .await
-            {
-                Ok(Ok((stream, _addr))) => {
+        loop {
+            let accepted = tokio::select! {
+                () = self.shutdown.requested() => break,
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Ok((stream, _addr)) => {
                     let handler = self.handler.clone();
                     tokio::spawn(async move {
                         if let Err(e) = Self::handle_connection(stream, handler).await {
@@ -721,11 +725,8 @@ impl AdminServer {
                         }
                     });
                 }
-                Ok(Err(e)) => {
+                Err(e) => {
                     log::warn!("Admin socket accept error: {}", e);
-                }
-                Err(_) => {
-                    // Timeout, check shutdown
                 }
             }
         }
@@ -1003,7 +1004,7 @@ mod tests {
         assert!(metadata.file_type().is_socket());
         assert_eq!(metadata.permissions().mode() & 0o777, ADMIN_SOCKET_MODE);
 
-        shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+        shutdown.request();
         let result = tokio::time::timeout(Duration::from_secs(1), task)
             .await
             .expect("admin server shutdown timed out")

@@ -1,6 +1,5 @@
 use super::super::http::{read_request, RequestReadError, MAX_CONCURRENT_CONNECTIONS};
 use super::Metrics;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -120,7 +119,7 @@ async fn handle_global_metrics_connection(mut socket: TcpStream) {
 pub struct MetricsServer {
     pub(super) addr: std::net::SocketAddr,
     pub(super) metrics: Arc<Metrics>,
-    pub(super) shutdown: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
 }
 
 impl MetricsServer {
@@ -129,27 +128,31 @@ impl MetricsServer {
         Self {
             addr: std::net::SocketAddr::from(([0, 0, 0, 0], port)),
             metrics,
-            shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutdown: Arc::default(),
         }
     }
 
     /// Get shutdown signal.
-    pub fn shutdown_signal(&self) -> Arc<std::sync::atomic::AtomicBool> {
+    pub fn shutdown_signal(
+        &self,
+    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 
     /// Shutdown the server.
     pub fn shutdown(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.shutdown.request();
     }
 
     pub(super) async fn run_listener(&self, listener: TcpListener) -> std::io::Result<()> {
         let connection_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
-        while !self.shutdown.load(Ordering::Relaxed) {
-            match tokio::time::timeout(tokio::time::Duration::from_millis(100), listener.accept())
-                .await
-            {
-                Ok(Ok((socket, _addr))) => {
+        loop {
+            let accepted = tokio::select! {
+                () = self.shutdown.requested() => break,
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Ok((socket, _addr)) => {
                     let permit = match connection_slots.clone().try_acquire_owned() {
                         Ok(permit) => permit,
                         Err(_) => continue,
@@ -160,11 +163,8 @@ impl MetricsServer {
                         drop(permit);
                     });
                 }
-                Ok(Err(e)) => {
+                Err(e) => {
                     log::warn!("Metrics server accept error: {}", e);
-                }
-                Err(_) => {
-                    // Timeout, check shutdown
                 }
             }
         }
@@ -189,36 +189,37 @@ impl MetricsServer {
 #[cfg(any(test, feature = "rust-tests"))]
 pub struct GlobalMetricsServer {
     pub(super) addr: std::net::SocketAddr,
-    pub(super) shutdown: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
 }
 
 #[cfg(any(test, feature = "rust-tests"))]
 impl GlobalMetricsServer {
     /// Create a new global metrics server.
     pub fn new(port: u16) -> Self {
-        Self {
-            addr: std::net::SocketAddr::from(([0, 0, 0, 0], port)),
-            shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        }
+        Self { addr: std::net::SocketAddr::from(([0, 0, 0, 0], port)), shutdown: Arc::default() }
     }
 
     /// Get shutdown signal.
-    pub fn shutdown_signal(&self) -> Arc<std::sync::atomic::AtomicBool> {
+    pub fn shutdown_signal(
+        &self,
+    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 
     /// Shutdown the server.
     pub fn shutdown(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.shutdown.request();
     }
 
     pub(super) async fn run_listener(&self, listener: TcpListener) -> std::io::Result<()> {
         let connection_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
-        while !self.shutdown.load(Ordering::Relaxed) {
-            match tokio::time::timeout(tokio::time::Duration::from_millis(100), listener.accept())
-                .await
-            {
-                Ok(Ok((socket, _addr))) => {
+        loop {
+            let accepted = tokio::select! {
+                () = self.shutdown.requested() => break,
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Ok((socket, _addr)) => {
                     let permit = match connection_slots.clone().try_acquire_owned() {
                         Ok(permit) => permit,
                         Err(_) => continue,
@@ -228,11 +229,8 @@ impl GlobalMetricsServer {
                         drop(permit);
                     });
                 }
-                Ok(Err(e)) => {
+                Err(e) => {
                     log::warn!("Global metrics server accept error: {}", e);
-                }
-                Err(_) => {
-                    // Timeout, check shutdown
                 }
             }
         }

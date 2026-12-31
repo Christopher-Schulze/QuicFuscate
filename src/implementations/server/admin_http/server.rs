@@ -1052,7 +1052,7 @@ pub struct AdminHttpServer {
     auth: Option<Arc<RwLock<AdminAuth>>>,
     auth_path: Option<PathBuf>,
     handler: Arc<dyn AdminHttpHandler>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
     sessions: Arc<Mutex<SessionStore>>,
     rate_limiter: Arc<Mutex<LoginRateLimiter>>,
     conn_semaphore: Arc<tokio::sync::Semaphore>,
@@ -1229,7 +1229,7 @@ impl AdminHttpServer {
             auth,
             auth_path,
             handler,
-            shutdown: Arc::new(AtomicBool::new(false)),
+            shutdown: Arc::default(),
             sessions: shared_session_store(Duration::from_secs(SESSION_TTL_SECS), &clock),
             rate_limiter: shared_login_rate_limiter(
                 LOGIN_RATE_LIMIT_ATTEMPTS,
@@ -1246,7 +1246,9 @@ impl AdminHttpServer {
         })
     }
 
-    pub fn shutdown_signal(&self) -> Arc<AtomicBool> {
+    pub fn shutdown_signal(
+        &self,
+    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 
@@ -1287,23 +1289,28 @@ impl AdminHttpServer {
             while let Some(result) = operation_tasks.try_join_next() {
                 log_operation_task_result(result);
             }
-            if self.shutdown.load(Ordering::Relaxed) {
+            if self.shutdown.is_requested() {
                 break;
             }
             tokio::select! {
+                () = self.shutdown.requested() => break,
+                Some(result) = connection_tasks.join_next() => {
+                    self.admission.record_completed();
+                    log_connection_task_result(result);
+                }
+                Some(result) = operation_tasks.join_next() => log_operation_task_result(result),
                 Some(command) = operation_receiver.recv() => {
                     operation_tasks.spawn_blocking(move || run_admin_http_operation(command));
                 }
-                accepted = tokio::time::timeout(Duration::from_millis(100), listener.accept()) => {
+                accepted = listener.accept() => {
                     let (stream, peer_addr) = match accepted {
-                        Ok(Ok(conn)) => conn,
-                        Ok(Err(e)) => {
+                        Ok(connection) => connection,
+                        Err(e) => {
                             log::warn!("admin web accept error: {}", e);
                             continue;
                         }
-                        Err(_) => continue,
                     };
-                    if self.shutdown.load(Ordering::Relaxed) {
+                    if self.shutdown.is_requested() {
                         break;
                     }
                     let permit = match self.conn_semaphore.clone().try_acquire_owned() {
@@ -1317,7 +1324,7 @@ impl AdminHttpServer {
                             continue;
                         }
                     };
-                    if self.shutdown.load(Ordering::Relaxed) {
+                    if self.shutdown.is_requested() {
                         drop(permit);
                         break;
                     }
@@ -1336,7 +1343,7 @@ impl AdminHttpServer {
                     let peer = Some(peer_addr);
                     connection_tasks.spawn(async move {
                         let _admission_guard = admission_guard;
-                        if shutdown.load(Ordering::Relaxed) {
+                        if shutdown.is_requested() {
                             return;
                         }
                         let connection_deadline =

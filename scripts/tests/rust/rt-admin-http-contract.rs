@@ -772,7 +772,7 @@ fn admin_http_contracts() {
     let (status, _body, _) = http_request(local_addr, "GET", "/api/status", Some(&cookie), "");
     assert_eq!(status, 401);
 
-    shutdown.store(true, Ordering::Relaxed);
+    shutdown.request();
     let _ = TcpStream::connect(local_addr);
     handle.join().expect("admin contract server stopped");
     fixture.close().expect("clean HTTP fixture");
@@ -826,7 +826,7 @@ fn admin_http_request_line_fuzz_corpus_rejects_malformed_inputs() {
         "expected 400 or 0 (timeout) for truncated body, got {status}",
     );
 
-    shutdown.store(true, Ordering::Relaxed);
+    shutdown.request();
     let _ = TcpStream::connect(local_addr);
     handle.join().expect("admin fuzz server stopped");
     fixture.close().expect("clean fuzz web root");

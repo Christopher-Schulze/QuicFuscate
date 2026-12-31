@@ -105,9 +105,12 @@ pub struct StandaloneReloadOutcome {
 
 #[derive(Default)]
 pub(super) struct StandaloneServiceSignals {
-    pub(super) admin: Option<Arc<AtomicBool>>,
-    pub(super) admin_web: Option<Arc<AtomicBool>>,
-    pub(super) metrics: Option<Arc<AtomicBool>>,
+    pub(super) admin:
+        Option<Arc<crate::implementations::server::service_shutdown::ServiceShutdown>>,
+    pub(super) admin_web:
+        Option<Arc<crate::implementations::server::service_shutdown::ServiceShutdown>>,
+    pub(super) metrics:
+        Option<Arc<crate::implementations::server::service_shutdown::ServiceShutdown>>,
 }
 
 fn write_tun_control_packet(
@@ -1275,13 +1278,13 @@ pub(super) fn handle_shard_downlink(
 impl StandaloneServiceSignals {
     pub(super) fn shutdown_all(&mut self) {
         if let Some(sig) = self.admin.take() {
-            sig.store(true, Ordering::SeqCst);
+            sig.request();
         }
         if let Some(sig) = self.admin_web.take() {
-            sig.store(true, Ordering::SeqCst);
+            sig.request();
         }
         if let Some(sig) = self.metrics.take() {
-            sig.store(true, Ordering::SeqCst);
+            sig.request();
         }
     }
 }

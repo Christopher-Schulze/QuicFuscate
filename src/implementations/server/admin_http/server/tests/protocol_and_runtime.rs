@@ -469,7 +469,7 @@ fn admin_http_shutdown_clears_live_sessions() {
     .expect("admin server");
     server.sessions.lock().create().expect("session capacity");
     assert_eq!(server.session_snapshot().active_sessions, 1);
-    server.shutdown_signal().store(true, Ordering::Relaxed);
+    server.shutdown_signal().request();
 
     let runtime =
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("test runtime");
@@ -601,7 +601,7 @@ async fn admin_web_admission_rejects_before_spawn_and_joins_on_shutdown() {
     assert_eq!(saturated_snapshot.admitted_total, 1);
     assert_eq!(saturated_snapshot.rejected_total, 1);
 
-    shutdown.store(true, Ordering::SeqCst);
+    shutdown.request();
     let result = tokio::time::timeout(Duration::from_secs(1), task)
         .await
         .expect("admin server shutdown must join within one second")
@@ -699,7 +699,7 @@ async fn admin_web_operation_timeout_owns_slow_worker_and_shutdown_drain() {
     assert_eq!(before_shutdown.timeout_total, 1);
     assert_eq!(before_shutdown.active_operations, 1);
 
-    shutdown.store(true, Ordering::Relaxed);
+    shutdown.request();
     tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .expect("admin server shutdown must be bounded")
@@ -797,7 +797,7 @@ async fn admin_web_operation_timeout_covers_slow_persistence_worker() {
     assert_eq!(completed.completed_after_deadline_total, 1);
     assert_eq!(completed.cancelled_total, 0);
 
-    shutdown.store(true, Ordering::Relaxed);
+    shutdown.request();
     tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .expect("admin server shutdown must be bounded")
@@ -876,7 +876,7 @@ async fn admin_web_operation_worker_panic_is_converted_and_counted() {
     assert_eq!(snapshot.panic_total, 1);
     assert_eq!(snapshot.timeout_total, 0);
 
-    shutdown.store(true, Ordering::Relaxed);
+    shutdown.request();
     tokio::time::timeout(Duration::from_secs(1), task)
         .await
         .expect("admin server shutdown must be bounded")
@@ -899,7 +899,7 @@ async fn idle_admin_server_observes_shutdown_without_new_connection() {
     let task = tokio::spawn(async move { server.run().await });
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    shutdown.store(true, Ordering::Relaxed);
+    shutdown.request();
 
     let result = tokio::time::timeout(Duration::from_millis(500), task)
         .await

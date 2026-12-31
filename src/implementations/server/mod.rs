@@ -47,6 +47,7 @@ pub mod revocation;
 mod routing;
 mod runtime_admin;
 mod runtime_impl;
+pub mod service_shutdown;
 mod session;
 mod sharding;
 pub mod systemd;
