@@ -147,6 +147,7 @@ async function runFastChecks(args) {
   const inventory = await (await import("./tooling/path-scope.js")).runPathCheck([]);
   await (await import("./tooling/source-rules.js")).runSourceCheck([], inventory);
   for (const name of ["docs", "register", "types"]) await COMMANDS[`check ${name}`].run([]);
+  await (await import("./tooling/deps.js")).checkChangedDependencies();
   const { runHeavy } = await import("./tooling/heavy.js");
   await runHeavy([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..` });
 }

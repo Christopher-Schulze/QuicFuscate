@@ -6,9 +6,18 @@ no-default-features = false
 [advisories]
 version = 2
 yanked = "deny"
-unmaintained = "workspace"
-unsound = "workspace"
-ignore = []
+# The whole graph, not only the direct dependencies.
+unmaintained = "all"
+unsound = "all"
+# Reviewed 2026-12-31. All four are only without a maintainer, none has a known defect. Each comes
+# from a current upstream release that offers no replacement. A new advisory for one of them has an
+# ID of its own and fails the check.
+ignore = [
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 through maybenot 2.2.2, reads only our own machine definitions" },
+    { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15, a build-time macro of the desktop graph" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils 0.1.0 through hyper, two macros without unsafe input" },
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 2.0.1, a build-time macro" },
+]
 
 [licenses]
 version = 2
