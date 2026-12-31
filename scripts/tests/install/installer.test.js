@@ -62,7 +62,8 @@ test("a host that cannot run the server gets the reason and stays as it was", ()
   const foreign = program("foreign", "no program");
   /** @type {[command: string[], reason: string][]} */
   const refusals = [
-    [["sudo", "-u", "nobody", ...installation()], "must run as root"],
+    // This user may not read the checkout.
+    [["sudo", "-u", "nobody", "bash", program("installer.sh", readFileSync(INSTALLER, "utf8"))], "must run as root"],
     [["bash", INSTALLER, "--binary", BINARY, "--assets", WEB], "--cert and --key are required"],
     [installation(["--cert", `${FILES}/missing.crt`]), "cert not found"],
     [installation(["--assets", `${FILES}/missing`]), "admin web assets missing"],
