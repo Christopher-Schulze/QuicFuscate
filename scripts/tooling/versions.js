@@ -15,6 +15,8 @@ export function toolVersions(root = REPO_ROOT) {
 export function checkVersions(root) {
   const versions = toolVersions(root);
   const problems = staleToolPins(versions);
+  /** @type {Record<string, string>} */
+  const actions = {};
   const workflows = readdirSync(join(root, ".github/workflows")).filter((file) => file.endsWith(".yml"));
   for (const file of workflows) {
     readFileSync(join(root, ".github/workflows", file), "utf8").split("\n").forEach((line, index) => {
@@ -27,7 +29,13 @@ export function checkVersions(root) {
       if (/\bcargo (?:build|check|clippy|test|run|tauri build)\b/.test(line) && !line.includes("--locked") && !line.trimEnd().endsWith("\\")) {
         problems.push(`${at}: Cargo runs without --locked`);
       }
-      if (/dtolnay\/rust-toolchain@(?!stable)/.test(line)) problems.push(`${at}: use dtolnay/rust-toolchain@stable with a toolchain input`);
+      // A tag can be moved to other code. A commit cannot, and the comment names its release.
+      const action = /^[\s-]*uses:\s*([^\s@]+)@(\S+)(?:\s+#\s*(\S+))?\s*$/.exec(line);
+      if (action) {
+        const [, name, commit, release] = action;
+        if (!/^[0-9a-f]{40}$/.test(commit) || !release) problems.push(`${at}: ${name} needs a full commit and its release as a comment`);
+        else if ((actions[name] ??= commit) !== commit) problems.push(`${at}: ${name} has two different commits`);
+      } else if (/^[\s-]*uses:\s*(?!\s|\.\/)/.test(line)) problems.push(`${at}: cannot read which action runs`);
       const rust = /^\s*toolchain:\s*"?([^"\s]+)/.exec(line)?.[1];
       if (rust && rust !== versions.RUST_TOOLCHAIN) problems.push(`${at}: Rust ${rust}, expected ${versions.RUST_TOOLCHAIN}`);
     });
