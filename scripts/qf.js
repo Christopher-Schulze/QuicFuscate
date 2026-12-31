@@ -83,8 +83,8 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/release.js")).runBundleCheck(args),
   },
   bench: {
-    summary: "Measure named benchmarks, or `all`, and compare them with the baseline of this host",
-    run: async (args) => (await import("./tooling/bench.js")).runBenchmarks(args),
+    summary: "Measure named benchmarks, or `all`, and compare them with the baseline of this host. `tunnel` compares policies in real tunnels (Linux, root)",
+    run: async (args) => (args[0] === "tunnel" ? (await import("./tooling/tunnel-bench.js")).runTunnelBenchmark(args.slice(1)) : (await import("./tooling/bench.js")).runBenchmarks(args)),
   },
   fuzz: {
     summary: "Run every fuzz target over its seeds and generated inputs",

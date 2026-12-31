@@ -187,7 +187,7 @@ export function parsePing(output, count) {
     // Of a duplicated answer the first one counts.
     .reverse());
   const times = [...answered.values()].sort((left, right) => left - right);
-  return { sent: count, received: answered.size, loss: 1 - answered.size / count, medianMs: times[times.length >> 1] ?? Infinity };
+  return { sent: count, received: answered.size, loss: 1 - answered.size / count, medianMs: times[times.length >> 1] ?? Infinity, p99Ms: times[Math.ceil(times.length * 0.99) - 1] ?? Infinity };
 }
 
 /** Share of lost packets from the counters for all and for lost ones. @param {string} rules */
@@ -368,7 +368,7 @@ export class Node {
    * @param {string} sender @param {number} burst consecutive packets to lose @param {number} period out of this many
    */
   async lose(sender, burst, period) {
-    const rule = ["nft", "add", "rule", "inet", "loss", "arrival", "ip", "saddr", sender, "udp", "dport", String(PORT)];
+    const rule = ["nft", "add", "rule", "inet", "loss", "arrival", "ip", "saddr", sender, "udp", sender === SERVER_ADDRESS ? "sport" : "dport", String(PORT)];
     await this.run(["nft", "add", "table", "inet", "loss"]);
     await this.run(["nft", "add", "chain", "inet", "loss", "arrival", "{ type filter hook prerouting priority -300 ; }"]);
     await this.run([...rule, "counter"]);
