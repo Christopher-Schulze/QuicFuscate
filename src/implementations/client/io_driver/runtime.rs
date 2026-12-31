@@ -436,6 +436,20 @@ impl IoDriver {
             .unwrap_or_else(|_| Err(self.transport_send_error(COMPONENT, "send timed out")))
     }
 
+    /// Tell the peer that this side has closed. Without it a server keeps the session, its address and its place in the
+    /// limits until the idle timeout.
+    pub async fn send_close(
+        &self,
+        conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
+        socket: &Arc<UdpSocket>,
+    ) {
+        let mut out = vec![0u8; 65_535];
+        if let Err(error) = self.flush_queued_close(conn, socket, &mut out).await {
+            // The peer may be the reason for closing.
+            log::info!("The peer was not told about the end of the connection: {error}");
+        }
+    }
+
     /// Drive QUIC and H3 until the authenticated server assignment arrives.
     /// No TUN handle is needed or opened during this phase.
     ///

@@ -8,20 +8,25 @@ const [SERVER, CLIENT] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
 /** Name that the engine gives its device. */
 const DEVICE = "quicfuse0";
 /** @type {Record<string, Record<string, string>>} */
-const WAYS = { "with a descriptor": {}, "with a reader thread": { QF_E2E_WITHOUT_DESCRIPTOR: "1" } };
+const WAYS = { "with a descriptor": {}, "without io_uring": { QUICFUSCATE_IO_URING: "0" }, "with a reader thread": { QF_E2E_WITHOUT_DESCRIPTOR: "1" } };
 
 test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => withNetwork(async (net) => {
   const { server, client } = await net.standard();
   const vpn = await net.startServer(server);
-  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "60000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...way });
+  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "90000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...way });
   net.products.push({ node: client, role: "engine", process: engine });
   const needs = [engine, vpn.process];
   await waitFor("the engine", async () => engine.output.includes("connected bytes_sent="), { timeout: 30_000, needs });
   await waitFor("the tunnel", () => client.reaches(SERVER, ["-I", DEVICE]), { timeout: 10_000, needs });
 
   await Promise.all([client.serve([CLIENT]), server.serve([SERVER])]);
-  const [up, down] = [await client.tcp(SERVER, 10_000_000, 60_000), await server.tcp(CLIENT, 10_000_000, 60_000)];
-  console.log(`10 MB up in ${up.seconds.toFixed(2)} s, down in ${down.seconds.toFixed(2)} s`);
+  const transfer = async (/** @type {typeof client} */ from, /** @type {string} */ to) => {
+    let seconds = 0;
+    for (let run = 0; run < 3; run++) seconds += (await from.tcp(to, 10_000_000, 60_000)).seconds;
+    return { seconds };
+  };
+  const [up, down] = [await transfer(client, SERVER), await transfer(server, CLIENT)];
+  console.log(`30 MB up in ${up.seconds.toFixed(2)} s, down in ${down.seconds.toFixed(2)} s`);
   // Traffic of the other direction makes the second loop of the engine send at the same time.
   const [{ loss, corrupted, duplicates, reordered }] = await Promise.all([client.udp(SERVER, { count: 3000, rate: 3000 }), server.tcp(CLIENT, 5_000_000, 60_000)]);
   expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);

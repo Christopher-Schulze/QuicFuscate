@@ -172,6 +172,36 @@ impl TunDevice for WithoutDescriptor {
     }
 }
 
+/// Connect and disconnect as often as asked, each time with a new engine as the application does, and report what this
+/// process still holds after each time.
+fn connect_repeatedly(
+    config: &EngineConfig,
+    cycles: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for cycle in 1..=cycles {
+        let mut engine = QuicFuscateEngine::new(config.clone())?;
+        engine.start()?;
+        engine.connect()?;
+        // Long enough for the first traffic, and every other time before it.
+        std::thread::sleep(Duration::from_millis(if cycle % 2 == 0 { 0 } else { 60 }));
+        engine.disconnect()?;
+        engine.stop()?;
+        drop(engine);
+        println!("cycle {cycle} {}", held_resources()?);
+    }
+    println!("finished");
+    Ok(())
+}
+
+/// Open files, threads and resident memory of this process.
+fn held_resources() -> std::io::Result<String> {
+    let files = std::fs::read_dir("/proc/self/fd")?.count();
+    let threads = std::fs::read_dir("/proc/self/task")?.count();
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let resident = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).unwrap_or_default();
+    Ok(format!("files={files} threads={threads} kib={}", resident.trim().trim_end_matches(" kB")))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (qkey_value, timeout_ms, hold_ms, no_tun) = parse_args().map_err(|e| {
         eprintln!("{e}");
@@ -213,6 +243,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A null device cannot carry traffic, so the host keeps its own routes.
     cfg.interface.split_tunnel = no_tun;
 
+    if let Ok(cycles) = std::env::var("QF_E2E_CYCLES") {
+        return connect_repeatedly(&cfg, cycles.parse()?);
+    }
+
     let mut engine = QuicFuscateEngine::new(cfg).map_err(|e| format!("engine init failed: {e}"))?;
     if let Err(e) = engine.start() {
         let msg = format!("{e}");
@@ -238,8 +272,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stats.bytes_sent, stats.packets_sent, stats.bytes_received, stats.packets_received
     );
 
-    if hold_ms > 0 {
-        std::thread::sleep(Duration::from_millis(hold_ms));
+    // The application looks after its connection in the same way, see `watch_connection` of its host.
+    let end = Instant::now() + Duration::from_millis(hold_ms);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(250));
+        if let Some(reason) = engine.pending_connection_loss() {
+            engine.service_connection_health()?;
+            println!("lost {reason:?}, state {:?}", engine.state());
+            break;
+        }
     }
 
     let stats = engine.stats();
@@ -253,7 +294,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stats.fec_recovered_packets
     );
 
-    engine.disconnect().map_err(|e| format!("engine disconnect failed: {e}"))?;
+    if engine.state() == EngineState::Connected {
+        engine.disconnect().map_err(|e| format!("engine disconnect failed: {e}"))?;
+    }
+    if std::env::var_os("QF_E2E_STAY").is_some() {
+        println!("stays");
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+    }
     engine.stop().map_err(|e| format!("engine stop failed: {e}"))?;
     println!("disconnected");
     Ok(())

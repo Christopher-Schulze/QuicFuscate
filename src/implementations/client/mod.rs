@@ -505,13 +505,8 @@ impl ClientRuntime {
         };
 
         // Close connection first
-        if let Some(mut conn) = self.connection.take() {
-            conn.close(0, b"Client shutdown");
-            log::info!("QUIC connection closed");
-        }
-        self.socket = None;
+        self.close_active(b"Client shutdown");
         self.io_handles.clear();
-        self.io_driver = None;
 
         // Close subsystems
         self.subsystems = None;
@@ -778,7 +773,7 @@ impl ClientRuntime {
         let tun = match TunInterface::open(tun_config, self.optimization_manager.memory_pool()) {
             Ok(tun) => Arc::new(tun),
             Err(error) => {
-                prepared.connection.close(0, b"TUN open failed");
+                self.close_prepared(&mut prepared, b"TUN open failed");
                 return Err(EngineError::Tun(format!(
                     "server-assigned TUN open failed: {error:?}"
                 )));
@@ -802,7 +797,7 @@ impl ClientRuntime {
             match installed {
                 Ok(routes) => Some(routes),
                 Err(error) => {
-                    prepared.connection.close(0, b"Tunnel route setup failed");
+                    self.close_prepared(&mut prepared, b"Tunnel route setup failed");
                     return Err(error);
                 }
             }
@@ -914,6 +909,37 @@ impl ClientRuntime {
         })
     }
 
+    /// Close a connection whose loops have ended, and tell its peer.
+    fn close_connection(
+        &self,
+        connection: &mut ClientConnection,
+        socket: &Arc<UdpSocket>,
+        io_driver: &Arc<IoDriver>,
+        reason: &[u8],
+    ) {
+        connection.close(0, reason);
+        if let Some(runtime) = self.runtime.as_ref() {
+            runtime::block_on(runtime, io_driver.send_close(&connection.shared(), socket));
+        }
+    }
+
+    fn close_prepared(&self, prepared: &mut PreparedClientTransport, reason: &[u8]) {
+        let (socket, io_driver) = (prepared.socket.clone(), prepared.io_driver.clone());
+        self.close_connection(&mut prepared.connection, &socket, &io_driver, reason);
+    }
+
+    /// Give up the active connection after its loops have ended.
+    fn close_active(&mut self, reason: &[u8]) {
+        let active = (self.connection.take(), self.socket.take(), self.io_driver.take());
+        match active {
+            (Some(mut connection), Some(socket), Some(io_driver)) => {
+                self.close_connection(&mut connection, &socket, &io_driver, reason);
+            }
+            (Some(mut connection), ..) => connection.close(0, reason),
+            (None, ..) => {}
+        }
+    }
+
     fn stop_transport_tasks(&mut self, context: &str) -> Result<(), EngineError> {
         if let Some(io_driver) = self.io_driver.as_ref() {
             io_driver.shutdown();
@@ -962,7 +988,7 @@ impl ClientRuntime {
             EngineError::Connection("active circuit has no authenticated assignment".into())
         })?;
         if !assignments_share_tun_identity(current_assignment, &prepared.assignment) {
-            prepared.connection.close(0, b"Rotation assignment mismatch");
+            self.close_prepared(prepared, b"Rotation assignment mismatch");
             return Err(EngineError::Connection(
                 "rotation target assignment changes TUN addresses, family order, or DNS".into(),
             ));
@@ -976,6 +1002,7 @@ impl ClientRuntime {
     }
 
     fn reconcile_replacement_tun_mtu(
+        &self,
         prepared: &mut PreparedClientTransport,
         tun: &Arc<TunInterface>,
     ) -> Result<(), EngineError> {
@@ -989,7 +1016,7 @@ impl ClientRuntime {
             return Ok(());
         }
         if let Err(error) = tun.set_mtu(replacement_mtu) {
-            prepared.connection.close(0, b"Rotation MTU update failed");
+            self.close_prepared(prepared, b"Rotation MTU update failed");
             return Err(EngineError::Tun(format!(
                 "rotation target requires TUN MTU {replacement_mtu}, but the active TUN could not apply it: {error}"
             )));
@@ -1129,12 +1156,12 @@ impl ClientRuntime {
         let standby_fault = standby.fault.lock().clone();
         if let Some(fault) = standby_fault {
             self.stop_standby_task(&mut standby, "failed alternate promotion")?;
-            standby.prepared.connection.close(0, b"Standby circuit failed");
+            self.close_prepared(&mut standby.prepared, b"Standby circuit failed");
             return Err(EngineError::DataPlane(fault));
         }
         if standby.handle.is_finished() || !standby.prepared.connection.is_established() {
             self.stop_standby_task(&mut standby, "unavailable alternate promotion")?;
-            standby.prepared.connection.close(0, b"Standby circuit unavailable");
+            self.close_prepared(&mut standby.prepared, b"Standby circuit unavailable");
             return Err(EngineError::Connection(
                 "prebuilt alternate is no longer ready".to_string(),
             ));
@@ -1143,7 +1170,7 @@ impl ClientRuntime {
         standby.prepared.io_driver =
             Arc::new(IoDriver::new_with_clock(IoDriverConfig::default(), &self.clock));
         let tun = self.validate_replacement_transport(&mut standby.prepared)?;
-        Self::reconcile_replacement_tun_mtu(&mut standby.prepared, &tun)?;
+        self.reconcile_replacement_tun_mtu(&mut standby.prepared, &tun)?;
         let generation = standby.prepared.generation;
         let runtime = self
             .runtime
@@ -1157,14 +1184,12 @@ impl ClientRuntime {
             connection.mark_circuit_draining();
         }
         if let Err(error) = self.stop_transport_tasks("alternate promotion") {
-            standby.prepared.connection.close(0, b"Active circuit drain failed");
-            if let Some(connection) = self.connection.as_mut() {
-                connection.close(0, b"Active circuit drain failed");
-            }
+            self.close_prepared(&mut standby.prepared, b"Active circuit drain failed");
+            self.close_active(b"Active circuit drain failed");
             self.state = ClientState::Error;
             return Err(error);
         }
-        let mut old_connection = self.connection.take();
+        let old = (self.connection.take(), self.socket.take(), self.io_driver.take());
         *self.loss_reason.lock() = None;
         *self.data_plane_fault.lock() = None;
         {
@@ -1182,8 +1207,13 @@ impl ClientRuntime {
             self.io_handles.push(watchdog);
         }
         self.config = standby.config;
-        if let Some(connection) = old_connection.as_mut() {
-            connection.close(0, b"Circuit generation rotated");
+        if let (Some(mut connection), Some(socket), Some(io_driver)) = old {
+            self.close_connection(
+                &mut connection,
+                &socket,
+                &io_driver,
+                b"Circuit generation rotated",
+            );
         }
         log::info!("Prebuilt alternate promoted at generation {generation}");
         Ok(self.config.clone())
@@ -1223,7 +1253,7 @@ impl ClientRuntime {
             return Ok(());
         };
         let stop_result = self.stop_standby_task(&mut standby, context);
-        standby.prepared.connection.close(0, b"Standby circuit discarded");
+        self.close_prepared(&mut standby.prepared, b"Standby circuit discarded");
         stop_result
     }
 
@@ -1253,12 +1283,8 @@ impl ClientRuntime {
         self.deactivate_routes()?;
 
         self.stop_transport_tasks("disconnect")?;
-        if let Some(mut conn) = self.connection.take() {
-            conn.close(0, b"Disconnect requested");
-            log::info!("Disconnected from server");
-        }
-        self.socket = None;
-        self.io_driver = None;
+        self.close_active(b"Disconnect requested");
+        log::info!("Disconnected from server");
         self.tunnel_stream_id = None;
         self.assignment = None;
         self.loss_watchdog = None;

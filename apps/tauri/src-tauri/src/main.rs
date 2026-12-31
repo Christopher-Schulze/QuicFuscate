@@ -1276,6 +1276,35 @@ async fn engine_stats(
     }))
 }
 
+/// How long a lost connection may keep the traffic of this computer.
+const HEALTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Look after the connection while no window asks for its state. Without this a server that disappears would leave all
+/// routes and DNS in a dead tunnel until somebody opens the window.
+fn watch_connection(app: tauri::AppHandle) -> std::io::Result<()> {
+    std::thread::Builder::new().name("connection-health".to_string()).spawn(move || loop {
+        std::thread::sleep(HEALTH_INTERVAL);
+        let state = app.state::<AppState>();
+        if !has_lost_connection(state.inner()) {
+            continue;
+        }
+        if let Err(error) = service_engine_health(state.inner()) {
+            log::error!("{error}");
+        }
+        update_tray_ui(&app, state.inner());
+    })?;
+    Ok(())
+}
+
+/// Whether the engine waits for somebody to clean up after its connection. A running connect or disconnect does that itself.
+fn has_lost_connection(state: &AppState) -> bool {
+    state.engine.try_lock().is_ok_and(|engine| {
+        engine.as_ref().is_some_and(|engine| {
+            engine.state() == EngineState::Connected && engine.pending_connection_loss().is_some()
+        })
+    })
+}
+
 fn service_engine_health(state: &AppState) -> Result<(), String> {
     let mut fault = None;
     let result = {
@@ -2104,6 +2133,7 @@ fn main() {
             }
             apply_tray_icon_for_theme(&app_handle, system_theme_for_tray(&app_handle));
             update_tray_ui(&app_handle, state.inner());
+            watch_connection(app_handle)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -2543,6 +2573,18 @@ mod tests {
         assert!(last_error
             .as_deref()
             .is_some_and(|error| error.contains("service-task shutdown timed out")));
+    }
+
+    #[test]
+    fn only_a_connected_engine_can_lose_its_connection() {
+        let state = AppState::new();
+        assert!(!has_lost_connection(&state));
+        let engine = QuicFuscateEngine::new(EngineConfig::default()).unwrap();
+        *state.engine.lock().unwrap() = Some(engine);
+        assert!(!has_lost_connection(&state));
+        // A connect or disconnect holds the engine for seconds. The watch must not wait for it.
+        let _busy = state.engine.lock().unwrap();
+        assert!(!has_lost_connection(&state));
     }
 
     #[test]

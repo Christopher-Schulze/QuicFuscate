@@ -178,13 +178,14 @@ async function hops() {
 /** CPU time of the engine inside of the desktop application, in both directions. */
 async function engine() {
   const ticks = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
+  const arms = COMPARISONS.ring;
   /** @type {Record<string, { mbits: number, cpu: number }[]>} */
-  const results = { download: [], upload: [] };
+  const results = Object.fromEntries(["download", "upload"].flatMap((direction) => Object.keys(arms).map((arm) => [`${direction}, ${arm}`, []])));
   for (let run = 0; run < RUNS; run++) {
-    await withNetwork(async (net) => {
+    for (const arm of orderOf(Object.keys(arms), run)) await withNetwork(async (net) => {
       const { server, client } = await net.standard();
       const vpn = await net.startServer(server);
-      const probe = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt") });
+      const probe = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...arms[arm].env });
       net.products.push({ node: client, role: "engine", process: probe });
       const [gateway, address] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
       await waitFor("the engine", async () => probe.output.includes("connected bytes_sent="), { timeout: 30_000, needs: [probe] });
@@ -197,7 +198,7 @@ async function engine() {
         let seconds = 0;
         for (let index = 0; index < TRANSFERS; index++) seconds += (await sender.tcp(target, TRANSFER_BYTES, 120_000)).seconds;
         const gigabytes = (TRANSFERS * TRANSFER_BYTES) / 1e9;
-        results[name].push({ mbits: (gigabytes * 8000) / seconds, cpu: (used() - before) / gigabytes });
+        results[`${name}, ${arm}`].push({ mbits: (gigabytes * 8000) / seconds, cpu: (used() - before) / gigabytes });
       }
     });
   }
