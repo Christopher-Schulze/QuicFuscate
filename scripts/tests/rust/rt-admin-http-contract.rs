@@ -8,7 +8,7 @@ use quicfuscate::implementations::server::admin_http::{
 use quicfuscate::implementations::server::BandwidthPolicy;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 
 struct DummyHandler {
