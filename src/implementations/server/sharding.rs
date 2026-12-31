@@ -528,6 +528,11 @@ pub(super) async fn run_shard_worker(
             closing = true;
         }
         housekeeping.bring_forward(&state);
+        if let Err(fault) = flush_tun_writes(&state, ctx.tun_ctx.server_tun.as_ref(), &ctx.metrics)
+        {
+            fatal = Some(fault);
+            break;
+        }
         tokio::select! {
             batch_res = recv_datagram_batch(&ctx.socket, 64, &mut ingress_pool, &mut batch), if !closing => {
                 match batch_res {

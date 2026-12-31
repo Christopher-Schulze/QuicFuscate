@@ -179,6 +179,16 @@ pub trait TunDevice: Send + Sync {
     fn read(&self, buf: &mut [u8]) -> io::Result<usize>;
     /// Writes one complete IP packet from `buf`.
     fn write(&self, buf: &[u8]) -> io::Result<usize>;
+    /// Whether [`Self::write_segments`] works, so that joining packets pays.
+    fn segment_offload(&self) -> bool {
+        false
+    }
+    /// Writes one frame of several TCP packets with its `virtio_net_hdr` and returns the length of
+    /// `frame`.
+    fn write_segments(&self, header: &[u8; 10], frame: &[u8]) -> io::Result<usize> {
+        let _ = (header, frame);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "TUN backend has no segmentation offload"))
+    }
     /// Waits until `read()` can return a packet or shutdown was requested.
     /// Returns `Ok(true)` when the device is readable, `Ok(false)` when a
     /// shutdown was observed. Backends whose `read()` never reports

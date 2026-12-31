@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { datagram, decodePacket, dnsAnswer, dnsQuery, linkPlan, parseDnsAnswer, parseLossShare, parsePing, qkeyParts, readPcap, redact, runTunnelTests } from "./netns.js";
+import { asSent, datagram, decodePacket, dnsAnswer, dnsQuery, linkPlan, parseDnsAnswer, parseLossShare, parsePing, qkeyParts, readPcap, redact, runTunnelTests } from "./netns.js";
 
 /** First packet of a TCP connection as Linux sends it, with valid checksums. */
 const SYN = Buffer.from("4500003c1c4640004006" + "923e" + "0a000102c6336401" + "9c401b5800000001" + "00000000a002faf0" + "bb7f0000" + "020405b40402080a00000001000000000103030a", "hex");
@@ -64,6 +64,37 @@ test("detects a changed header, changed content and impossible lengths", () => {
   expect(decodePacket(content)).toMatchObject({ headerValid: true, payloadValid: false });
   expect(() => decodePacket(sealed(SYN).subarray(0, 50))).toThrow("invalid IP length");
   expect(() => decodePacket(Buffer.alloc(20))).toThrow("not an IP packet");
+});
+
+test("takes the frames of a device with offload apart, and nothing else", () => {
+  const at = (/** @type {Buffer} */ bytes) => ({ ...decodePacket(bytes), time: 1 });
+  /** Packet of the connection of SYN with 20 bytes of TCP header. @param {number} id @param {number} offset @param {Buffer} data @param {number} flags */
+  const packet = (id, offset, data, flags) => {
+    const bytes = Buffer.concat([SYN.subarray(0, 40), data]);
+    bytes.writeUInt16BE(bytes.length, 2);
+    bytes.writeUInt16BE(id, 4);
+    bytes.writeUInt32BE(1 + offset, 24);
+    bytes[32] = 0x50;
+    bytes[33] = flags;
+    bytes.writeUInt16BE(0, 10);
+    bytes.writeUInt16BE(sum(bytes.subarray(0, 20)), 10);
+    const pseudo = Buffer.concat([bytes.subarray(12, 20), Buffer.from([0, 6, (bytes.length - 20) >> 8, (bytes.length - 20) & 255])]);
+    bytes.writeUInt16BE(0, 36);
+    const open = Buffer.from(bytes);
+    open.writeUInt16BE(~sum(pseudo) & 0xffff, 36);
+    bytes.writeUInt16BE(sum(Buffer.concat([pseudo, bytes.subarray(20)])), 36);
+    return { sealed: at(bytes), open: at(open) };
+  };
+  const data = Buffer.from(Array.from({ length: 3000 }, (_, index) => index % 251));
+  const first = at(sealed(SYN));
+  const parts = [packet(0xffff, 0, data.subarray(0, 1460), 0x10), packet(0, 1460, data.subarray(1460, 2920), 0x10), packet(1, 2920, data.subarray(2920), 0x19)];
+  const wire = [first, ...parts.map((part) => part.sealed)];
+  expect(wire.every((part) => part.payloadValid && part.headerValid)).toBe(true);
+  expect(asSent([first, packet(0xffff, 0, data, 0x19).open])).toEqual(wire);
+  expect(asSent(wire)).toEqual(wire);
+  const damaged = at(Buffer.from(parts[0].sealed.bytes).fill(0, 50, 60));
+  expect(asSent([first, damaged])).toEqual([first, damaged]);
+  expect(() => asSent([parts[0].open])).toThrow("lacks the start");
 });
 
 test("reads captures of links and tunnel devices", () => {

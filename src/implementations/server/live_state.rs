@@ -54,6 +54,8 @@ pub struct LiveServerState {
     pub(super) downlink_tx_flat: Vec<u8>,
     #[cfg(target_os = "linux")]
     pub(super) downlink_tx_staging: Vec<(SocketAddr, usize, usize)>,
+    /// Packets of the clients for the TUN device. The event loop flushes it before it waits.
+    pub(super) tun_batch: Arc<crate::interface::TunWriteBatch>,
 }
 
 pub struct LiveClientInit {
@@ -326,6 +328,7 @@ pub struct LiveClientRuntime<'a> {
     pub sessions: &'a Arc<RwLock<SessionManager>>,
     pub(super) fanout_queue: &'a ClientFanoutQueue,
     pub(super) egress_wake: &'a Arc<tokio::sync::Notify>,
+    pub(super) tun_batch: &'a Arc<crate::interface::TunWriteBatch>,
 }
 
 #[allow(
@@ -527,6 +530,7 @@ impl LiveServerState {
             downlink_tx_flat: Vec::new(),
             #[cfg(target_os = "linux")]
             downlink_tx_staging: Vec::new(),
+            tun_batch: Arc::default(),
         })
     }
 
@@ -588,6 +592,7 @@ impl LiveServerState {
             downlink_tx_flat: Vec::new(),
             #[cfg(target_os = "linux")]
             downlink_tx_staging: Vec::new(),
+            tun_batch: Arc::default(),
         }
     }
 
@@ -795,6 +800,7 @@ impl LiveServerState {
                     sessions,
                     fanout_queue,
                     egress_wake,
+                    tun_batch: &self.tun_batch,
                 })
             }
             Entry::Vacant(entry) => {
@@ -877,6 +883,7 @@ impl LiveServerState {
                     sessions,
                     fanout_queue,
                     egress_wake,
+                    tun_batch: &self.tun_batch,
                 })
             }
         }

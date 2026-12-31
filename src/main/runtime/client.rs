@@ -580,6 +580,7 @@ pub(super) async fn run_client(
     let shutdown_signal = wait_shutdown_signal();
     tokio::pin!(shutdown_signal);
     let mut client_routes: Option<quicfuscate::implementations::client::ClientRoutes> = None;
+    let tun_batch = Arc::new(quicfuscate::interface::TunWriteBatch::default());
     #[allow(clippy::type_complexity)]
     let tun_setup: std::io::Result<(
         Option<std::sync::mpsc::Receiver<Vec<quicfuscate::interface::TunPacket>>>,
@@ -722,6 +723,7 @@ pub(super) async fn run_client(
                 // writer is needed whether uplink reads arrive via the
                 // reactor-integrated fd (unix) or the fallback reader thread.
                 let tun_for_cb = tun.clone();
+                let batch_for_cb = Arc::clone(&tun_batch);
                 let fault_for_masque = Arc::clone(&reader_fault);
                 let notify_for_masque = Arc::clone(&tun_notify);
                 let shutdown_for_masque = Arc::clone(&reader_shutdown);
@@ -730,7 +732,7 @@ pub(super) async fn run_client(
                         // Only write raw IPv4/IPv6 packets. CONNECT-UDP
                         // capsules are not TUN payloads.
                         if !payload.is_empty() && (payload[0] >> 4 == 4 || payload[0] >> 4 == 6) {
-                            if let Err(error) = tun_for_cb.write(payload) {
+                            if let Err(error) = batch_for_cb.write(&tun_for_cb, payload) {
                                 warn!("Client TUN write (MASQUE downlink) failed: {:?}", error);
                                 record_standalone_client_tun_fault(
                                     &fault_for_masque,
@@ -946,6 +948,14 @@ pub(super) async fn run_client(
         (0..rx_slot_count).map(|_| vec![0u8; RX_BURST_SLOT_CAP]).collect();
 
     let exit_reason = 'runtime: loop {
+        // Packets of the last burst must not wait for the next event.
+        if let Some(Err(error)) = tun_writer.as_ref().map(|tun| tun_batch.flush(tun)) {
+            warn!("Client TUN burst write failed: {:?}", error);
+            break ExitReason::DataPlane(quicfuscate::engine::DataPlaneFault::TunWrite {
+                component: "standalone client TUN burst".to_string(),
+                error: error.to_string(),
+            });
+        }
         tokio::select! {
             // Poll arms in declaration order: the housekeeping wake must be
             // checked before the hot arms so an idle select always wakes for
@@ -1043,6 +1053,7 @@ pub(super) async fn run_client(
                             if let Err(e) =
                                 conn.poll_http3_with(client_h3_downlink_body_cb(
                                     &tun_writer,
+                                    &tun_batch,
                                     &tun_reader_fault,
                                     &tun_notify,
                                     &tun_reader_shutdown,
@@ -1298,6 +1309,7 @@ pub(super) async fn run_client(
                 // Downlink: H3 stream data from server -> TUN interface
                 if let Err(e) = conn.poll_http3_with(client_h3_downlink_body_cb(
                     &tun_writer,
+                    &tun_batch,
                     &tun_reader_fault,
                     &tun_notify,
                     &tun_reader_shutdown,
@@ -1730,11 +1742,13 @@ pub(super) async fn run_client(
 /// without a socket datagram).
 fn client_h3_downlink_body_cb(
     tun_writer: &Option<Arc<quicfuscate::interface::TunInterface>>,
+    tun_batch: &Arc<quicfuscate::interface::TunWriteBatch>,
     tun_reader_fault: &Option<Arc<parking_lot::Mutex<Option<quicfuscate::engine::DataPlaneFault>>>>,
     tun_notify: &Arc<tokio::sync::Notify>,
     tun_reader_shutdown: &Option<Arc<AtomicBool>>,
 ) -> impl FnMut(&[u8]) {
     let tun_writer_ref = tun_writer.clone();
+    let tun_batch = Arc::clone(tun_batch);
     let tun_fault_for_h3 = tun_reader_fault.clone();
     let tun_notify_for_h3 = Arc::clone(tun_notify);
     let shutdown_for_h3 = tun_reader_shutdown.clone();
@@ -1742,7 +1756,7 @@ fn client_h3_downlink_body_cb(
         if let Some(ref tw) = tun_writer_ref {
             // Only write to TUN if the data looks like a valid IP packet.
             if !data.is_empty() && (data[0] >> 4 == 4 || data[0] >> 4 == 6) {
-                if let Err(e) = tw.write(data) {
+                if let Err(e) = tun_batch.write(tw, data) {
                     warn!("Client TUN write (H3 downlink) failed: {:?}", e);
                     if let (Some(fault_slot), Some(shutdown)) =
                         (tun_fault_for_h3.as_ref(), shutdown_for_h3.as_ref())

@@ -1,6 +1,6 @@
 // What an observer of the link and a destination behind the server learn from packet headers about the operating system.
 import { expect, test } from "bun:test";
-import { INTERNET, PORT, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { asSent, INTERNET, PORT, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 /** @typedef {import("../../tooling/netns.js").Packet} Packet */
 
 /** Header values that passive classifiers compare. Option order and window belong to the first packet of a TCP connection. */
@@ -37,7 +37,7 @@ async function observe(net, os, normalize) {
   // Nothing listens there, so the client's kernel objects.
   await server.udp(CLIENT, { count: 1 });
   await arrived.until("every kind of answer", (packets) => packets.some(isFirst) && packets.some(isUnreachable));
-  return { outer: await link.stop(), sent: await sent.stop(), arrived: await arrived.stop() };
+  return { outer: await link.stop(), sent: asSent(await sent.stop()), arrived: asSent(await arrived.stop()) };
 }
 
 test.each(PERSONAS)("$os", ({ os, ttl, window, options }) => withNetwork(async (net) => {

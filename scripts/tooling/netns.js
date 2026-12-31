@@ -155,6 +155,47 @@ export function readPcap(file, { growing = false } = {}) {
   return packets;
 }
 
+/**
+ * The packets of a capture as a link carries them. A device with segmentation offload shows several
+ * TCP packets as one frame and leaves its checksum open. Only such frames change, so a packet that is
+ * really damaged stays damaged.
+ * @param {Packet[]} packets with the first packets of their TCP connections
+ * @returns {Packet[]}
+ */
+export function asSent(packets) {
+  /** @param {Packet} packet */
+  const connection = ({ source, sourcePort, destination, destinationPort }) => [`${source} ${sourcePort}`, `${destination} ${destinationPort}`].sort().join(" ");
+  /** @type {Map<string, number>} */
+  const sizes = new Map();
+  for (const packet of packets) if (packet.tcp?.mss) sizes.set(connection(packet), Math.min(sizes.get(connection(packet)) ?? Infinity, packet.tcp.mss));
+  return packets.flatMap((packet) => {
+    const { bytes, payload, tcp, version, time } = packet;
+    const start = bytes.length - payload.length;
+    /** @param {Buffer} part IP packet */
+    const pseudoSum = (part) => onesComplementSum(Buffer.concat([part.subarray(version === 4 ? 12 : 8, version === 4 ? 20 : 40), Buffer.from([0, 6, (part.length - start) >> 8, (part.length - start) & 255])]));
+    if (!tcp || packet.payloadValid || payload.readUInt16BE(16) !== pseudoSum(bytes)) return [packet];
+    const headers = start + (payload[12] >> 4) * 4;
+    const data = bytes.subarray(headers);
+    const size = (sizes.get(connection(packet)) ?? NaN) - (headers - start - 20);
+    if (!(size > 0)) throw new Error("the capture lacks the start of a TCP connection");
+    return Array.from({ length: Math.max(1, Math.ceil(data.length / size)) }, (_, index) => {
+      const part = Buffer.concat([bytes.subarray(0, headers), data.subarray(index * size, (index + 1) * size)]);
+      if (version === 4) {
+        part.writeUInt16BE(part.length, 2);
+        part.writeUInt16BE((packet.id + index) & 0xffff, 4);
+        part.writeUInt16BE(0, 10);
+        part.writeUInt16BE(~onesComplementSum(part.subarray(0, start)) & 0xffff, 10);
+      } else part.writeUInt16BE(part.length - 40, 4);
+      part.writeUInt32BE((payload.readUInt32BE(4) + index * size) % 2 ** 32, start + 4);
+      // The end of a connection or of a push belongs to the last packet.
+      if ((index + 1) * size < data.length) part[start + 13] &= ~0x09;
+      part.writeUInt16BE(pseudoSum(part), start + 16);
+      part.writeUInt16BE(~onesComplementSum(part.subarray(start)) & 0xffff, start + 16);
+      return { ...decodePacket(part), time };
+    });
+  });
+}
+
 /** A running tcpdump. It counts as proof only if it ended cleanly and lost nothing. */
 class Capture {
   /** @param {OwnedProcess} process @param {string} path */
@@ -350,8 +391,8 @@ export class Node {
   /** @param {string} device @param {string} filter */
   async capture(device, filter) {
     const path = this.path(`capture-${this.#captures++}.pcap`);
-    // The buffer is divided into slots of this capture size, so the default of 256 KiB would leave room for 16 packets.
-    const process = this.start(["tcpdump", "--immediate-mode", "-U", "-n", "-Z", "root", "-B", "4096", "-s", "2048", "-i", device, "-w", path, filter]);
+    // The buffer is divided into slots of this capture size, and a frame of a device with offload has up to 64 KiB. This leaves room for 512 packets.
+    const process = this.start(["tcpdump", "--immediate-mode", "-U", "-n", "-Z", "root", "-B", "32768", "-s", "65549", "-i", device, "-w", path, filter]);
     await waitFor(`capture on ${this.name}`, () => process.output.includes("listening on"), { needs: [process] });
     return new Capture(process, path);
   }

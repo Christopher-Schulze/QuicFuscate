@@ -1116,6 +1116,26 @@ fn process_server_tun_packet(
     Ok(())
 }
 
+/// Hand the last packets of a burst to the TUN device. Every loop calls this before it waits.
+pub(super) fn flush_tun_writes(
+    live_state: &LiveServerState,
+    tun: Option<&Arc<TunInterface>>,
+    metrics: &Metrics,
+) -> Result<(), DataPlaneFault> {
+    let Some(tun) = tun else { return Ok(()) };
+    match live_state.tun_batch.flush(tun) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            metrics.record_tun_write_backpressure();
+            Ok(())
+        }
+        Err(error) => Err(DataPlaneFault::TunWrite {
+            component: "server TUN burst".to_string(),
+            error: error.to_string(),
+        }),
+        Ok(()) => Ok(()),
+    }
+}
+
 /// Clients that received frames of the current TUN wave and still have to send them.
 type DirectSendTargets = smallvec::SmallVec<[SocketAddr; 4]>;
 

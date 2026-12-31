@@ -192,6 +192,12 @@ impl ServerRuntime {
 
         loop {
             housekeeping.bring_forward(&self.live().live_state);
+            if let Err(fault) =
+                flush_tun_writes(&self.live().live_state, tun_ctx.server_tun.as_ref(), &metrics)
+            {
+                runtime_fault.get_or_insert(fault);
+                break;
+            }
             tokio::select! {
                 Some(action) = admin_actions_rx.recv() => {
                     self.handle_admin_action_with_runtime_reload(

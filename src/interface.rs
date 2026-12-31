@@ -7,7 +7,8 @@
 //! this module can be used by clients/servers or higher-level runners.
 //!
 //! Platforms:
-//! - Linux & Android: `/dev/net/tun` (fallback to `/dev/tun`) via `TUNSETIFF` (IFF_TUN | IFF_NO_PI)
+//! - Linux & Android: `/dev/net/tun` (fallback to `/dev/tun`) via `TUNSETIFF` (IFF_TUN | IFF_NO_PI),
+//!   with checksum and TCP segmentation offload where the kernel has them
 //! - macOS: `utun` via PF_SYSTEM/SYSPROTO_CONTROL with 4-byte AF header
 //! - Windows: provide via `register_tun_factory` (Wintun recommended; optional feature `tun-windows`)
 //! - iOS: provide via `register_tun_factory` (NetworkExtension/NEPacketTunnelProvider)
@@ -650,6 +651,15 @@ impl TunInterface {
         Ok(n)
     }
 
+    /// Writes a frame that [`TunWriteBatch`] joined.
+    fn write_segments(&self, header: segments::FrameHeader, frame: &[u8]) -> io::Result<()> {
+        validate_tun_write_len(self.dev.write_segments(&header.encode(), frame)?, frame.len())?;
+        if TELEMETRY_ENABLED.load(Ordering::Relaxed) {
+            crate::telemetry::BYTES_SENT.inc_by(frame.len() as u64);
+        }
+        Ok(())
+    }
+
     /// Wake the backend reader before its owning thread is joined.
     pub fn request_reader_shutdown(&self) -> io::Result<()> {
         self.dev.request_read_shutdown()
@@ -854,6 +864,66 @@ impl TunInterface {
     }
 }
 
+/// Joins the TCP packets that one event loop writes to its TUN device while it handles a burst.
+///
+/// The owner must call [`Self::flush`] before it waits again. Without segmentation offload every
+/// packet is written at once.
+#[derive(Default)]
+pub struct TunWriteBatch {
+    open: parking_lot::Mutex<segments::Coalescer>,
+}
+
+impl TunWriteBatch {
+    /// Writes `packet` now or together with the ones that follow it. An error may also belong to
+    /// packets that were kept before.
+    pub fn write(&self, tun: &TunInterface, packet: &[u8]) -> io::Result<usize> {
+        if !tun.dev.segment_offload() {
+            return tun.write(packet);
+        }
+        let mut open = self.open.lock();
+        if open.join(packet) {
+            return Ok(packet.len());
+        }
+        let earlier = Self::send(&mut open, tun);
+        if !open.open(packet) {
+            tun.write(packet)?;
+        }
+        earlier.map(|()| packet.len())
+    }
+
+    /// Writes what is still kept.
+    pub fn flush(&self, tun: &TunInterface) -> io::Result<()> {
+        Self::send(&mut self.open.lock(), tun)
+    }
+
+    fn send(open: &mut segments::Coalescer, tun: &TunInterface) -> io::Result<()> {
+        let frame = match open.finish() {
+            Some((header, frame)) => Self::send_frame(header, frame, tun),
+            None => return Ok(()),
+        };
+        let early = open.take_early(|packet| tun.write(packet).map(|_| ()));
+        frame.and(early)
+    }
+
+    fn send_frame(
+        header: segments::FrameHeader,
+        frame: &[u8],
+        tun: &TunInterface,
+    ) -> io::Result<()> {
+        if header == segments::FrameHeader::default() {
+            return tun.write(frame).map(|_| ());
+        }
+        match tun.write_segments(header, frame) {
+            // The kernel refuses this frame. Its packets on their own are ordinary ones.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                log::debug!("TUN refused a joined frame of {} bytes: {error}", frame.len());
+                segments::for_each_packet(header, frame, |packet| tun.write(packet).map(|_| ()))
+            }
+            result => result,
+        }
+    }
+}
+
 /// Reactor-integrated TUN read end (unix): wraps the nonblocking TUN
 /// descriptor in a Tokio `AsyncFd` so uplink readiness arrives as an ordinary
 /// `select!` branch. Replaces the reader thread + channel + notify chain for
@@ -960,8 +1030,11 @@ pub fn register_tun_factory(factory: TunFactory) -> bool {
     qf_transport_types::register_tun_factory(factory)
 }
 
+mod segments;
+
 #[cfg(target_os = "linux")]
 mod linux_tun {
+    use super::segments::{FrameHeader, Splitter, HEADER_LEN};
     use super::*;
     use std::ffi::{CString, OsString};
     use std::fs::OpenOptions;
@@ -973,7 +1046,11 @@ mod linux_tun {
 
     const IFF_TUN: libc::c_short = 0x0001;
     const IFF_NO_PI: libc::c_short = 0x1000;
+    const IFF_VNET_HDR: libc::c_short = 0x4000;
     const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
+    const TUNSETOFFLOAD: libc::c_ulong = 0x4004_54d0;
+    /// Checksums and TCP over IPv4 and IPv6 may arrive unfinished and unsplit.
+    const TUN_F_CSUM_TSO4_TSO6: libc::c_ulong = 0x01 | 0x02 | 0x04;
 
     #[repr(C)]
     struct IfReq {
@@ -986,6 +1063,9 @@ mod linux_tun {
         name: Arc<str>,
         fd: RawFd,
         mtu: AtomicU16,
+        /// Every frame carries a `virtio_net_hdr`. The rest of a large frame waits here.
+        splitter: Option<parking_lot::Mutex<Splitter>>,
+        segment_offload: bool,
     }
 
     impl LinuxTun {
@@ -1277,7 +1357,7 @@ mod linux_tun {
             };
 
             let mut ifr: IfReq = unsafe { mem::zeroed() };
-            ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
+            ifr.ifr_flags = IFF_TUN | IFF_NO_PI | IFF_VNET_HDR;
             if let Some(ref n) = cfg.name {
                 let c = CString::new(n.as_str())
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -1293,9 +1373,19 @@ mod linux_tun {
                 }
             }
             let ioctl_fd = file.as_raw_fd();
-            let ret = unsafe { libc::ioctl(ioctl_fd, TUNSETIFF, &ifr) };
+            let mut ret = unsafe { libc::ioctl(ioctl_fd, TUNSETIFF, &ifr) };
+            if ret < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+                ifr.ifr_flags &= !IFF_VNET_HDR;
+                ret = unsafe { libc::ioctl(ioctl_fd, TUNSETIFF, &ifr) };
+            }
             if ret < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            let framed = ifr.ifr_flags & IFF_VNET_HDR != 0;
+            let segment_offload = framed
+                && unsafe { libc::ioctl(ioctl_fd, TUNSETOFFLOAD, TUN_F_CSUM_TSO4_TSO6) } == 0;
+            if !segment_offload {
+                log::info!("TUN segmentation offload unavailable, packets are handled one by one");
             }
 
             // The ioctl created the interface, so descriptor and interface
@@ -1348,7 +1438,13 @@ mod linux_tun {
                     return Err(Self::rollback_open_failure(&mut fd, name.as_bytes(), error));
                 }
             };
-            Ok(Self { name, fd, mtu: AtomicU16::new(mtu) })
+            Ok(Self {
+                name,
+                fd,
+                mtu: AtomicU16::new(mtu),
+                splitter: framed.then(|| parking_lot::Mutex::new(Splitter::new())),
+                segment_offload,
+            })
         }
     }
 
@@ -1378,7 +1474,58 @@ mod linux_tun {
         fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
             Some(self.fd)
         }
+        fn segment_offload(&self) -> bool {
+            self.segment_offload
+        }
+        fn write_segments(&self, header: &[u8; HEADER_LEN], frame: &[u8]) -> io::Result<usize> {
+            let parts = [
+                libc::iovec { iov_base: header.as_ptr() as *mut _, iov_len: HEADER_LEN },
+                libc::iovec { iov_base: frame.as_ptr() as *mut _, iov_len: frame.len() },
+            ];
+            loop {
+                // SAFETY: both parts are live for the call, and `writev` only reads them.
+                let n = unsafe { libc::writev(self.fd, parts.as_ptr(), 2) };
+                if n < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(e);
+                }
+                // A TUN device takes a frame completely or not at all.
+                return Ok((n as usize).saturating_sub(HEADER_LEN));
+            }
+        }
         fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(splitter) = self.splitter.as_ref() {
+                let mut splitter = splitter.lock();
+                if let Some(len) = splitter.take(buf) {
+                    return Ok(len);
+                }
+                let mut header = [0u8; HEADER_LEN];
+                let overflow = splitter.overflow(buf.len());
+                // An ordinary packet lands in `buf` without a copy.
+                let parts = [
+                    libc::iovec { iov_base: header.as_mut_ptr().cast(), iov_len: HEADER_LEN },
+                    libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() },
+                    libc::iovec { iov_base: overflow.as_mut_ptr().cast(), iov_len: overflow.len() },
+                ];
+                loop {
+                    // SAFETY: the three parts are live, writable and do not overlap.
+                    let n = unsafe { libc::readv(self.fd, parts.as_ptr(), 3) };
+                    if n < 0 {
+                        let e = io::Error::last_os_error();
+                        if e.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                    let len = (n as usize).checked_sub(HEADER_LEN).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "TUN frame without header")
+                    })?;
+                    return splitter.accept(FrameHeader::decode(&header), buf, len);
+                }
+            }
             // Read into the user-provided buffer using libc::read with EINTR retry.
             loop {
                 let n = unsafe {
@@ -1395,6 +1542,9 @@ mod linux_tun {
             }
         }
         fn write(&self, buf: &[u8]) -> io::Result<usize> {
+            if self.splitter.is_some() {
+                return self.write_segments(&FrameHeader::default().encode(), buf);
+            }
             // Write the full packet using libc::write with EINTR retry.
             let mut off = 0usize;
             while off < buf.len() {
@@ -1435,7 +1585,13 @@ mod linux_tun {
 
         #[test]
         fn linux_backend_declares_nonblocking_read_contract() {
-            let tun = LinuxTun { name: Arc::from("test-tun"), fd: -1, mtu: AtomicU16::new(1500) };
+            let tun = LinuxTun {
+                name: Arc::from("test-tun"),
+                fd: -1,
+                mtu: AtomicU16::new(1500),
+                splitter: None,
+                segment_offload: false,
+            };
             assert_eq!(tun.read_contract(), TunReadContract::NonBlocking);
         }
 

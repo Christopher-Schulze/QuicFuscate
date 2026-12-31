@@ -1291,6 +1291,7 @@ pub(super) async fn process_live_server_client_datagram(
         sessions,
         fanout_queue,
         egress_wake,
+        tun_batch,
         migration_from,
         ..
     } = runtime_client;
@@ -1366,6 +1367,7 @@ pub(super) async fn process_live_server_client_datagram(
             // inside the callback (session, assigned IPs).
             if !conn.has_masque_datagram_cb() {
                 let tun_sink = Arc::clone(tun);
+                let tun_batch = Arc::clone(tun_batch);
                 let tun_fault_for_masque = Arc::clone(tun_fault);
                 let tun_notify_for_masque = Arc::clone(tun_notify);
                 let shutdown_for_masque = Arc::clone(runtime_shutdown);
@@ -1457,7 +1459,7 @@ pub(super) async fn process_live_server_client_datagram(
                             route,
                             payload,
                         );
-                        match tun_sink.write(payload) {
+                        match tun_batch.write(&tun_sink, payload) {
                             Ok(n) => {
                                 if masque_trace_enabled() {
                                     log::info!("MASQUE uplink delivered to server TUN bytes={}", n);
@@ -1560,7 +1562,7 @@ pub(super) async fn process_live_server_client_datagram(
                             route,
                             data,
                         );
-                        if let Err(error) = tun.write(data) {
+                        if let Err(error) = tun_batch.write(tun, data) {
                             // TODO-896: transient backpressure (EAGAIN/WouldBlock on a
                             // non-blocking TUN fd) is NOT a data-plane fault. The packet is
                             // already fanned out to the client socket; dropping only the TUN
