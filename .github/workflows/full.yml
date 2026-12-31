@@ -64,6 +64,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}
+          # A changed lockfile rebuilds only what it changed.
+          restore-keys: ${{ runner.os }}-full-
 
       # io_uring is a default feature, so this also runs the Linux-only io_uring suites (TODO-1004)
       # and the native x86_64 provider and persona baseline (TODO-883).
@@ -107,6 +109,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-all-${{ hashFiles('Cargo.lock', 'apps/tauri/src-tauri/Cargo.lock') }}
+          # A changed lockfile rebuilds only what it changed.
+          restore-keys: ${{ runner.os }}-all-
 
       - name: Run library tests
         shell: bash
@@ -160,6 +164,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-tunnel-${{ hashFiles('**/Cargo.lock') }}
+          # A changed lockfile rebuilds only what it changed.
+          restore-keys: ${{ runner.os }}-tunnel-
 
       - name: Install netns test dependencies
         run: sudo apt-get update && sudo apt-get install -y tcpdump
@@ -237,6 +243,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          # A changed lockfile rebuilds only what it changed.
+          restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build the client
         run: cargo build --locked --bin quicfuscate --features tun-windows

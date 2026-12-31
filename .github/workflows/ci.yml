@@ -76,6 +76,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-push-${{ hashFiles('**/Cargo.lock') }}
+          # A changed lockfile rebuilds only what it changed.
+          restore-keys: ${{ runner.os }}-push-
 
       - name: Format, Clippy and library tests
         run: |
