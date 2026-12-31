@@ -273,12 +273,21 @@ fn model_based_controllers_recover_their_rate_after_persistent_congestion() {
     for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
         for ack_every in [2, 8] {
             for round_trip in [2, 10, 40] {
-                for loss in [0.0, 10.0] {
+                for loss in [0.0, 10.0, 30.0] {
+                    // BBR2 lowers its window for every lost packet, so heavy loss is no case for it.
+                    if loss > 20.0 && algorithm == Algorithm::Bbr2 {
+                        continue;
+                    }
+                    let least = match algorithm {
+                        Algorithm::Bbr2 => 0.9,
+                        _ if loss > 20.0 => 0.8,
+                        _ => 0.95,
+                    };
                     let quiet = Phase { offered: 4_000.0, restart: true, ..steady(20.0, loss) };
                     let phases = [steady(20.0, loss), quiet, steady(20.0, loss)];
                     let busy = link(round_trip, 100.0, ack_every).run(algorithm, &phases)[2];
                     assert!(
-                    busy.used > 0.9,
+                    busy.used > least,
                     "{algorithm:?}, {round_trip} ms, {loss}% loss, ACK every {ack_every}: {busy:?}"
                 );
                 }
