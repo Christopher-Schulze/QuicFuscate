@@ -70,13 +70,7 @@ pub fn ConfigurationView() -> Element {
                 saved.set(file);
                 notify(Tone::Success, "Changes saved");
             }
-            Err(error) => {
-                if error.is_sign_in() {
-                    report_failed(&error, "")
-                } else {
-                    notify(Tone::Problem, "Failed to save configuration")
-                }
-            }
+            Err(error) => report_failed(&error, "Failed to save configuration"),
         }
         is_saving.set(false);
     };

@@ -31,31 +31,54 @@ fn section_lines<'a>(text: &'a str, section: &'a str) -> impl Iterator<Item = (u
     })
 }
 
-/// The value as plain text. A key that is written in another way, for example in an inline table, is found as well.
-pub fn read(text: &str, (section, key): Key) -> Option<String> {
-    let written = section_lines(text, section)
+fn parsed(value: &str) -> Option<Value> {
+    format!("value = {value}").parse::<Table>().ok()?.remove("value")
+}
+
+fn find(text: &str, (section, key): Key) -> Option<Value> {
+    if let Ok(document) = text.parse::<Table>() {
+        let mut table = &document;
+        for part in section.split('.') {
+            table = table.get(part)?.as_table()?;
+        }
+        return table.get(key).cloned();
+    }
+    // A file with a mistake somewhere still shows what its lines say. The last one counts.
+    let (_, value) = section_lines(text, section)
         .filter_map(|(_, line)| key_and_value(line))
         .filter(|(name, _)| *name == key)
-        .last();
-    if let Some((_, value)) = written {
-        let value = value.split('#').next().unwrap_or_default().trim();
-        let value = value.strip_prefix('"').unwrap_or(value);
-        let value = value.strip_suffix('"').unwrap_or(value).trim();
-        if !value.is_empty() {
-            return Some(value.to_owned());
-        }
-    }
-    let mut table = &text.parse::<Table>().ok()?;
-    for part in section.split('.') {
-        table = table.get(part)?.as_table()?;
-    }
-    match table.get(key)? {
-        Value::String(value) => Some(value.clone()).filter(|value| !value.is_empty()),
+        .last()?;
+    parsed(value)
+        .or_else(|| Some(Value::String(value.split('#').next()?.trim().trim_matches('"').into())))
+}
+
+/// The value as plain text, or nothing for a list, a table and an empty text.
+pub fn read(text: &str, key: Key) -> Option<String> {
+    match find(text, key)? {
+        Value::String(value) => Some(value).filter(|value| !value.trim().is_empty()),
         Value::Boolean(value) => Some(value.to_string()),
         Value::Integer(value) => Some(value.to_string()),
         Value::Float(value) => Some(value.to_string()),
         Value::Array(_) | Value::Table(_) | Value::Datetime(_) => None,
     }
+}
+
+/// How many lines a value takes, and the comment behind it. A list may go over several lines.
+fn extent(lines: &[String]) -> (usize, &str) {
+    for count in 1..=lines.len() {
+        let (before, last) = (&lines[..count - 1], lines[count - 1].as_str());
+        let ends = last.match_indices('#').map(|(at, _)| at).chain([last.len()]);
+        for end in ends {
+            let mut value = before.join("\n");
+            value.push('\n');
+            value.push_str(&last[..end]);
+            if value.trim_start().parse::<Table>().is_ok() {
+                return (count, last[end..].trim_end());
+            }
+        }
+    }
+    let first = lines.first().map_or("", String::as_str);
+    (1, first.find('#').map_or("", |at| first[at..].trim_end()))
 }
 
 /// The text with one value replaced or added. `value` is written as TOML. Returns nothing when the value would not have
@@ -66,10 +89,11 @@ pub fn write(text: &str, key: Key, value: &str) -> Option<String> {
     let present = section_lines(text, section)
         .filter(|(_, line)| key_and_value(line).is_some_and(|(each, _)| each == name))
         .last();
-    if let Some((number, line)) = present {
-        let comment =
-            line.find('#').map(|at| format!(" {}", line[at..].trim_end())).unwrap_or_default();
-        lines[number] = format!("{name} = {value}{comment}");
+    if let Some((number, _)) = present {
+        let (count, comment) = extent(&lines[number..]);
+        let space = if comment.is_empty() { "" } else { " " };
+        let line = format!("{name} = {value}{space}{comment}");
+        lines.splice(number..number + count, [line]);
     } else if let Some(headline) = lines.iter().position(|line| section_name(line) == Some(section))
     {
         let next = lines[headline + 1..].iter().position(|line| section_name(line).is_some());
@@ -82,15 +106,14 @@ pub fn write(text: &str, key: Key, value: &str) -> Option<String> {
         lines.extend([format!("[{section}]"), format!("{name} = {value}")]);
     }
     let changed = lines.join("\n");
-    let expected = value.trim().trim_matches(['"', '\'']);
-    let is_right = read(&changed, key).unwrap_or_default() == expected;
+    let is_right = find(&changed, key) == parsed(value);
     let breaks = text.parse::<Table>().is_ok() && changed.parse::<Table>().is_err();
     (is_right && !breaks).then_some(changed)
 }
 
-/// Quotes a text for a TOML file.
+/// Quotes a text for a TOML file, which knows every escape of JSON.
 pub fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    serde_json::Value::from(text).to_string()
 }
 
 /// Files of very old versions contain `\n` as two characters instead of line breaks.
@@ -114,31 +137,27 @@ const COVER_TARGETS: Key = ("stealth", "reality_cover_targets");
 /// The name of the same list in old files.
 const OLD_COVER_TARGETS: Key = ("stealth", "fronting_domains");
 
-/// The cover targets as text with commas.
+/// The cover targets as text with commas. The server uses both lists together, the new one first.
 pub fn cover_targets(text: &str) -> String {
-    for key in [COVER_TARGETS, OLD_COVER_TARGETS] {
-        let list = read(text, key).and_then(|list| format!("list = {list}").parse::<Table>().ok());
-        let names: Vec<_> = list
-            .iter()
-            .filter_map(|table| table.get("list")?.as_array())
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .collect();
-        if !names.is_empty() {
-            return names.join(", ");
-        }
-    }
-    String::new()
+    let lists = [COVER_TARGETS, OLD_COVER_TARGETS].map(|key| find(text, key));
+    let names: Vec<_> = lists
+        .iter()
+        .flatten()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.join(", ")
 }
 
 pub fn write_cover_targets(text: &str, targets: &str) -> Option<String> {
     let names: Vec<_> =
         targets.split(',').map(str::trim).filter(|name| !name.is_empty()).map(quoted).collect();
     let changed = write(text, COVER_TARGETS, &format!("[{}]", names.join(", ")))?;
-    if read(&changed, OLD_COVER_TARGETS).is_some() {
-        // Otherwise the old list would win over the new one.
+    if find(&changed, OLD_COVER_TARGETS).is_some() {
+        // Otherwise the server would add the old list to the new one.
         write(&changed, OLD_COVER_TARGETS, "[]")
     } else {
         Some(changed)
@@ -183,6 +202,53 @@ mod tests {
         assert_eq!(cover_targets(&new), "c.example, d.example:443");
         assert!(new.contains("fronting_domains = []"), "{new}");
         assert_eq!(cover_targets(&write_cover_targets(&new, "").unwrap_or_default()), "");
+    }
+
+    #[test]
+    fn a_list_over_several_lines_is_shown_and_replaced_as_a_whole() {
+        let file = "[stealth]\nreality_cover_targets = [\n  \"a.example\", # first ]\n  \"b.example\",\n] # both\nmode = \"dynamic\"\n";
+        assert_eq!(cover_targets(file), "a.example, b.example");
+        assert_eq!(
+            write_cover_targets(file, "c.example").as_deref(),
+            Some("[stealth]\nreality_cover_targets = [\"c.example\"] # both\nmode = \"dynamic\"\n")
+        );
+    }
+
+    #[test]
+    fn both_lists_are_shown_because_the_server_uses_both() {
+        let file = "[stealth]\nreality_cover_targets = [\"new.example\"]\nfronting_domains = [\"old.example\"]\n";
+        assert_eq!(cover_targets(file), "new.example, old.example");
+        let changed = write_cover_targets(file, "new.example, old.example").unwrap_or_default();
+        assert_eq!(cover_targets(&changed), "new.example, old.example");
+    }
+
+    #[test]
+    fn whatever_is_typed_is_saved_exactly_or_not_at_all() {
+        let file = "# mine\n[stealth]\nmode = \"dynamic\" # keep # this\n";
+        for typed in [
+            "a\\b.example",
+            "quote\".example",
+            "hash#.example",
+            "tab\t.example",
+            "line\nbreak.example",
+            "bell\u{7}.example",
+            "b\u{fc}cher.example",
+            "[2001:db8::1]:443",
+            "same.example, same.example",
+        ] {
+            let changed = write_cover_targets(file, typed).unwrap_or_default();
+            assert_eq!(cover_targets(&changed), typed, "{changed}");
+            assert!(changed.starts_with(file), "{changed}");
+            assert_eq!(write_cover_targets(&changed, typed).as_deref(), Some(changed.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_mistake_shows_what_its_lines_say() {
+        let twice = "[transport]\nmtu = 1400\nmtu = 1500 # last\ncc_algorithm = \"reno\n";
+        assert_eq!(read(twice, MTU).as_deref(), Some("1500"));
+        assert_eq!(read(twice, ("transport", "cc_algorithm")).as_deref(), Some("reno"));
+        assert_eq!(cover_targets("[stealth]\nreality_cover_targets = [\"a.example\", 7"), "");
     }
 
     #[test]

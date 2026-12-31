@@ -545,8 +545,8 @@ fn is_valid_cover_target(target: &str) -> bool {
     }
     let host = host.trim_matches(|c| c == '[' || c == ']');
     !host.is_empty()
-        && !host.chars().any(char::is_whitespace)
-        && !host.contains(['/', '?', '#', '@'])
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !host.contains(['/', '?', '#', '@', '"', '\'', '\\', ','])
 }
 
 #[cfg(test)]
@@ -601,6 +601,12 @@ mod tests {
         assert!(config.validate().is_err());
         config.reality_cover_targets = vec![":443".to_string()];
         assert!(config.validate().is_err());
+        for never_a_host in
+            ["a\".example", "a'.example", "a\\b.example", "a.example,b.example", "a\u{7}.example"]
+        {
+            config.reality_cover_targets = vec![never_a_host.to_string()];
+            assert!(config.validate().is_err(), "{never_a_host:?}");
+        }
     }
 
     // TODO-1059: `mode = "dynamic"` freezes one wire image at connect. The

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { startServer, temporaryDirectory } from "../../tooling/product.js";
+import { startServer, temporaryDirectory, waitFor } from "../../tooling/product.js";
 import { REPO_ROOT } from "../../tooling/repo.js";
 
 /** @type {typeof import("playwright-core")} */
@@ -31,7 +31,7 @@ beforeAll(async () => {
   browser = await chromium.launch({ channel: "chromium" });
   page = await browser.newPage({ viewport: { width: 900, height: 937 } });
   page.on("pageerror", (error) => problems.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error" && !/status of 40[134]/.test(message.text())) problems.push(message.text()); });
+  page.on("console", (message) => { if (message.type() === "error" && !/status of 40[0134]/.test(message.text())) problems.push(message.text()); });
   await page.goto(server.admin.origin);
 });
 
@@ -82,14 +82,37 @@ test("a changed setting reaches the configuration file and nothing else in it ch
   await button("Stealth preset").click();
   await page.getByRole("option", { name: "Stealth MAX", exact: true }).click();
   await button("Save").click();
-  await page.waitForFunction(() => /** @type {HTMLButtonElement} */ ([...document.querySelectorAll("main button")].find((each) => each.textContent?.includes("Save"))).disabled);
-  expect(saved()).toContain('mode = "Stealth MAX"');
+  await waitFor("the file with the mode", async () => saved().includes('mode = "Stealth MAX"'));
 });
 
 test("a value the server refuses is not taken for saved", async () => {
   await page.getByLabel("MTU", { exact: true }).fill("99");
   expect(await button("Save").isDisabled()).toBe(true);
   await page.getByLabel("MTU", { exact: true }).fill("1300");
+});
+
+test("cover targets are saved as shown, and a wrong one changes nothing", async () => {
+  await button("Stealth preset").click();
+  await page.getByRole("option", { name: "manual", exact: true }).click();
+  const field = page.getByLabel("Cover targets", { exact: true });
+  for (const targets of ["cover.example, other.example:8443, [2001:db8::1]:443", "cover.example"]) {
+    await field.fill(targets);
+    await button("Save").click();
+    await waitFor("the file with the targets", async () => saved().includes(`reality_cover_targets = ${JSON.stringify(targets.split(", ")).replaceAll(",", ", ")}`));
+    await button("Refresh").click();
+    await page.waitForTimeout(300);
+    expect(await field.inputValue()).toBe(targets);
+  }
+  const before = saved();
+  for (const wrong of ["not a host", "cover.example:port", 'quote".example']) {
+    await field.fill(wrong);
+    await button("Save").click();
+    await toast(wrong);
+    expect(saved()).toBe(before);
+    expect(await field.inputValue()).toBe(wrong);
+    expect(await button("Save").isDisabled()).toBe(false);
+  }
+  await field.fill("cover.example");
 });
 
 test("a QKey is issued, listed and revoked", async () => {
