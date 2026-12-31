@@ -1,10 +1,12 @@
 // Cost of a release build in a real tunnel: CPU time per delivered byte, throughput and round trips under load.
 // One session per arm and run, in alternating order, so a drift of the machine meets every arm alike.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { buildExecutable } from "./bench.js";
 import { CheckFailure, UsageError } from "./errors.js";
 import { runHeavy } from "./heavy.js";
-import { SERVER_ADDRESS, TUNNEL, withNetwork } from "./netns.js";
+import { CIRCUIT_EXIT, CIRCUIT_LINKS, circuit, relayTo } from "./circuit.js";
+import { PORT, SERVER_ADDRESS, TUNNEL, withNetwork } from "./netns.js";
+import { executable } from "./product.js";
 
 /** @typedef {{ args?: string[], env?: Record<string, string> }} Arm */
 /** @typedef {{ mbits: number, client: number, server: number, median: number, p99: number }} Sample CPU in seconds per gigabyte, round trips in ms */
@@ -135,19 +137,74 @@ async function profile() {
   });
 }
 
+/** Times that a process went to sleep so far, over all of its threads. @param {number} pid */
+const sleeps = (pid) => readdirSync(`/proc/${pid}/task`).reduce((sum, thread) => sum + Number(/^voluntary_ctxt_switches:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/task/${thread}/status`, "utf8"))?.[1]), 0);
+
+/** Round trips and a burst of answers over circuits of growing length, on links without delay. */
+async function hops() {
+  /** @type {number[]} */
+  const medians = [];
+  for (const length of [1, 2, 3]) {
+    await withNetwork(async (net) => {
+      const nodes = [await net.addNode("client")];
+      for (let index = 0; index < length; index++) {
+        nodes.push(await net.addNode(`hop${index + 1}`));
+        await net.link(nodes[index], nodes[index + 1], CIRCUIT_LINKS[index]);
+      }
+      const [client, exit] = [nodes[0], nodes[length]];
+      // A server that opens a tunnel needs a way out.
+      await net.defaultRoute(exit, CIRCUIT_LINKS[length - 1]);
+      const servers = [];
+      for (const [index, node] of nodes.slice(1).entries()) {
+        const listen = `${CIRCUIT_LINKS[index].v4}.2:${PORT}`;
+        servers.push(await net.startServer(node, node === exit ? { listen } : { listen, tunnel: false, env: relayTo(CIRCUIT_LINKS[index + 1]) }));
+      }
+      const { config, tokens } = await circuit(net, client, servers);
+      const owned = client.start([executable(), "client", "--remote", `${CIRCUIT_LINKS[0].v4}.2:${PORT}`, "--config", config], tokens);
+      net.products.push({ node: client, role: "client", process: owned });
+      await net.tunnelReady(client, [`${TUNNEL.v4}.2/24`, `${TUNNEL.v6}:2/64`], [CIRCUIT_EXIT.v4], [owned, ...servers.map((server) => server.process)], 60_000);
+      await exit.serve([CIRCUIT_EXIT.v4]);
+      const { loss, medianMs, p99Ms } = await client.ping(CIRCUIT_EXIT.v4, 1000, [], 0.02);
+      const before = servers.map((server) => sleeps(server.process.child.pid));
+      const burst = await client.udp(CIRCUIT_EXIT.v4, { count: 1000, rate: 20_000, size: 300 });
+      const woken = servers.map((server, index) => sleeps(server.process.child.pid) - before[index]);
+      medians.push(medianMs);
+      console.log(`${length} hops: median ${medianMs} ms, p99 ${p99Ms} ms, lost ${loss * 100}%; burst of 1000 answers: ${burst.received} received, ${burst.reordered} out of order, ${(burst.seconds * 1000).toFixed(0)} ms, sleeps per server ${woken.join(", ")}`);
+    });
+  }
+  console.log(`added median per relay: ${medians.slice(1).map((value, index) => (value - medians[index]).toFixed(2)).join(" and ")} ms`);
+}
+
+/** How often a server without clients wakes up. */
+async function idle() {
+  for (const shards of ["1", "4"]) {
+    await withNetwork(async (net) => {
+      const { server } = await net.standard();
+      const vpn = await net.startServer(server, { env: { QUICFUSCATE_RX_SHARDS: shards } });
+      await Bun.sleep(5000);
+      const { pid } = vpn.process.child;
+      const before = sleeps(pid);
+      await Bun.sleep(20_000);
+      console.log(`${shards} shards, no client: ${((sleeps(pid) - before) / 20).toFixed(1)} wakeups per second`);
+    });
+  }
+}
+
+/** Measurements that compare no arms. @type {Record<string, () => Promise<void>>} */
+const SINGLE = { profile, hops, idle };
+
 /** @param {string[]} args */
 export async function runTunnelBenchmark(args) {
   const [comparison] = args;
-  if (args.length !== 1 || (comparison !== "profile" && !Object.hasOwn(COMPARISONS, comparison))) throw new UsageError(`Usage: bun scripts/qf.js bench tunnel <profile | ${Object.keys(COMPARISONS).join(" | ")}>`);
+  if (args.length !== 1 || (!Object.hasOwn(SINGLE, comparison) && !Object.hasOwn(COMPARISONS, comparison))) throw new UsageError(`Usage: bun scripts/qf.js bench tunnel <${[...Object.keys(SINGLE), ...Object.keys(COMPARISONS)].join(" | ")}>`);
   if (process.platform !== "linux" || process.getuid?.() !== 0) throw new CheckFailure(["UNAVAILABLE: tunnels need Linux and root for network namespaces"]);
-  // Names of functions change no instruction, but a new profile setting rebuilds everything once.
-  /** @type {Record<string, string>} */
-  const symbols = comparison === "profile" ? { CARGO_PROFILE_RELEASE_STRIP: "none", CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only" } : {};
+  // Names of functions change no instruction. The profile needs them, and a second setting would build everything twice.
+  const symbols = { CARGO_PROFILE_RELEASE_STRIP: "none", CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only" };
   const { executable } = await buildExecutable({ kind: "bin", name: "quicfuscate" }, { env: symbols });
   await runHeavy([process.execPath, import.meta.path, comparison], { env: { QF_BINARY: executable }, benchmark: true });
 }
 
 if (import.meta.main) {
-  await (process.argv[2] === "profile" ? profile() : measure(process.argv[2]));
+  await (SINGLE[process.argv[2]]?.() ?? measure(process.argv[2]));
   process.exit(0);
 }

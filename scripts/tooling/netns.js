@@ -361,7 +361,7 @@ export class Node {
     return this.probe("tcp", { host, bytes }, timeout);
   }
 
-  /** Send datagrams at a fixed rate and count the ones that come back unchanged. @param {string} host @param {{ count: number, rate?: number, size?: number }} options @returns {Promise<{ sent: number, received: number, corrupted: number, duplicates: number, loss: number, seconds: number }>} */
+  /** Send datagrams at a fixed rate and count the ones that come back unchanged. @param {string} host @param {{ count: number, rate?: number, size?: number }} options @returns {Promise<{ sent: number, received: number, corrupted: number, duplicates: number, reordered: number, loss: number, seconds: number }>} */
   udp(host, options) {
     return this.probe("udp", { host, rate: 500, size: 300, ...options }, 60_000);
   }
@@ -372,9 +372,9 @@ export class Node {
   }
 
   /** Echo requests through the tunnel, one every 100 ms. @param {string} host @param {number} [count] @param {string[]} [options] */
-  async ping(host, count = 5, options = []) {
+  async ping(host, count = 5, options = [], interval = 0.1) {
     // After the last request ping waits only two round trips. More requests give every counted one half a second to be answered.
-    return parsePing((await this.run(["ping", "-n", "-c", String(count + 5), "-i", "0.1", "-W", "3", "-I", TUN, ...options, host], { timeout: 60_000, allowFailure: true })).output, count);
+    return parsePing((await this.run(["ping", "-n", "-c", String(count + 5), "-i", String(interval), "-W", "3", "-I", TUN, ...options, host], { timeout: 60_000, allowFailure: true })).output, count);
   }
 
   /** Whether one echo request gets an answer. @param {string} host @param {string[]} [options] */
@@ -749,7 +749,7 @@ const PROBES = {
   async udp({ host, count, rate, size }) {
     /** @type {Set<number>} */
     const seen = new Set();
-    let [corrupted, duplicates] = [0, 0];
+    let [corrupted, duplicates, reordered] = [0, 0, 0];
     const started = performance.now();
     let last = started;
     // Datagrams on the way or lost. A slow host delays them, and sending on regardless would only overflow its queues.
@@ -759,7 +759,10 @@ const PROBES = {
       const sequence = data.length < 4 ? count : data.readUInt32BE();
       if (sequence >= count || !data.equals(datagram(sequence, size))) corrupted++;
       else if (seen.has(sequence)) duplicates++;
-      else seen.add(sequence);
+      else {
+        seen.add(sequence);
+        if (sequence < answered) reordered++;
+      }
       answered = Math.max(answered, sequence + 1);
     });
     for (let sent = 0; sent < count; await Bun.sleep(1)) {
@@ -771,7 +774,7 @@ const PROBES = {
     // Late repairs may still deliver something. One quiet second ends the measurement.
     const finished = performance.now();
     while (seen.size < count && performance.now() - Math.max(last, finished) < 1000) await Bun.sleep(5);
-    return { sent: count, received: seen.size, corrupted, duplicates, loss: 1 - seen.size / count, seconds: (Math.max(last, finished) - started) / 1000 };
+    return { sent: count, received: seen.size, corrupted, duplicates, reordered, loss: 1 - seen.size / count, seconds: (Math.max(last, finished) - started) / 1000 };
   },
 
   /** @param {{ host: string }} options */

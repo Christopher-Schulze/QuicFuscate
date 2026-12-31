@@ -1,67 +1,8 @@
 // A circuit over two relays: traffic of both families end to end, no hop knows more than its neighbors, no direct fallback.
 import { expect, test } from "bun:test";
-import { executable, SERVER_NAME, waitFor } from "../../tooling/product.js";
-import { INTERNET, PORT, qkeyParts, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
-
-/** Links from the client to the exit. On each one the server side is host 2. */
-const LINKS = [41, 42, 43].map((part) => ({ v4: `10.${part}.0`, v6: `2001:db8:${part}:` }));
-const EXIT = { v4: `${TUNNEL.v4}.1`, v6: `${TUNNEL.v6}:1` };
-
-/** Permission to pass traffic on to exactly one neighbor. @param {import("../../tooling/netns.js").Subnet} next */
-const relayTo = (next) => ({
-  QUICFUSCATE_MASQUE_RELAY_ENABLED: "1",
-  QUICFUSCATE_MASQUE_RELAY_ALLOW_NON_GLOBAL_TARGETS: "1",
-  QUICFUSCATE_MASQUE_RELAY_ALLOWED_HOSTS: `${next.v4}.2`,
-  QUICFUSCATE_MASQUE_RELAY_ALLOWED_CIDRS: `${next.v4}.0/24`,
-  QUICFUSCATE_MASQUE_RELAY_ALLOWED_PORTS: String(PORT),
-});
-
-/**
- * Client configuration of a circuit over these servers, and the login tokens it refers to.
- * @param {import("../../tooling/netns.js").Network} net @param {import("../../tooling/netns.js").Node} client
- * @param {import("../../tooling/netns.js").TunnelServer[]} servers @param {string} [exitName] name that the certificate of the exit must have
- */
-async function circuit(net, client, servers, exitName = SERVER_NAME) {
-  /** @type {Record<string, string>} */
-  const tokens = {};
-  let hops = "";
-  for (const [index, server] of servers.entries()) {
-    const { id, token } = qkeyParts(await server.issueQKey());
-    tokens[`QF_HOP_${index}`] = token;
-    hops += `
-[[circuit.hops]]
-label = "${server.node.name}"
-endpoint = "${LINKS[index].v4}.2:${PORT}"
-sni = "${server === servers.at(-1) ? exitName : SERVER_NAME}"
-verify_peer = true
-ca_file = "${net.path("ca.crt")}"
-qkey_id = "${id}"
-qkey_token_ref = "env:QF_HOP_${index}"
-role = "${server === servers.at(-1) ? "exit" : "relay"}"
-connect_timeout_ms = 30000
-`;
-  }
-  const config = client.write("circuit.toml", `[engine]
-mode = "client"
-
-[interface]
-type = "tun"
-tun_name = "${TUN}"
-dns_servers = ["${EXIT.v4}"]
-
-[stealth]
-enable_doh = false
-
-[security]
-kill_switch = true
-
-[circuit]
-max_hops = ${servers.length}
-max_parallel_circuits = 2
-allow_single_hop_fallback = false
-${hops}`);
-  return { config, tokens };
-}
+import { CIRCUIT_EXIT as EXIT, CIRCUIT_LINKS as LINKS, circuit, relayTo } from "../../tooling/circuit.js";
+import { executable, waitFor } from "../../tooling/product.js";
+import { INTERNET, PORT, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 test("a three-hop circuit carries traffic, hides both ends and fails closed", () => withNetwork(async (net) => {
   const client = await net.addNode("client");
