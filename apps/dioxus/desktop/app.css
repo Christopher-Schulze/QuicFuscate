@@ -1,7 +1,7 @@
 @import "tailwindcss" source(none);
 @source "./src";
 @source "../shared/src";
-@import "../../../packages/theme/index.css";
+@import "../shared/theme/index.css";
 @import "../shared/components.css";
 
 /* How much a button steps back that cannot be used now */

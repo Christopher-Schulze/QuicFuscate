@@ -212,9 +212,9 @@ Development focuses on hardening and operational validation across all runtime s
 
 ### Surface Maturity
 - **Protocol core (`src/`)**: production runtime under active hardening and validation.
-- **Desktop app (`apps/svelte-desktop` + `apps/tauri/src-tauri`)**: Svelte 5 desktop UI with native Tauri runtime bridge. Under active development with test-driven validation.
-- **Web admin (`apps/svelte-admin`)**: Svelte 5 admin and control panel with unit and end-to-end test coverage. Under active development with test-driven validation.
-- **Shared packages (`packages/ui`, `packages/theme`)**: reusable Svelte 5 components and CSS tokens shared between desktop and admin UIs.
+- **Desktop app (`apps/dioxus/desktop` + `apps/tauri/src-tauri`)**: interface in Rust (Dioxus) inside a native Tauri host that runs the engine. Under active development with test-driven validation.
+- **Web admin (`apps/dioxus/admin`)**: admin and control panel in Rust (Dioxus), tested in the browser against a real server. Under active development with test-driven validation.
+- **Shared parts (`apps/dioxus/shared`, `crates/qf-ui-contracts`)**: controls and styles of both interfaces, and the message types they share with the host and the server.
 
 ### Feature Status Highlights
 - **UDP/io_uring fast path**: active
@@ -327,23 +327,15 @@ cargo build --release
 ### Web Admin UI
 
 ```bash
-cd apps/svelte-admin
-bun install
-bun run check
-bun run build
+rustup target add wasm32-unknown-unknown   # once
+bun scripts/qf.js package admin            # writes assets/web-admin/
 ```
 
 ### Desktop App
 
 ```bash
-cd apps/svelte-desktop
-bun install
-bun run check
-bun run build
-
-# Optional native bundle/signing pipeline step via the Tauri host wrapper
-cd ../tauri
-bun run tauri build
+cd apps/tauri
+bun run tauri build   # builds the interface, the host and the installer
 ```
 
 QuicFuscate works out of the box with curated browser/OS TLS profiles. rustls builds the real ClientHello.
@@ -453,7 +445,7 @@ FEC mode mapping note:
 Every push and pull request to `main` runs short Linux jobs (`.github/workflows/ci.yml`). The Rust and frontend jobs run only when their inputs changed since the last green run:
 - Tooling, always: types, versions, paths, source rules and documentation
 - Rust: format, strict Clippy and all library tests
-- Frontend: type checks and unit tests of both Svelte apps and the shared UI
+- Interfaces: both built and tested in the browser
 
 `.github/workflows/full.yml` runs everything else: all features, macOS, real VPN tunnels in network namespaces, the installed systemd service, `io_uring`, the desktop host, browser tests and bundle sizes. It starts on request, and every release needs it to pass. The macOS part runs only before a release or when it is selected (`gh workflow run full.yml -f macos=true`).
 

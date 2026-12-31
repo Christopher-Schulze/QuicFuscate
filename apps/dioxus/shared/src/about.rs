@@ -6,7 +6,7 @@ const SPECS: [(&str, &str); 6] = [
     ("Cipher", "AES-128-GCM | AEGIS-128L"),
     ("FEC", "Reed-Solomon | Fountain"),
     ("Stealth", "Real TLS | Adaptive Stealth Stack"),
-    ("UI", "Svelte 5 | Tauri [App]"),
+    ("UI", "Dioxus | Tauri [App]"),
 ];
 
 /// The card with version, building blocks and processor features.

@@ -54,7 +54,7 @@ bun scripts/qf.js test qf-fec   # one package, optionally with a test name filte
 bun scripts/qf.js test integration rt-simd-selfcheck  # a named Cargo integration target
 bun scripts/qf.js test changed-integrations HEAD_SHA # integration changes against a full commit ID
 bun scripts/qf.js test all      # workspace, extra feature targets and desktop host
-bun scripts/qf.js test frontend # type checks and unit tests of both Svelte apps and the shared UI
+bun scripts/qf.js test frontend # both interfaces in the browser
 bun scripts/qf.js lint          # formatting and strict Clippy
 ```
 Build with `cargo build`. Use `--release` only for benchmarks and releases.
@@ -93,22 +93,15 @@ When adding new functionality, integrate with the closest primary module. Avoid 
 
 ## Frontend Development
 
-The Svelte 5 frontends and shared packages use Bun as package manager and runtime:
+Both interfaces are Rust programs in `apps/dioxus/`, see [Applications](DOCUMENTATION.md#applications).
 
-- **Web Admin**: `cd apps/svelte-admin && bun install && bun run dev --port 1430`
-- **Desktop**: `cd apps/svelte-desktop && bun install && bun run dev`
-- **Shared UI**: `packages/ui` (Svelte 5 components), `packages/theme` (CSS tokens)
+- `bun scripts/qf.js dev [admin | desktop]` serves them and builds again after a change.
+- `bun scripts/qf.js test interface` runs their Rust tests, `bun scripts/qf.js test frontend` builds both and runs the browser tests. The browser tests need `bun install --frozen-lockfile` and `bunx playwright install chromium` once.
 
-Quality gates (run before PRs):
-- `bun run check` - Svelte/TS type checking per app
-- `bun run test:unit` - the canonical single-worker Vitest gate per app. It streams live output, reports a heartbeat every 60 seconds, enforces a 600-second process deadline, and verifies the full test inventory. `QF_FRONTEND_UNIT_TIMEOUT_MS` may lower the deadline for diagnostics or raise it to at most 3,600,000 ms.
-- E2E: `bunx playwright test` via configs in `apps/svelte-admin/playwright.config.ts` and `apps/svelte-desktop/playwright.config.ts`
-
-Component conventions:
-- One component per `.svelte` file, PascalCase naming
-- Shared presentational components go in `packages/ui/`
-- App-specific components in `apps/<app>/src/lib/components/`
-- Tests mirror source structure under `scripts/tests/frontend/<app>/unit/`
+Conventions:
+- One view, panel or dialog per file. Controls used by both interfaces go to `shared/`.
+- Messages and rules that the host or server shares go to `crates/qf-ui-contracts`, never into an interface.
+- Browser tests are in `scripts/tests/frontend/<web-admin | desktop>/e2e/`.
 
 
 ## Stealth Profiles & Fingerprints

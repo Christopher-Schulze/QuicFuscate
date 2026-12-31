@@ -3,7 +3,7 @@ use dioxus::web::WebEventExt;
 use wasm_bindgen::JsCast;
 use web_sys::Element as Node;
 
-/// The look of a button. All of it is in `packages/theme/buttons.css`.
+/// The look of a button. All of it is in `theme/buttons.css`.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ButtonKind {
     /// Indigo, the main action.

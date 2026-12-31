@@ -1,8 +1,8 @@
 @import "tailwindcss" source(none);
 @source "./src";
 @source "../shared/src";
-@import "../../../packages/theme/index.css";
-@import "../../../packages/theme/login.css";
+@import "../shared/theme/index.css";
+@import "../shared/theme/login.css";
 @import "../shared/components.css";
 
 /* How much a button steps back that cannot be used now. In dialogs only the login does. */

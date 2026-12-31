@@ -6,7 +6,7 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 
 /** @typedef {Map<string, string>} Sources repository path to text */
 
-const TEXT = new Set([".html", ".js", ".json", ".jsonc", ".md", ".plist", ".ps1", ".py", ".rs", ".service", ".sh", ".svelte", ".toml", ".ts", ".tsx", ".txt", ".yaml", ".yml"]);
+const TEXT = new Set([".html", ".js", ".json", ".jsonc", ".md", ".plist", ".ps1", ".py", ".rs", ".service", ".sh", ".toml", ".ts", ".tsx", ".txt", ".yaml", ".yml"]);
 const TEST_PATH = /(?:^|\/)(?:bench|benches|fixtures|tests?|tests_inline)\/|(?:^|\/)tests?(?:_[a-z]+)?\.rs$|(?:^|\/)tests?-[^/]*$|\.(?:test|pw)\.[a-z]+$/;
 
 const SECRET_TOKEN = new RegExp(

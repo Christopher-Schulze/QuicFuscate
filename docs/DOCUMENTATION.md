@@ -1145,17 +1145,24 @@ Durations, rate limits, sessions and protocol timers use a monotonic clock, so c
 
 ## Applications
 
-Both interfaces are SvelteKit single-page applications (Svelte 5, TypeScript, Vite, Tailwind CSS 4, static adapter). They share the workspace packages `ui`, `theme`, `types`, `time`, `i18n` and `error-reporting`. Error reports are sent only if `PUBLIC_SENTRY_DSN` was set at build time.
+Both interfaces are written in Rust with Dioxus Web and Tailwind CSS 4, in the Cargo workspace `apps/dioxus/`. `admin/` and `desktop/` hold the applications, `shared/` the common controls and styles. All messages to the host and to the server, and the rules both sides share, are the types of `crates/qf-ui-contracts`. Error reports are sent only if `PUBLIC_SENTRY_DSN` was set at build time.
 
-Their successor is `apps/dioxus/`, written in Rust with Dioxus Web. It is not shipped yet. Both parts have every view and dialog of the present interfaces. All messages to the host and to the server, and the rules both sides share, are the types of `crates/qf-ui-contracts`. `bun scripts/qf.js ui <admin | desktop> [release]` builds one with Cargo and pinned releases of `wasm-bindgen` and Tailwind CSS, without `node_modules`. Compare two builds with `parity capture` and `parity compare`, and test one with `e2e <admin | desktop> --build=FOLDER`. `e2e server` runs the admin interface in a browser against a real server.
+| Command | Purpose |
+|---------|---------|
+| `bun scripts/qf.js ui <admin \| desktop> [release]` | build one interface into `target/ui/<debug \| release>/`, with Cargo and pinned releases of `wasm-bindgen` and Tailwind CSS. Needs the target `wasm32-unknown-unknown` |
+| `bun scripts/qf.js dev [admin \| desktop]` | serve them locally and build again after a change |
+| `bun scripts/qf.js e2e <admin \| desktop> [--build=FOLDER]` | browser tests |
+| `bun scripts/qf.js e2e server` | the admin interface in a browser on a real server |
+| `bun scripts/qf.js parity capture`, `parity compare` | compare every state of two builds pixel by pixel |
+
+Only the browser tests need `bun install`.
 
 ### Desktop App
 
-The frontend is `apps/svelte-desktop/`. The native host is `apps/tauri/src-tauri/` (Tauri 2, Rust). It runs the QuicFuscate client engine inside the desktop process; there is no sidecar.
+The interface is `apps/dioxus/desktop/`. The native host is `apps/tauri/src-tauri/` (Tauri 2, Rust). It runs the QuicFuscate client engine inside the desktop process; there is no sidecar.
 
 ```bash
-cd apps/svelte-desktop && bun install
-cd ../tauri && bun run tauri build
+cd apps/tauri && bun run tauri build     # builds the interface first
 ```
 
 The window is fixed at 900 x 670. The app needs the same operating system rights as the CLI client to create a TUN device.
@@ -1191,7 +1198,7 @@ The window is fixed at 900 x 670. The app needs the same operating system rights
 
 #### Desktop IPC Contract
 
-The frontend talks to the host only through 14 Tauri commands:
+The interface talks to the host through 14 Tauri commands and the plugin commands in `capabilities/main.json`:
 
 | Group | Commands |
 |-------|----------|
@@ -1200,9 +1207,8 @@ The frontend talks to the host only through 14 Tauri commands:
 | State | `save_state`, `load_state` |
 | System | `detect_cpu_features`, `clipboard_read_text`, `updater_runtime_enabled` |
 
-- `tauri-specta` generates `apps/svelte-desktop/src/lib/bindings.ts` from the Rust types in debug builds. Never edit this file by hand. The root feature `specta` is off by default and enabled only by the desktop host.
-- 64-bit integers cross as JSON numbers, so the generated type is `number`, not `bigint`.
-- `ipc-contracts.ts` checks status, statistics and updater results at runtime. Malformed values are rejected, not repaired.
+- Commands, answers and events use the types of `crates/qf-ui-contracts` on both sides, so a changed field does not compile.
+- Implausible status, statistics and updater values are rejected, not repaired.
 - The app polls status every 500 ms, statistics every 900 ms and logs every 350 ms while the window is visible. Late answers from an old poll or tunnel are dropped.
 
 #### Desktop Updater
@@ -1211,7 +1217,7 @@ The updater is active only when `QUICFUSCATE_DESKTOP_UPDATER_ACTIVE` was set at 
 
 ### Web Admin Panel
 
-The frontend is `apps/svelte-admin/`. The server delivers the built files from `--admin-web-root`. Unknown paths return `index.html`, so reloading a client-side route works. For development, `bun scripts/qf.js dev admin` starts a local server and the UI on port 1430; it prints a random password.
+The interface is `apps/dioxus/admin/`. The server delivers the built files from `--admin-web-root`. Unknown paths return `index.html`, so reloading a client-side route works. For development, `bun scripts/qf.js dev admin` starts a local server and the interface on port 1430; it prints a random password.
 
 #### Admin Panel Views
 
@@ -1255,7 +1261,7 @@ JSON routes answer with `{ success, message, data }`. Missing fields are left ou
 
 Limits: 16 connections by default, excess connections are dropped without a queue; body 1 MiB (413), headers 64 KiB (431), one deadline per request (408 for a slow body, 504 for a slow operation).
 
-The UI checks every JSON answer against a schema. A wrong or missing field becomes an error message and never reaches the view.
+The interface reads every JSON answer into the type the server wrote it from. A wrong or missing field makes the whole answer invalid, and it never reaches the view. While the server does not answer, the interface shows it as offline.
 
 #### Admin Login, Session and CSRF
 
@@ -1306,7 +1312,7 @@ The logging mode in the admin panel is a second filter behind the static `[loggi
 
 #### Frontend Clock Rules
 
-- Backend timestamps are never repaired with browser time. Desktop state and all log lines use Unix milliseconds; QKey metadata uses Unix seconds. The package `time` holds separate types and one conversion between them. An invalid time is shown as unavailable, and the record stays visible. A saved desktop tunnel with an invalid creation time is skipped with an error.
+- Backend timestamps are never repaired with browser time. Desktop state and all log lines use Unix milliseconds; QKey metadata uses Unix seconds. An invalid time is shown as unavailable, and the record stays visible. A saved desktop tunnel with an invalid creation time is skipped with an error.
 - Rates use `performance.now()`. A gap over 5 seconds, a counter that goes back or a hidden page starts a new baseline with rate 0.
 
 ## Troubleshooting
@@ -3427,7 +3433,7 @@ bun scripts/qf.js help
 | Group | Commands | Purpose |
 |---|---|---|
 | Rust | `test`, `lint` | affected packages and integration targets, named selections or a whole group, formatting and strict Clippy |
-| Product | `test product`, `ui`, `e2e`, `parity`, `dev` | tests of the real server process, build of the Dioxus interface, browser tests, pixel comparison of two interface builds, local UI and server in one foreground command |
+| Product | `test product`, `ui`, `e2e`, `parity`, `dev` | tests of the real server process, build of an interface, browser tests, pixel comparison of two interface builds, local UI and server in one foreground command |
 | Checks | `check ...` | docs, paths, product source rules, dependencies, pinned versions, tooling types, frontend bundle size and the private task register |
 | Measurement | `bench`, `fuzz` | named benchmarks against a baseline of the same host; all fuzz targets over seeds and generated inputs |
 | Packages | `package ...` | admin web assets, server bundle, source archive, pinned Windows tunnel driver |
@@ -3445,7 +3451,7 @@ bun scripts/qf.js help
 
 `bun scripts/qf.js measure <command>` runs any command and reports CPU time, elapsed time and the peak memory of its whole process tree. `QF_MEASURE=1` does the same for every `qf.js` command, as in the workflows. Memory is the sum of the resident memory, sampled twice per second.
 
-The unit tests of each frontend share one jsdom window. `scripts/tests/frontend/fresh-file.ts` restores listeners, globals, the document, storage and modules before every test file.
+The browser tests of the interfaces use a host or server of their own that records every call. Rules without a browser have Rust tests beside the code, `bun scripts/qf.js test interface`.
 
 The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client processes in private network namespaces. It needs Linux and root and leaves no state on the host.
 
@@ -3453,8 +3459,8 @@ The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client p
 
 | Workflow | Trigger | Content |
 |---|---|---|
-| `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, library tests and affected integrations, and the frontend type checks and unit tests, only when their inputs changed since the last green run |
-| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, browser tests with bundle sizes, dependency and capture checks. Everything that needs macOS runs in one job, only before a release or with the input `macos` |
+| `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, library tests and affected integrations, and both interfaces with their browser tests, only when their inputs changed since the last green run |
+| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, browser tests of the release interfaces with their sizes, the admin interface on a real server, dependency and capture checks. Everything that needs macOS runs in one job, only before a release or with the input `macos` |
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |
 | `release.yml` | tag `v*`, manual | version and dependency checks, server bundles for x86_64 and ARM64, signed desktop bundles for macOS, Linux and Windows |

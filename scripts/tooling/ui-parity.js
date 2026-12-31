@@ -16,8 +16,8 @@ const CLOCK_STEP = 50;
 const APPS = { desktop: { width: 900, height: 670 }, admin: { width: 900, height: 937 } };
 
 /**
- * The Mac application shows its pages in WebKit, which blurs backgrounds under the prefixed name as well. The minifier of
- * the Svelte build keeps only that name, and Chromium would show the page without any blur.
+ * The Mac application shows its pages in WebKit, which blurs backgrounds under the prefixed name as well. Some minifiers
+ * keep only that name, and Chromium would show the page without any blur.
  * @param {string} styles
  */
 export const likeWebKit = (styles) => styles.replace(/\{[^{}]*\}/g, (rule) => {

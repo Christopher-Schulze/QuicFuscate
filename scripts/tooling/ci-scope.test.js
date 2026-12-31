@@ -51,19 +51,20 @@ test("every Cargo target selects Rust, wherever its source lives", () => {
   expect(sources.filter((path) => !selectLanes([path]).rust)).toEqual([]);
 });
 
-test("every file a frontend imports from elsewhere selects the frontends", () => {
+test("every file the interfaces take from elsewhere selects their lane", () => {
   const files = gitPaths(REPO_ROOT, ["ls-files"]);
   const tracked = new Set(files);
   const imported = new Set();
-  for (const file of files.filter((path) => /\.(?:svelte|ts|js|css|html)$/.test(path) && selectLanes([path]).frontend && !selectLanes([path]).rust)) {
+  for (const file of files.filter((path) => /\.(?:ts|js|css|html)$/.test(path) && selectLanes([path]).frontend && !selectLanes([path]).rust)) {
     for (const [, target] of readFileSync(join(REPO_ROOT, file), "utf8").matchAll(/["'(]((?:\.\.\/)+[^"'()?\s]+)["')?]/g)) {
       const path = posix.normalize(posix.join(posix.dirname(file), target));
       if (tracked.has(path)) imported.add(path);
     }
   }
+  // Files that the build copies are named by their path from the root.
+  for (const [, path] of readFileSync(join(REPO_ROOT, "scripts/tooling/ui-build.js"), "utf8").matchAll(/"([\w-]+\/[^"]+\.\w+)"/g)) if (tracked.has(path)) imported.add(path);
   expect(imported.has("assets/logo/QuicFuscate_clean.png")).toBe(true);
-  // Only the version line of Cargo.toml reaches a frontend.
-  expect([...imported].filter((path) => path !== "Cargo.toml" && !selectLanes([path]).frontend)).toEqual([]);
+  expect([...imported].filter((path) => !selectLanes([path]).frontend)).toEqual([]);
 });
 
 test("every area of the repository is assigned on purpose", () => {

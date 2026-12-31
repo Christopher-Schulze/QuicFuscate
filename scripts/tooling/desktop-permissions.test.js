@@ -17,3 +17,11 @@ test("the interface may use exactly the plugin commands it calls", () => {
   expect(permissions.toSorted()).toEqual([...new Set(needed)].toSorted());
   expect(windows).toEqual(["main"]);
 });
+
+test("the host knows every command the interface calls", () => {
+  const [, handler = ""] = /generate_handler!\[([^\]]+)\]/.exec(read("apps/tauri/src-tauri/src/main.rs")) ?? [];
+  const known = new Set(handler.split(",").map((name) => name.trim()));
+  const called = [...read("apps/dioxus/desktop/src/host.rs").matchAll(/invoke(?:::<[^(]*>)?\(\s*"([a-z_]+)"/g)].map(([, name]) => name);
+  expect(called.length).toBeGreaterThan(8);
+  expect(called.filter((name) => !known.has(name))).toEqual([]);
+});

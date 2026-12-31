@@ -10,12 +10,12 @@ Current task status and evidence ownership are canonical only in `docs/todo.md`,
 - [Root Package Modules](#root-package-modules)
 - [Workspace Crates](#workspace-crates)
 - [Binaries, Benchmarks and Examples](#binaries-benchmarks-and-examples)
-- [Applications and Shared Frontend Packages](#applications-and-shared-frontend-packages)
+- [Applications](#applications)
 - [Directory Tree](#directory-tree)
 
 ## System Overview
 
-QuicFuscate is a Cargo workspace with one product package, 31 leaf crates, two Svelte applications and a Tauri host.
+QuicFuscate is a Cargo workspace with one product package, 31 leaf crates, two interfaces in Rust and a Tauri host.
 
 ```text
  quicfuscate CLI      desktop app (Tauri)      embedded engine user
@@ -110,8 +110,8 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | 28 | Reload | SIGHUP or admin reload -> `RuntimePolicySnapshot` in `bootstrap.rs`. New connections use the new policy, existing sessions keep theirs |
 | 29 | Audit and logs | `crates/qf-audit` and `crates/qf-logging`: bounded queue, one writer thread each, flush at shutdown |
 | 30 | Telemetry | counters in `crates/qf-telemetry` and `crates/qf-instrumentation` -> `src/implementations/server/metrics/` or `crates/qf-metrics` over HTTP |
-| 31 | Desktop state | Svelte stores -> `persistence-queue.ts` -> Tauri command -> `apps/tauri/src-tauri/src/state_store.rs` |
-| 32 | Admin assets | `apps/svelte-admin` build -> `bun scripts/qf.js package admin` -> ignored `assets/web-admin/` -> `--admin-web-root` |
+| 31 | Desktop state | `apps/dioxus/desktop/src/state.rs` -> `storage.rs` -> Tauri command -> `apps/tauri/src-tauri/src/state_store.rs` |
+| 32 | Admin assets | `apps/dioxus/admin` -> `bun scripts/qf.js package admin` -> ignored `assets/web-admin/` -> `--admin-web-root` |
 
 ## Root Package Modules
 
@@ -183,16 +183,12 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 | `benches/`, `scripts/benchmarks/` | feature `benches` | Criterion benchmarks, run with `bun scripts/qf.js bench` |
 | `examples/` | see `Cargo.toml` | engine embedding and TUN factory |
 
-## Applications and Shared Frontend Packages
+## Applications
 
 | Path | Role |
 |---|---|
-| `apps/svelte-desktop/` | desktop UI (SvelteKit, static build) |
 | `apps/tauri/src-tauri/` | native host: commands, state, secrets, engine ownership; its own Cargo workspace and lockfile |
-| `apps/svelte-admin/` | web admin UI (SvelteKit, static build) |
-| `apps/dioxus/` | successor of both interfaces in Rust (Dioxus Web), its own Cargo workspace and lockfile. `admin/` and `desktop/` are complete and not shipped yet, `shared/` holds the common controls |
-| `packages/ui/`, `packages/theme/` | shared components and CSS |
-| `packages/types/`, `packages/i18n/`, `packages/time/`, `packages/error-reporting/` | shared types, locale, clock and error helpers |
+| `apps/dioxus/` | both interfaces in Rust (Dioxus Web), their own Cargo workspace and lockfile: `admin/`, `desktop/`, and `shared/` with controls, browser access and `theme/` |
 
 ## Directory Tree
 
@@ -201,9 +197,7 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 |-- .cargo/              Cargo configuration
 |-- .github/             workflows and issue templates
 |-- apps/
-|   |-- dioxus/          both interfaces in Rust, not shipped yet
-|   |-- svelte-admin/    web admin UI
-|   |-- svelte-desktop/  desktop UI
+|   |-- dioxus/          admin and desktop interface
 |   `-- tauri/           desktop host
 |-- assets/              logo; web-admin/ is generated and ignored
 |-- benches/             Criterion benchmarks
@@ -211,7 +205,6 @@ A datagram that fails before AEAD opening can go to the probe fallback (`Stealth
 |-- crates/              31 leaf crates
 |-- docs/                DOCUMENTATION.md, MAP.md, CONTRIBUTING.md
 |-- examples/            Rust examples
-|-- packages/            shared frontend packages
 |-- scripts/
 |   |-- qf.js            entry point of all developer tooling
 |   |-- tooling/         its modules and their tests
