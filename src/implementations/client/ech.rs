@@ -11,12 +11,15 @@
 //! no `ech` parameter the hop dials without ECH. The client never invents or
 //! greases an ECH configuration.
 
+use qf_dns::https_record::{build_https_query, read_https_answer, HttpsAnswer, HttpsService};
 use qf_engine_types::EngineConfig;
 use std::time::Duration;
 
 /// Bounded retry for the DoH HTTPS-record lookup — covers transient resolver
 /// or network failures at startup without delaying the dial path.
 const ECH_LOOKUP_ATTEMPTS: usize = 3;
+/// Further questions if the records are found under another name.
+const ECH_ALIAS_LOOKUPS: usize = 3;
 const ECH_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 /// Resolve the outer hop's `HTTPS` record via DoH and attach an advertised
@@ -63,49 +66,80 @@ pub async fn resolve_outer_hop_ech(config: &mut EngineConfig) {
             return;
         }
     };
-    let Some(query) = qf_dns::https_record::build_https_query(&hostname, 0) else {
-        log::warn!("ECH: outer hop name '{hostname}' is not a valid DNS name");
+    let service = match lookup_service(&hostname, &endpoint, &client).await {
+        Ok(Some(service)) => service,
+        Ok(None) => {
+            log::info!("ECH: '{hostname}' has no usable HTTPS record; dialing without ECH");
+            return;
+        }
+        Err(error) => {
+            log::info!(
+                "ECH: HTTPS record lookup for '{hostname}' failed ({error}); dialing without ECH"
+            );
+            return;
+        }
+    };
+    let Some(bytes) = service.ech_config_list else {
+        log::info!(
+            "ECH: HTTPS record for '{hostname}' carries no ech parameter; \
+             dialing without ECH"
+        );
         return;
     };
-    // A transient DoH failure at startup must not leave ECH off for the
-    // whole session when the hop actually advertises a config — bounded
-    // retry, still fail-soft: a definitive "no ech" answer is not retried
-    // and a persistent resolver outage still dials a normal ClientHello.
-    let mut response = None;
+    if let Some(target) = service.target.filter(|target| !target.eq_ignore_ascii_case(&hostname)) {
+        // The key belongs to that service. If the configured endpoint is another one, it refuses
+        // the handshake, which reveals nothing.
+        log::info!("ECH: the HTTPS record of '{hostname}' describes the service at '{target}'");
+    }
+    if let Some(hop) = outer_hop_mut(config) {
+        log::info!(
+            "ECH offered to shared outer hop '{hostname}' ({} bytes, valid for {} s)",
+            bytes.len(),
+            service.ttl
+        );
+        hop.ech_config_list = Some(bytes);
+    }
+}
+
+/// Finds the HTTPS service record of `hostname`, following aliases that lead out of a response.
+async fn lookup_service(
+    hostname: &str,
+    endpoint: &str,
+    client: &reqwest::Client,
+) -> Result<Option<HttpsService>, String> {
+    let mut name = hostname.to_string();
+    for _ in 0..=ECH_ALIAS_LOOKUPS {
+        let query = build_https_query(&name, 0).ok_or_else(|| format!("invalid name '{name}'"))?;
+        let response = resolve_with_retry(&query, endpoint, client).await?;
+        match read_https_answer(&response, &name) {
+            Ok(HttpsAnswer::Service(service)) => return Ok(Some(service)),
+            Ok(HttpsAnswer::None) => return Ok(None),
+            Ok(HttpsAnswer::Alias(target)) => name = target,
+            Err(error) => return Err(format!("rejected response for '{name}': {error}")),
+        }
+    }
+    Err("too many aliases".to_string())
+}
+
+/// A transient DoH failure at startup must not leave ECH off for the whole session when the hop
+/// actually advertises a config: bounded retry, still fail-soft. A definitive answer is not retried
+/// and a persistent resolver outage still dials a normal ClientHello.
+async fn resolve_with_retry(
+    query: &[u8],
+    endpoint: &str,
+    client: &reqwest::Client,
+) -> Result<Vec<u8>, String> {
     let mut last_error = String::new();
     for attempt in 1..=ECH_LOOKUP_ATTEMPTS {
-        match qf_dns::resolve_via_doh_with_client(&query, &endpoint, &client).await {
-            Ok(r) => {
-                response = Some(r);
-                break;
-            }
+        match qf_dns::resolve_via_doh_with_client(query, endpoint, client).await {
+            Ok(response) => return Ok(response),
             Err(error) => last_error = error.to_string(),
         }
         if attempt < ECH_LOOKUP_ATTEMPTS {
             tokio::time::sleep(ECH_LOOKUP_RETRY_DELAY).await;
         }
     }
-    let Some(response) = response else {
-        log::info!(
-            "ECH: HTTPS record lookup for '{hostname}' failed after \
-             {ECH_LOOKUP_ATTEMPTS} attempts ({last_error}); dialing without ECH"
-        );
-        return;
-    };
-    match qf_dns::https_record::extract_ech_config_list(&response) {
-        Some(bytes) => {
-            if let Some(hop) = outer_hop_mut(config) {
-                log::info!("ECH enabled for shared outer hop '{hostname}' ({} bytes)", bytes.len());
-                hop.ech_config_list = Some(bytes);
-            }
-        }
-        None => {
-            log::info!(
-                "ECH: HTTPS record for '{hostname}' carries no ech parameter; \
-                 dialing without ECH"
-            );
-        }
-    }
+    Err(format!("{last_error}, {ECH_LOOKUP_ATTEMPTS} attempts"))
 }
 
 /// Hostname for the outer hop's HTTPS record: the hop SNI is the authoritative

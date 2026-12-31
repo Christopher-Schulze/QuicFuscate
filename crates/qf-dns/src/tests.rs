@@ -1,4 +1,5 @@
 use super::*;
+use crate::https_record::{read_https_answer, HttpsAnswer, MalformedResponse};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -1094,6 +1095,152 @@ fn test_ech_param_malformed_rdata_returns_none() {
     rdata.extend_from_slice(&[0u8; 8]);
     let response = https_response("relay.example.com", Some(rdata));
     assert_eq!(crate::https_record::extract_ech_config_list(&response), None);
+}
+
+/// An uncompressed name as in an SVCB target.
+fn wire_name(name: &str) -> Vec<u8> {
+    let mut wire = Vec::new();
+    for label in name.split('.').filter(|label| !label.is_empty()) {
+        wire.push(label.len() as u8);
+        wire.extend_from_slice(label.as_bytes());
+    }
+    wire.push(0);
+    wire
+}
+
+fn service_rdata(priority: u16, target: &str, params: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut rdata = priority.to_be_bytes().to_vec();
+    rdata.extend(wire_name(target));
+    for (key, value) in params {
+        rdata.extend_from_slice(&key.to_be_bytes());
+        rdata.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        rdata.extend_from_slice(value);
+    }
+    rdata
+}
+
+/// A response with these records: owner, type, TTL and data.
+fn answer(question: &str, records: &[(&str, u16, u32, Vec<u8>)]) -> Vec<u8> {
+    let mut response = https_response(question, None);
+    response[6..8].copy_from_slice(&(records.len() as u16).to_be_bytes());
+    for (owner, kind, ttl, rdata) in records {
+        response.extend(wire_name(owner));
+        response.extend_from_slice(&kind.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&ttl.to_be_bytes());
+        response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        response.extend_from_slice(rdata);
+    }
+    response
+}
+
+const HOP: &str = "relay.example.com";
+
+fn read(records: &[(&str, u16, u32, Vec<u8>)]) -> Result<HttpsAnswer, MalformedResponse> {
+    read_https_answer(&answer(HOP, records), HOP)
+}
+
+fn ech_of(records: &[(&str, u16, u32, Vec<u8>)]) -> Option<Vec<u8>> {
+    match read(records) {
+        Ok(HttpsAnswer::Service(service)) => service.ech_config_list,
+        _ => None,
+    }
+}
+
+#[test]
+fn only_records_of_the_name_and_its_aliases_supply_a_key() {
+    let with = |priority, target: &str, ech: &[u8]| service_rdata(priority, target, &[(5, ech)]);
+    // A resolver, or somebody in between, adds a record for another name.
+    assert_eq!(read(&[("evil.example", 65, 60, with(1, "", b"evil"))]), Ok(HttpsAnswer::None));
+    let records =
+        [("evil.example", 65, 60, with(1, "", b"evil")), (HOP, 65, 60, with(9, "", b"good"))];
+    assert_eq!(ech_of(&records), Some(b"good".to_vec()));
+    // Names do not depend on the case.
+    assert_eq!(
+        ech_of(&[("Relay.EXAMPLE.com", 65, 60, with(1, "", b"good"))]),
+        Some(b"good".to_vec())
+    );
+
+    // CNAME, then AliasMode, then the service. The shortest time counts.
+    let chain = [
+        (HOP, 5, 300, wire_name("edge.example.net")),
+        ("edge.example.net", 65, 40, with(0, "pool.example.net", b"ignored")),
+        ("pool.example.net", 65, 900, with(2, "", b"good")),
+    ];
+    let Ok(HttpsAnswer::Service(service)) = read(&chain) else { panic!("{:?}", read(&chain)) };
+    assert_eq!(service.ech_config_list, Some(b"good".to_vec()));
+    assert_eq!((service.ttl, service.priority), (40, 2));
+    assert_eq!(service.target.as_deref(), Some("pool.example.net"));
+
+    // The end of the chain is missing: ask there, guess nothing.
+    assert_eq!(read(&chain[..2]), Ok(HttpsAnswer::Alias("pool.example.net".into())));
+    assert_eq!(read(&[(HOP, 65, 60, with(0, "", b""))]), Ok(HttpsAnswer::None));
+    let ring = [(HOP, 5, 60, wire_name("a.example")), ("a.example", 5, 60, wire_name(HOP))];
+    assert_eq!(read(&ring), Err(MalformedResponse("alias loop")));
+}
+
+#[test]
+fn the_preferred_record_that_this_client_understands_wins() {
+    let record =
+        |priority, params: &[(u16, &[u8])]| (HOP, 65, 60, service_rdata(priority, "", params));
+    let records = [
+        record(3, &[(1, b"\x02h3"), (5, b"third")]),
+        record(1, &[(1, b"\x02h2"), (5, b"no http/3")]),
+        // Needs a parameter from the future.
+        record(1, &[(0, &[0x12, 0x34]), (5, b"unknown"), (0x1234, b"")]),
+        record(2, &[(1, b"\x02h2\x02h3"), (3, &[0x11, 0x51]), (5, b"second")]),
+    ];
+    let Ok(HttpsAnswer::Service(service)) = read(&records) else { panic!("{:?}", read(&records)) };
+    assert_eq!(service.ech_config_list, Some(b"second".to_vec()));
+    assert_eq!((service.port, service.http3), (Some(4433), Some(true)));
+    // Better any key than a readable server name.
+    assert_eq!(ech_of(&records[1..2]), Some(b"no http/3".to_vec()));
+    assert_eq!(read(&records[2..3]), Ok(HttpsAnswer::None));
+}
+
+#[test]
+fn a_response_that_breaks_a_rule_supplies_nothing() {
+    let good = (HOP, 65, 60, service_rdata(1, "", &[(5, b"key")]));
+    assert_eq!(ech_of(std::slice::from_ref(&good)), Some(b"key".to_vec()));
+    let broken: [(&str, Vec<u8>); 12] = [
+        ("same parameter twice", service_rdata(1, "", &[(5, b"key"), (5, b"other")])),
+        ("descending parameters", service_rdata(1, "", &[(5, b"key"), (3, &[1, 1])])),
+        ("half a port", service_rdata(1, "", &[(3, &[1]), (5, b"key")])),
+        ("empty key", service_rdata(1, "", &[(5, b"")])),
+        ("empty protocol", service_rdata(1, "", &[(1, &[0]), (5, b"key")])),
+        ("long protocol", service_rdata(1, "", &[(1, b"\x09h3"), (5, b"key")])),
+        ("address of three bytes", service_rdata(1, "", &[(4, &[1, 2, 3]), (5, b"key")])),
+        ("missing mandatory", service_rdata(1, "", &[(0, &[0, 3]), (5, b"key")])),
+        ("mandatory names itself", service_rdata(1, "", &[(0, &[0, 0]), (5, b"key")])),
+        ("value for a flag", service_rdata(1, "", &[(2, b"x"), (5, b"key")])),
+        ("trailing bytes", [good.3.clone(), vec![0, 9]].concat()),
+        ("compressed target", [vec![0, 1, 0xc0, 0x0c], good.3[3..].to_vec()].concat()),
+    ];
+    for (name, rdata) in broken {
+        // A valid record in front of it does not help.
+        let records = [good.clone(), (HOP, 65, 60, rdata)];
+        assert_eq!(read(&records), Err(MalformedResponse("record")), "{name}");
+    }
+
+    let valid = answer(HOP, &[good]);
+    let changed = |change: fn(&mut Vec<u8>)| {
+        let mut response = valid.clone();
+        change(&mut response);
+        read_https_answer(&response, HOP)
+    };
+    assert_eq!(changed(|r| r[2] &= 0x7f), Err(MalformedResponse("a question, not an answer")));
+    assert_eq!(changed(|r| r[2] |= 2), Err(MalformedResponse("truncated")));
+    assert_eq!(changed(|r| r[3] |= 2), Err(MalformedResponse("the resolver reports an error")));
+    assert_eq!(changed(|r| r[3] |= 3), Ok(HttpsAnswer::None));
+    for (at, count) in [(4, 0), (4, 2), (6, 2), (6, 200)] {
+        let mut response = valid.clone();
+        response[at + 1] = count;
+        assert!(read_https_answer(&response, HOP).is_err(), "count {count} at {at}");
+    }
+    assert!(read_https_answer(&valid, "other.example.com").is_err());
+    for length in 0..valid.len() {
+        assert!(read_https_answer(&valid[..length], HOP).is_err(), "{length} bytes");
+    }
 }
 
 /// Sends one query to a plain HTTP server on this host and returns the request head.
