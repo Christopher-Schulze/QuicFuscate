@@ -7,7 +7,7 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 const SHARED = /^scripts\/(?:qf|tooling\/(?:errors|heavy|measure|repo))\.js$/;
 /** Both frontends show the version in Cargo.toml and read nothing else there. */
 const VERSION = "Cargo.toml#version";
-const FRONTEND = /^(?:apps\/svelte-(?:admin|desktop)\/|packages\/|scripts\/tests\/frontend\/|assets\/logo\/|scripts\/tooling\/(?:direct-icons|frontend)\.js$|package\.json$|bun\.lock$|Cargo\.toml#version$)/;
+const FRONTEND = /^(?:apps\/svelte-(?:admin|desktop)\/|packages\/|scripts\/tests\/frontend\/|assets\/logo\/|scripts\/tooling\/(?:direct-icons|frontend|product)\.js$|package\.json$|bun\.lock$|Cargo\.toml#version$)/;
 const RUST = /^(?:src|crates|benches|examples|config|\.cargo|apps\/dioxus)\/|^scripts\/tests\/(?:rust|fixtures|fuzz)\/|^scripts\/benchmarks\/.*\.rs$|^scripts\/tooling\/(?:ci-sources|rust)\.js$|^(?:build\.rs|Cargo\.(?:toml|toml#version|lock)|rust-toolchain\.toml|rustfmt\.toml|clippy\.toml)$/;
 /** No compiler, Rust test or frontend test reads these. The tooling lane checks them on every push. */
 const NEITHER = /^(?:docs\/|\.github\/(?:ISSUE_TEMPLATE\/|workflows\/(?!ci\.yml$))|scripts\/(?:tooling\/(?!ci-scope)|tests\/(?:tunnel|product)\/|install\/|benchmarks\/(?!.*\.rs$))|apps\/tauri\/|[^/]+\.md$|LICENSE$|\.gitignore$)/;
