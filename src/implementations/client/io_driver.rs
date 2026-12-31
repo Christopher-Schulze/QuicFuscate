@@ -370,6 +370,9 @@ pub struct IoDriver {
     /// self-deadlock.
     #[cfg(target_os = "linux")]
     flush_scratch: tokio::sync::Mutex<FlushScratch>,
+    /// Held from taking datagrams out of the connection until the socket has them. Both loops send, and a datagram that
+    /// overtakes an earlier one looks like loss to the peer.
+    send_order: tokio::sync::Mutex<()>,
     wide_batch_cpu: bool,
     #[cfg(test)]
     assignment_receive_barrier: Option<Arc<tokio::sync::Notify>>,

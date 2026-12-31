@@ -53,6 +53,7 @@ impl IoDriver {
             uring_available,
             #[cfg(target_os = "linux")]
             flush_scratch: tokio::sync::Mutex::new(FlushScratch::default()),
+            send_order: tokio::sync::Mutex::new(()),
             wide_batch_cpu,
             #[cfg(test)]
             assignment_receive_barrier: None,
@@ -247,6 +248,7 @@ impl IoDriver {
         socket: &Arc<UdpSocket>,
         out: &mut [u8],
     ) -> Result<(), EngineError> {
+        let _in_order = self.send_order.lock().await;
         // Linux: drain into the flat scratch and emit each burst with one
         // sendmmsg (falling back to sequential sends). ACK/PTO bursts no
         // longer cost one syscall per datagram.
@@ -806,6 +808,7 @@ impl IoDriver {
         socket: &Arc<UdpSocket>,
         staging: &mut UplinkStaging,
     ) -> Result<bool, EngineError> {
+        let _in_order = self.send_order.lock().await;
         let mut watermark = 0usize;
         let mut is_drained = false;
         staging.spans.clear();

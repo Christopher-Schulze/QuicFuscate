@@ -22,7 +22,8 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   await Promise.all([client.serve([CLIENT]), server.serve([SERVER])]);
   const [up, down] = [await client.tcp(SERVER, 10_000_000, 60_000), await server.tcp(CLIENT, 10_000_000, 60_000)];
   console.log(`10 MB up in ${up.seconds.toFixed(2)} s, down in ${down.seconds.toFixed(2)} s`);
-  const { loss, corrupted, duplicates, reordered } = await client.udp(SERVER, { count: 1000, rate: 1000 });
+  // Traffic of the other direction makes the second loop of the engine send at the same time.
+  const [{ loss, corrupted, duplicates, reordered }] = await Promise.all([client.udp(SERVER, { count: 3000, rate: 3000 }), server.tcp(CLIENT, 5_000_000, 60_000)]);
   expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);
 
   // A packet that the tunnel cannot carry is answered, and everything goes on.
