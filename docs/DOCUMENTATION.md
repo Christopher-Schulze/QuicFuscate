@@ -732,7 +732,7 @@ All keys, defaults and comments are in `config/quicfuscate.toml`. This table lis
 | `[fingerprint_rotation]` | Next-connection persona rotation | `fixed`, `slots`, `all`. Slots are `browser@os`, at most 64. |
 | `[fec]` | `auto` or `off`, slowest repair cadence | A separate FEC file with `[adaptive_fec]` is used by `--fec-config` and cannot be combined with `--config`. |
 | `[interface]` | TUN name, MTU, addresses, DNS, `split_tunnel` | Only `type = "tun"`. IPv6 needs an MTU of at least 1280. Address and mask or prefix belong together. |
-| `[optimization]` | Pool size, alignment, worker threads | `memory_pool_size = 0` uses 5 percent of RAM, between 16 and 64 MiB. `num_worker_threads = 0` uses the CPU count, maximum 256. |
+| `[optimization]` | Pool size, alignment, worker threads | `memory_pool_size = 0` uses 5 percent of RAM, between 16 and 64 MiB. `num_worker_threads = 0` uses the CPU count, maximum 256. The standalone client without a circuit then runs on one event loop, which saves two thread switches per event. |
 | `[anti_replay]` | 0-RTT strike register | Must stay enabled on a server with 0-RTT |
 | `[telemetry]` | Counters and export categories | Read by the standalone server only, see [Telemetry](#telemetry) |
 | `[logging]` | Level, sinks, format, rotation | `mode` is `verbose`, `normal`, `minimal` or `no-log` |
@@ -2224,6 +2224,8 @@ cc_algorithm = "bbr3"
 ```
 
 Any other value is rejected. A change through the engine applies to the next connection.
+
+A paced sender pauses after each burst. A burst holds what the rate carries in one millisecond, because the timers of the event loop have that resolution. It has at least 3 packets. `bbr2` and `bbr3` send at most 64 KiB at once, `cubic` and `reno` at most 10 packets. If a timer fires late, the sender makes up for at most one burst.
 
 A quiet application does not lower the bandwidth estimate of `bbr2` and `bbr3` and does not end their Startup. `bbr3` also keeps it under random loss. It lowers the estimate only when a queue never empties during a gain cycle or more than half of all packets are lost. After persistent congestion its window grows back to the initial window.
 

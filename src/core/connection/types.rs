@@ -119,6 +119,8 @@ pub(crate) struct OutgoingFecPacket {
 #[derive(Default)]
 pub(crate) struct OutboundPacer {
     pub(crate) next_release: Option<Instant>,
+    /// The release that the last burst waited for.
+    pub(crate) released: Option<Instant>,
     pub(crate) burst_bytes: usize,
     pub(crate) burst_last_at: Option<Instant>,
 }
@@ -135,7 +137,7 @@ impl OutboundPacer {
         if now < release {
             return true;
         }
-        self.next_release = None;
+        self.released = self.next_release.take();
         false
     }
 
@@ -172,11 +174,18 @@ impl OutboundPacer {
         let numerator = (paced_bytes as u128).saturating_mul(1_000_000_000);
         let denominator = rate_bytes_per_second as u128;
         let delay_nanos = numerator.div_ceil(denominator).max(1).min(u64::MAX as u128) as u64;
-        self.next_release = Some(now + Duration::from_nanos(delay_nanos));
+        let delay = Duration::from_nanos(delay_nanos);
+        // A late wakeup must not lower the rate. At most one burst is made up for, so a pause
+        // earns nothing.
+        let start = self.released.take().map_or(now, |released| {
+            now.checked_sub(delay).map_or(released, |earliest| released.max(earliest)).min(now)
+        });
+        self.next_release = Some(start + delay);
     }
 
     pub(crate) fn reset(&mut self) {
         self.next_release = None;
+        self.released = None;
         self.burst_bytes = 0;
         self.burst_last_at = None;
     }

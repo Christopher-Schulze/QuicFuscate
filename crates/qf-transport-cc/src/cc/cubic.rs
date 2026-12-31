@@ -11,7 +11,6 @@
 //!
 //! Reference: <https://www.rfc-editor.org/rfc/rfc9438>
 
-use core::cmp::min;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -544,7 +543,8 @@ impl CongestionController for Cubic {
     }
 
     fn send_quantum(&self) -> usize {
-        min(self.cwnd, 3 * self.mss)
+        let rate = self.raw_pacing_rate();
+        super::paced_burst(self.cwnd, self.mss, rate, super::LOSS_BASED_BURST_PACKETS * self.mss)
     }
 
     fn can_send(&self, sz: usize) -> bool {

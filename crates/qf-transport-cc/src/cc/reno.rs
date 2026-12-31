@@ -4,7 +4,6 @@
 //! congestion avoidance, multiplicative decrease to cwnd/2 on loss.
 //! Slow start doubles cwnd per RTT until ssthresh is reached.
 
-use core::cmp::min;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -165,7 +164,8 @@ impl CongestionController for Reno {
     }
 
     fn send_quantum(&self) -> usize {
-        min(self.cwnd, 3 * self.mss)
+        let rate = self.pacing_rate().unwrap_or(0);
+        super::paced_burst(self.cwnd, self.mss, rate, super::LOSS_BASED_BURST_PACKETS * self.mss)
     }
 
     fn can_send(&self, sz: usize) -> bool {

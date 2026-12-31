@@ -808,7 +808,7 @@ impl CongestionController for Bbr2 {
     }
 
     fn send_quantum(&self) -> usize {
-        min(self.cwnd, 3 * self.mss)
+        super::paced_burst(self.cwnd, self.mss, self.pacing_rate, super::PACED_BURST_MAX)
     }
 
     fn can_send(&self, sz: usize) -> bool {

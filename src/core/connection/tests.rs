@@ -1255,6 +1255,34 @@ fn outbound_pacer_releases_one_quantum_at_estimated_rate() {
 }
 
 #[test]
+fn outbound_pacer_keeps_its_rate_although_timers_are_late() {
+    const RATE: u64 = 12_500_000;
+    const BURST: usize = 12_500;
+    let start = Instant::now();
+    let mut pacer = OutboundPacer::default();
+    // The timer of the event loop only knows whole milliseconds and is 0.4 ms late.
+    let mut sent = 0usize;
+    for tick in 0..1_000u32 {
+        let now = start + Duration::from_micros(u64::from(tick) * 1_000 + 400);
+        while !pacer.is_blocked(now) {
+            pacer.record_send(now, 1_250, BURST, RATE);
+            sent += 1_250;
+        }
+    }
+    let share = sent as f64 / RATE as f64;
+    assert!((0.98..=1.02).contains(&share), "sent {share:.2} of the rate");
+
+    // A second without data allows one burst more, not a second's worth.
+    let later = start + Duration::from_secs(2);
+    let mut burst = 0usize;
+    while !pacer.is_blocked(later) {
+        pacer.record_send(later, 1_250, BURST, RATE);
+        burst += 1_250;
+    }
+    assert!((BURST..=2 * BURST).contains(&burst), "{burst} bytes at once");
+}
+
+#[test]
 fn next_send_deadline_includes_outer_pacer_release() {
     let mut connection = test_connection();
     let now = Instant::now();

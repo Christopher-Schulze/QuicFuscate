@@ -31,6 +31,20 @@ pub(crate) fn configured_min_rtt_window_with_snapshot(
 /// fast paths, or the frame arrival quantizes the rate.
 const MIN_RATE_WINDOW: Duration = Duration::from_millis(1);
 
+/// Largest burst of a paced sender, as in the BBR draft (`draft-ietf-ccwg-bbr`, send quantum).
+const PACED_BURST_MAX: usize = 64 * 1024;
+/// RFC 9002, section 7.7: a burst of a loss based controller stays within the initial window.
+const LOSS_BASED_BURST_PACKETS: usize = 10;
+
+/// Bytes that may leave at once before the sender pauses: what the rate carries in a millisecond.
+///
+/// Timers of the event loop have that resolution. A fast link with smaller bursts would wait for a
+/// timer after every few packets and never reach its rate. A slow link keeps three packets.
+fn paced_burst(cwnd: usize, mss: usize, rate: u64, limit: usize) -> usize {
+    let per_millisecond = usize::try_from(rate / 1_000).unwrap_or(usize::MAX);
+    per_millisecond.min(limit).max(3 * mss).min(cwnd)
+}
+
 /// Time over which a delivery rate is measured on a path with this minimum RTT.
 ///
 /// The bandwidth is the largest recent rate, so a short window turns every timing error into
@@ -354,3 +368,43 @@ impl CongestionController for CcImpl {
 
 #[cfg(test)]
 mod link_tests;
+
+#[cfg(test)]
+mod burst_tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_lasts_a_millisecond_within_its_limits() {
+        const MSS: usize = 1200;
+        let bbr = |rate| paced_burst(1_000_000, MSS, rate, PACED_BURST_MAX);
+        assert_eq!(bbr(0), 3 * MSS);
+        assert_eq!(bbr(3_600_000), 3 * MSS);
+        assert_eq!(bbr(12_500_000), 12_500);
+        assert_eq!(bbr(u64::MAX), PACED_BURST_MAX);
+        assert_eq!(paced_burst(2_000, MSS, u64::MAX, PACED_BURST_MAX), 2_000);
+        let cubic = paced_burst(1_000_000, MSS, u64::MAX, LOSS_BASED_BURST_PACKETS * MSS);
+        assert_eq!(cubic, 12_000);
+    }
+
+    #[test]
+    fn every_controller_sizes_its_burst_by_its_rate() {
+        let start = Instant::now();
+        let round_trip = Duration::from_millis(10);
+        for (name, mut cc) in [
+            ("reno", CcImpl::Reno(reno::Reno::new(400_000, 1200))),
+            ("cubic", CcImpl::Cubic(cubic::Cubic::new(400_000, 1200))),
+            ("bbr2", CcImpl::Bbr2(bbr2::Bbr2::new(400_000, 1200))),
+            ("bbr3", CcImpl::Bbr3(bbr3::Bbr3::new(400_000, 1200))),
+        ] {
+            for round in 0..20u32 {
+                let now = start + round_trip * round;
+                cc.on_packet_sent(u64::from(round), 250_000, now);
+                cc.on_ack(250_000, now + round_trip);
+            }
+            let rate = cc.pacing_rate().unwrap();
+            let burst = cc.send_quantum();
+            assert!(rate > 12_000_000, "{name} paces at {rate}");
+            assert!((12_000..=PACED_BURST_MAX).contains(&burst), "{name} sends {burst} at once");
+        }
+    }
+}
