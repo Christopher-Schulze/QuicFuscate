@@ -4,7 +4,7 @@ use super::*;
 
 impl Connection {
     /// Send one unreliable message in an established session. `Error::Done` if it finds no place.
-    pub(in super::super) fn send_webtransport_datagram(
+    pub fn send_webtransport_datagram(
         &mut self,
         conn: &mut Transport,
         session_id: u64,
@@ -20,7 +20,7 @@ impl Connection {
 
     /// Find the session of a received QUIC DATAGRAM. `None` if it belongs to none that is open,
     /// then the datagram is dropped or concerns another protocol.
-    pub(in super::super) fn webtransport_datagram<'a>(
+    pub fn webtransport_datagram<'a>(
         &self,
         datagram: &'a [u8],
     ) -> Result<Option<(u64, &'a [u8])>, Error> {

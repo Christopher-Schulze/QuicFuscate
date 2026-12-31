@@ -1,8 +1,6 @@
 //! WebTransport over HTTP/3 (draft-ietf-webtrans-http3-16) for both endpoints.
 //!
-//! Compiled for tests only. Product builds neither advertise, accept nor send
-//! it until negotiation and authorization are complete. A session is a
-//! CONNECT stream. Its data streams carry raw bytes after a short prefix.
+//! Off unless [`Config::set_webtransport`] offers it. A session is a CONNECT stream. Its data streams carry raw bytes after a short prefix.
 
 mod admission;
 mod datagram;
@@ -11,7 +9,7 @@ mod flow_control;
 
 use super::*;
 use crate::transport::Connection as Transport;
-pub(super) use admission::*;
+pub use ending::Closure;
 pub(super) use ending::*;
 pub(super) use flow_control::*;
 
@@ -31,8 +29,9 @@ const CONNECT_PROTOCOL: &[u8] = b"webtransport-h3";
 pub(super) const LOCAL_CREDIT: Credit =
     Credit { unidirectional_streams: 4, bidirectional_streams: 4, data_bytes: 1024 * 1024 };
 
+/// Direction of a data stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StreamKind {
+pub enum StreamKind {
     Unidirectional,
     Bidirectional,
 }
@@ -98,6 +97,8 @@ struct Session {
     capsules: Vec<u8>,
     /// Why the session ends. Without a capsule it is a regular end.
     closure: Closure,
+    /// The peer asked to finish soon.
+    draining: bool,
 }
 
 #[derive(Debug, Default)]
@@ -109,27 +110,66 @@ pub(super) struct WebTransport {
     /// Sessions that ended and that the application did not hear of yet.
     closed: VecDeque<(u64, Closure)>,
     /// What a server offers.
-    services: Vec<Service>,
+    services: Vec<WebTransportService>,
     /// Highest request whose headers arrived. A higher session ID may still follow.
     newest_request: Option<u64>,
     /// Streams of ended or refused sessions. Their remaining bytes are read and dropped.
     abandoned: HashSet<u64>,
+    /// CONNECT streams that the peer closed with a capsule and whose FIN is still missing.
+    finished_sessions: HashSet<u64>,
     /// Data streams that wait until their session is established.
     pending_streams: HashSet<u64>,
 }
 
+impl WebTransport {
+    pub(super) fn from_config(config: &Config) -> Option<Self> {
+        let services = config.webtransport()?.services.clone();
+        Some(Self { services, ..Self::default() })
+    }
+}
+
 impl Connection {
-    /// Create an HTTP/3 connection that offers WebTransport to its peer.
-    pub(super) fn with_webtransport(
-        conn: &mut Transport,
-        config: &Config,
-        services: Vec<Service>,
-    ) -> Result<Self, Error> {
-        let mut h3 = Self::new(conn, config)?;
-        h3.webtransport = Some(WebTransport { services, ..WebTransport::default() });
-        conn.enable_datagrams(4, 4);
-        h3.init_control_stream(conn)?;
-        Ok(h3)
+    /// Configuration, agreement with the peer and open sessions.
+    pub fn webtransport_state(&self) -> WebTransportState {
+        let mut open_sessions: Vec<u64> =
+            self.webtransport.as_ref().map_or_else(Vec::new, |webtransport| {
+                let open = webtransport.sessions.iter().filter(|(_, session)| session.established);
+                open.map(|(session_id, _)| *session_id).collect()
+            });
+        open_sessions.sort_unstable();
+        WebTransportState {
+            configured: self.webtransport.is_some(),
+            support: self.webtransport_support(),
+            open_sessions,
+        }
+    }
+
+    fn webtransport_support(&self) -> WebTransportSupport {
+        use WebTransportRequirement as Requirement;
+        let Some(webtransport) = self.webtransport.as_ref() else {
+            return WebTransportSupport::NotConfigured;
+        };
+        if self.peer_settings.is_none() {
+            return WebTransportSupport::WaitingForSettings;
+        }
+        let peer = &webtransport.peer;
+        let has_credit = peer.credit.unidirectional_streams > 0
+            && peer.credit.bidirectional_streams > 0
+            && peer.credit.data_bytes > 0;
+        let requirements = [
+            (peer.enabled, Requirement::WebTransport),
+            (peer.reliable_reset, Requirement::ReliableReset),
+            (peer.quic_datagram, Requirement::QuicDatagram),
+            (peer.h3_datagram, Requirement::HttpDatagram),
+            (self.is_server || peer.connect_protocol, Requirement::ExtendedConnect),
+            (has_credit, Requirement::SessionCredit),
+        ];
+        requirements
+            .into_iter()
+            .find(|(met, _)| !met)
+            .map_or(WebTransportSupport::Ready, |(_, missing)| {
+                WebTransportSupport::Missing(missing)
+            })
     }
 
     pub(super) fn append_webtransport_settings(&self, payload: &mut Vec<u8>) {
@@ -191,17 +231,7 @@ impl Connection {
     }
 
     pub(super) fn peer_supports_webtransport(&self) -> bool {
-        self.webtransport.as_ref().is_some_and(|webtransport| {
-            let peer = &webtransport.peer;
-            peer.enabled
-                && peer.reliable_reset
-                && peer.quic_datagram
-                && peer.h3_datagram
-                && (self.is_server || peer.connect_protocol)
-                && peer.credit.unidirectional_streams > 0
-                && peer.credit.bidirectional_streams > 0
-                && peer.credit.data_bytes > 0
-        })
+        self.webtransport_support() == WebTransportSupport::Ready
     }
 
     fn negotiated_webtransport(&mut self) -> Result<&mut WebTransport, Error> {
@@ -218,6 +248,7 @@ impl Connection {
             .is_some_and(|session| session.established)
     }
 
+    #[cfg(test)]
     pub(super) fn webtransport_session_pending(&self, session_id: u64) -> bool {
         self.webtransport
             .as_ref()
@@ -225,11 +256,13 @@ impl Connection {
             .is_some_and(|session| !session.established)
     }
 
+    #[cfg(test)]
     pub(super) fn webtransport_session_count(&self) -> usize {
         self.webtransport.as_ref().map_or(0, |webtransport| webtransport.sessions.len())
     }
 
     /// Bytes that count for a session: what this endpoint sent, and what its peer sent.
+    #[cfg(test)]
     pub(super) fn webtransport_data_used(&self, session_id: u64) -> Option<(u64, u64)> {
         let session = self.webtransport.as_ref()?.sessions.get(&session_id)?;
         Some((session.used_by_us.data_bytes, session.used_by_peer.data_bytes))
@@ -467,7 +500,7 @@ impl Connection {
     }
 
     /// Request a session from a peer that supports it. Nothing is sent otherwise.
-    pub(super) fn open_webtransport_session(
+    pub fn open_webtransport_session(
         &mut self,
         conn: &mut Transport,
         authority: &str,
@@ -494,7 +527,7 @@ impl Connection {
     }
 
     /// Accept a session that the client requested. It can be accepted only once.
-    pub(super) fn accept_webtransport_session(
+    pub fn accept_webtransport_session(
         &mut self,
         conn: &mut Transport,
         session_id: u64,
@@ -529,7 +562,7 @@ impl Connection {
     ///
     /// Either all of `data` is taken or nothing. `Error::Done` means that flow control or the
     /// credit of the session blocks it now, and the same call can be repeated later.
-    pub(super) fn write_webtransport_stream(
+    pub fn write_webtransport_stream(
         &mut self,
         conn: &mut Transport,
         stream_id: u64,
@@ -568,7 +601,7 @@ impl Connection {
     }
 
     /// Open a data stream in an established session and send its first bytes.
-    pub(super) fn send_webtransport_stream(
+    pub fn send_webtransport_stream(
         &mut self,
         conn: &mut Transport,
         session_id: u64,

@@ -388,13 +388,11 @@ impl Connection {
     }
 
     /// Whether the peer accepts DATAGRAM frames.
-    #[cfg(test)]
     pub(in crate::transport) fn peer_supports_datagrams(&self) -> bool {
         self.stream_limits.theirs.datagram_size > 0
     }
 
     /// Ask the peer to stop sending on a stream. What still arrives has to be read as usual.
-    #[cfg(test)]
     pub(in crate::transport) fn stop_receiving(&mut self, stream_id: u64, error_code: u64) {
         if self.streams.get(&stream_id).is_some_and(|stream| !stream.recv_done) {
             Self::queue_control_frame(
@@ -405,7 +403,6 @@ impl Connection {
     }
 
     /// Whether the peer understands RESET_STREAM_AT.
-    #[cfg(test)]
     pub(in crate::transport) fn peer_supports_reliable_reset(&self) -> bool {
         self.stream_limits.theirs.reliable_reset
     }
@@ -413,8 +410,6 @@ impl Connection {
     /// End the send half early. The first `reliable_size` bytes still arrive, everything after
     /// them may get lost. `Done` if they have not left yet, then try again after sending.
     /// Returns the final size, which leaves out what was never sent.
-    /// Only WebTransport needs it, which product builds do not offer yet.
-    #[cfg(test)]
     pub(in crate::transport) fn reset_stream_at(
         &mut self,
         stream_id: u64,

@@ -51,6 +51,10 @@ impl Session {
             WT_MAX_STREAMS_BIDI => raise(&mut granted.bidirectional_streams, streams()?),
             WT_MAX_STREAMS_UNI => raise(&mut granted.unidirectional_streams, streams()?),
             WT_STREAMS_BLOCKED_BIDI | WT_STREAMS_BLOCKED_UNI => streams().map(drop),
+            WT_DRAIN_SESSION => {
+                self.draining = true;
+                Ok(())
+            }
             WT_MAX_STREAM_DATA | WT_STREAM_DATA_BLOCKED => Err(Error::FrameUnexpected),
             // An unknown capsule is skipped (RFC 9297 section 3.2).
             _ => Ok(()),

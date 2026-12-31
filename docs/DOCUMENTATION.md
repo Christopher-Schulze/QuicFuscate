@@ -1938,6 +1938,25 @@ The flow ID of a DATAGRAM is the stream ID divided by 4.
 - Counters exist for sent and received bytes and for the type `0x00`. `quicfuscate_masque_active` shows an open tunnel.
 - If a send queue is full, the packet is retried. It does not switch to another carrier.
 
+### WebTransport
+
+The HTTP/3 library supports WebTransport after draft-ietf-webtrans-http3-16. It is off, and the VPN itself does not use it. No command line option or configuration file turns it on, and no session starts by itself.
+
+| Fact | Where |
+|---|---|
+| Configured | `Config::set_webtransport(Some(WebTransportConfig { services }))`, read with `Config::webtransport()` |
+| Agreed with the peer | `Connection::webtransport_state().support`: `NotConfigured`, `WaitingForSettings`, `Missing(requirement)` or `Ready` |
+| Really open | `Connection::webtransport_state().open_sessions` |
+
+- A server lists its resources in `services`. Each has an authority, a path, the allowed web origins and whether a client without an origin may connect. An unknown resource gets status 404, a foreign origin 403, a malformed request 400 and a fifth session 429. The application hears only of requests that passed.
+- A session needs `reset_stream_at`, QUIC and HTTP datagrams, extended CONNECT and session credit from the peer. The Chrome and Safari personas do not announce `reset_stream_at`, so a server refuses their sessions with status 400.
+- Offering WebTransport adds settings that the browser persona does not send. The fingerprint of the connection changes.
+- Limits per session: 4 streams of each kind and 1 MiB in advance. Both renew as streams end and data is read. At most 16 streams with 64 KiB each wait for a session whose request is still on its way.
+- Session bytes are application data. The stealth wire budget does not pay for them.
+- Not included: application protocol negotiation (`WT-Protocol`) and keying material exporters.
+
+Releases up to 0.6.1 had `Config::set_webtransport_enabled(bool)` and `Config::webtransport_enabled()`. Replace the first with `set_webtransport`. The second mixed the three facts above. Use `Config::webtransport()` for the configuration and `webtransport_state()` for everything else.
+
 ## Bounded N-Hop MASQUE Circuits
 
 A circuit sends the tunnel through one or more relays to an exit. Every hop is a separate QUIC connection with its own TLS, QKey, packet numbers, timers and MTU. Inner connections travel through the CONNECT-UDP flow of the hop before them.

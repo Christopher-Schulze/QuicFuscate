@@ -279,6 +279,65 @@ pub struct Config {
     qpack_max_table_capacity: u64,
     qpack_blocked_streams: u64,
     max_field_section_size: u64,
+    webtransport: Option<WebTransportConfig>,
+}
+
+/// WebTransport over HTTP/3 (draft-ietf-webtrans-http3-16). A connection without this value
+/// neither offers nor accepts it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebTransportConfig {
+    /// Resources on which a server accepts sessions. A client leaves this empty.
+    pub services: Vec<WebTransportService>,
+}
+
+/// One resource of a server that accepts WebTransport sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTransportService {
+    /// Host and optional port. `:443` is the default.
+    pub authority: String,
+    pub path: String,
+    /// Web origins that may connect, for example `https://app.example.com`.
+    pub origins: Vec<String>,
+    /// Whether a client that is no browser and sends no origin may connect.
+    pub allow_without_origin: bool,
+}
+
+/// What both peers agreed on. It comes from the settings and transport parameters of the peer,
+/// never from the own configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebTransportSupport {
+    /// This endpoint does not offer WebTransport.
+    NotConfigured,
+    /// The settings of the peer did not arrive yet.
+    WaitingForSettings,
+    /// The peer lacks something that every session needs.
+    Missing(WebTransportRequirement),
+    Ready,
+}
+
+/// Capability of the peer without which no session starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebTransportRequirement {
+    WebTransport,
+    /// Transport parameter `reset_stream_at`. The Chrome and Safari personas do not announce it.
+    ReliableReset,
+    /// Transport parameter `max_datagram_frame_size`.
+    QuicDatagram,
+    HttpDatagram,
+    /// Extended CONNECT, which only a server announces.
+    ExtendedConnect,
+    /// Room for at least one stream of each kind and some data.
+    SessionCredit,
+}
+
+/// Configuration, agreement and real sessions of one connection. They are three facts, and none
+/// of them follows from another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTransportState {
+    pub configured: bool,
+    pub support: WebTransportSupport,
+    /// IDs of the sessions that are established right now, in ascending order.
+    pub open_sessions: Vec<u64>,
 }
 
 impl Config {
@@ -290,7 +349,19 @@ impl Config {
             // 1MiB is a common safe default for max header section size.
             // The connection owner applies the protocol safety ceiling.
             max_field_section_size: 1024 * 1024,
+            webtransport: None,
         })
+    }
+
+    /// Offer WebTransport on connections with this configuration, or stop offering it.
+    pub fn set_webtransport(&mut self, webtransport: Option<WebTransportConfig>) {
+        self.webtransport = webtransport;
+    }
+
+    /// The configured WebTransport offer. It says nothing about the peer or about sessions,
+    /// for those ask the connection.
+    pub fn webtransport(&self) -> Option<&WebTransportConfig> {
+        self.webtransport.as_ref()
     }
 
     /// Set the QPACK dynamic table capacity used by the H3 connection.

@@ -7,11 +7,12 @@ use super as h3;
 mod masque;
 mod masque_classify;
 mod receive;
-#[cfg(test)]
 mod webtransport;
 
 #[cfg(test)]
 mod tests;
+
+pub use webtransport::{Closure as WebTransportClosure, StreamKind as WebTransportStreamKind};
 
 const STREAM_RECV_BUFFER_SIZE: usize = 64 * 1024;
 const MAX_QUIC_DATAGRAM_SIZE: usize = 65_535;
@@ -58,7 +59,6 @@ pub struct Connection {
     /// Largest datagram payload accepted for MASQUE dispatch; bigger entries
     /// are dropped instead of truncated.
     masque_recv_capacity: usize,
-    #[cfg(test)]
     webtransport: Option<webtransport::WebTransport>,
 }
 
@@ -188,8 +188,7 @@ impl Connection {
             stream_recv_buffer: vec![0u8; STREAM_RECV_BUFFER_SIZE],
             masque_recv_entry: None,
             masque_recv_capacity: masque_buffer_len,
-            #[cfg(test)]
-            webtransport: None,
+            webtransport: webtransport::WebTransport::from_config(config),
         })
     }
 
@@ -226,7 +225,6 @@ impl Connection {
             Self::encode_varint(SETTINGS_ENABLE_CONNECT_PROTOCOL, &mut settings_payload);
             Self::encode_varint(1, &mut settings_payload);
         }
-        #[cfg(test)]
         self.append_webtransport_settings(&mut settings_payload);
 
         let mut prologue = Vec::with_capacity(settings_payload.len() + 4);
@@ -512,7 +510,6 @@ impl Connection {
             stream.sent_bytes = stream.sent_bytes.saturating_add(sent);
             stream.fin_sent = fin;
         }
-        #[cfg(test)]
         self.settle_webtransport_session(conn, stream_id, headers)?;
         crate::optimize::telemetry::H3_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::optimize::telemetry::H3_HEADERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -581,7 +578,6 @@ impl Connection {
         let len = std::cmp::min(out.len(), st.body_buffer.len());
         out[..len].copy_from_slice(&st.body_buffer[..len]);
         st.body_buffer.drain(..len);
-        #[cfg(test)]
         self.credit_webtransport_data(stream_id, len);
         Ok(len)
     }
@@ -661,15 +657,11 @@ impl Connection {
             .iter()
             .filter_map(|(id, st)| {
                 let pending_event = self.pending_events.iter().any(|(event_id, _)| event_id == id);
-                #[cfg(test)]
                 let pending_event = pending_event
                     || self.webtransport_stream_is_pending(*id)
                     || self.webtransport_reply_is_open(*id);
-                #[cfg(test)]
                 let nothing_follows =
                     st.fin_received || self.webtransport_one_way_stream_is_sent(*id);
-                #[cfg(not(test))]
-                let nothing_follows = st.fin_received;
                 if nothing_follows && st.body_buffer.is_empty() && !pending_event {
                     Some(*id)
                 } else {
@@ -681,13 +673,11 @@ impl Connection {
             self.streams.remove(&id);
             self.finished_streams.remove(&id);
             self.masque_flow.remove(&id);
-            #[cfg(test)]
             self.forget_webtransport_stream(id);
             if self.peer_request_stream_id == Some(id) {
                 self.peer_request_stream_id = None;
             }
         }
-        #[cfg(test)]
         self.send_webtransport_credit(conn);
         self.pending_events.pop_front().map(Some).ok_or(Error::Done)
     }

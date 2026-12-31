@@ -1,10 +1,14 @@
 use super::super::webtransport::*;
 use super::*;
 use crate::transport::connection::{bench_paired_1rtt_connections, BenchConnectionPair};
+use crate::transport::h3::{
+    WebTransportClosure, WebTransportConfig, WebTransportRequirement, WebTransportService,
+    WebTransportState, WebTransportSupport,
+};
 use crate::transport::Connection as Transport;
 
-fn service() -> Service {
-    Service {
+fn service() -> WebTransportService {
+    WebTransportService {
         authority: "vpn.example.com".into(),
         path: "/assets/wt/session".into(),
         origins: vec!["https://vpn.example.com".into(), "https://app.example.com".into()],
@@ -35,9 +39,14 @@ impl Pair {
         client.allow_reliable_reset_for_test();
         server.allow_reliable_reset_for_test();
         let config = must_succeed(Config::new());
+        let mut offer = config.clone();
+        offer.set_webtransport(Some(WebTransportConfig { services: vec![service()] }));
         let endpoint = |transport: &mut Transport, offers: bool| {
             must_succeed(if offers {
-                Connection::with_webtransport(transport, &config, vec![service()])
+                {
+                    transport.enable_datagrams(4, 4);
+                    Connection::with_transport(transport, &offer)
+                }
             } else {
                 Connection::with_transport(transport, &config)
             })
@@ -318,8 +327,9 @@ fn every_missing_capability_of_the_peer_prevents_a_session() {
 #[test]
 fn webtransport_cover_session_requires_negotiated_peer_settings() {
     let mut conn = make_conn();
-    let config = must_succeed(Config::new());
-    let mut h3 = must_succeed(Connection::with_webtransport(&mut conn, &config, vec![]));
+    let mut config = must_succeed(Config::new());
+    config.set_webtransport(Some(WebTransportConfig::default()));
+    let mut h3 = must_succeed(Connection::with_transport(&mut conn, &config));
     let next_stream_id = h3.next_stream_id;
     assert!(matches!(
         h3.open_webtransport_session(&mut conn, "vpn.example.com", "/assets/wt/session", None),
@@ -798,7 +808,7 @@ fn application_errors_skip_the_reserved_code_points() {
         (u32::MAX, 0x52e5_ac98_3162),
     ] {
         assert_eq!(application_error_to_http3(application), http3);
-        assert_eq!(application_error_from_http3(http3), Some(application));
+        assert_eq!(Connection::webtransport_error_code(http3), Some(application));
     }
     for other in [0x52e4_a40f_a8f9, 0x52e4_a40f_a8da, 0x52e5_ac98_3163, WT_SESSION_GONE] {
         assert_eq!(application_error_from_http3(other), None);
@@ -1091,5 +1101,90 @@ fn datagrams_reach_their_own_session_only() {
     assert_eq!(must_succeed(pair.server_h3.webtransport_datagram(&varints(&[other / 4]))), None);
     for broken in [&[][..], &[0xC0], &varints(&[1 << 60])] {
         assert!(pair.server_h3.webtransport_datagram(broken).is_err());
+    }
+}
+
+/// Configured, agreed and open are three different facts.
+#[test]
+fn the_state_separates_configuration_agreement_and_sessions() {
+    let state = |configured, support, open_sessions: &[u64]| WebTransportState {
+        configured,
+        support,
+        open_sessions: open_sessions.to_vec(),
+    };
+    use WebTransportSupport::*;
+    let mut config = must_succeed(Config::new());
+    assert_eq!(config.webtransport(), None, "off by default");
+    let mut alone = make_conn();
+    let h3 = must_succeed(Connection::with_transport(&mut alone, &config));
+    assert_eq!(h3.webtransport_state(), state(false, NotConfigured, &[]));
+    config.set_webtransport(Some(WebTransportConfig::default()));
+    let mut alone = make_conn();
+    let h3 = must_succeed(Connection::with_transport(&mut alone, &config));
+    assert_eq!(h3.webtransport_state(), state(true, WaitingForSettings, &[]));
+
+    // The peer does not offer it, or lacks a transport parameter.
+    let pair = Pair::new(true, false);
+    let lacking = Missing(WebTransportRequirement::WebTransport);
+    assert_eq!(pair.client_h3.webtransport_state(), state(true, lacking, &[]));
+    assert_eq!(pair.server_h3.webtransport_state(), state(false, NotConfigured, &[]));
+
+    let mut pair = Pair::new(true, true);
+    assert_eq!(pair.client_h3.webtransport_state(), state(true, Ready, &[]));
+    let first = pair.request_session();
+    assert_eq!(pair.client_h3.webtransport_state(), state(true, Ready, &[]), "only requested");
+    pair.accept_session(first);
+    let second = pair.request_session();
+    pair.accept_session(second);
+    for side in [Side::Client, Side::Server] {
+        assert_eq!(pair.h3(side).webtransport_state(), state(true, Ready, &[first, second]));
+    }
+    let closure = WebTransportClosure::default();
+    must_succeed(pair.client_h3.close_webtransport_session(&mut pair.client, first, &closure));
+    pair.exchange();
+    for side in [Side::Client, Side::Server] {
+        assert_eq!(pair.h3(side).webtransport_state(), state(true, Ready, &[second]));
+    }
+}
+
+#[test]
+fn draining_is_only_a_request_to_finish() {
+    let (mut pair, session_id) = Pair::with_session();
+    assert!(!pair.client_h3.webtransport_session_is_draining(session_id));
+    must_succeed(pair.server_h3.drain_webtransport_session(&mut pair.server, session_id));
+    assert!(pair.exchange().is_empty());
+    assert!(pair.client_h3.webtransport_session_is_draining(session_id));
+    let stream_id = pair.send(Side::Client, session_id, StreamKind::Unidirectional, b"on");
+    pair.exchange();
+    assert_eq!(pair.body(Side::Server, stream_id), b"on");
+}
+
+#[test]
+fn data_after_a_close_is_a_malformed_message() {
+    for together in [true, false] {
+        let (mut pair, session_id) = Pair::with_session();
+        let close = Connection::encode_capsule(WT_CLOSE_SESSION, &[0, 0, 0, 5]);
+        let frame = |body: &[u8]| {
+            let mut frame = varints(&[0, body.len() as u64]);
+            frame.extend_from_slice(body);
+            frame
+        };
+        if together {
+            pair.send_raw(session_id, &[&frame(&close), &frame(b"more")], false);
+        } else {
+            pair.send_raw(session_id, &[&frame(&close)], false);
+            pair.exchange();
+            pair.send_raw(session_id, &[&frame(b"more")], false);
+        }
+        let events = pair.exchange();
+        assert!(events.iter().all(|(side, _, _)| *side == Side::Client), "{events:?}");
+        let closed = pair.server_h3.next_closed_webtransport_session();
+        assert_eq!(closed.map(|(_, closure)| closure.code), Some(5));
+        // The client was asked to stop with the right code and reset its half.
+        assert!(pair.client.stream_send(session_id, b"x", false).is_err());
+        assert!(!pair.server_h3.streams.contains_key(&session_id));
+        // The connection still works.
+        let next = pair.request_session();
+        pair.accept_session(next);
     }
 }

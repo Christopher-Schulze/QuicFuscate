@@ -3,6 +3,7 @@
 use super::*;
 
 pub(in super::super) const WT_CLOSE_SESSION: u64 = 0x2843;
+pub(super) const WT_DRAIN_SESSION: u64 = 0x78ae;
 /// A malformed message, here a capsule (RFC 9114 section 8.1).
 pub(in super::super) const H3_MESSAGE_ERROR: u64 = 0x10e;
 const FIRST_APPLICATION_ERROR: u64 = 0x52e4_a40f_a8db;
@@ -11,9 +12,10 @@ const MAX_REASON_LEN: usize = 1024;
 
 /// Why a session ended, in the words of the application.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(in super::super) struct Closure {
-    pub(in super::super) code: u32,
-    pub(in super::super) reason: String,
+pub struct Closure {
+    pub code: u32,
+    /// At most 1024 bytes reach the peer.
+    pub reason: String,
 }
 
 impl Closure {
@@ -62,7 +64,7 @@ pub(super) fn webtransport_header_len(session_id: u64) -> u64 {
 impl Connection {
     /// Stop sending on a data stream. The peer still learns which session it belonged to.
     /// `Error::Done` if the start of the stream has not left yet.
-    pub(in super::super) fn reset_webtransport_stream(
+    pub fn reset_webtransport_stream(
         &mut self,
         conn: &mut Transport,
         stream_id: u64,
@@ -92,8 +94,14 @@ impl Connection {
         Ok(())
     }
 
+    /// Application error behind the code of an [`Event::Reset`] on a data stream. `None` if the
+    /// peer did not reset it on behalf of its application.
+    pub fn webtransport_error_code(http3_code: u64) -> Option<u32> {
+        application_error_from_http3(http3_code)
+    }
+
     /// End an established session and tell the peer why.
-    pub(in super::super) fn close_webtransport_session(
+    pub fn close_webtransport_session(
         &mut self,
         conn: &mut Transport,
         session_id: u64,
@@ -127,11 +135,62 @@ impl Connection {
         self.reset_webtransport_streams_of(conn, session_id)?;
         conn.stream_send(session_id, &[], true).map_err(|_| Error::InternalError)?;
         self.forget_webtransport_stream(session_id);
+        self.streams.remove(&session_id);
+        if let Some(webtransport) = self.webtransport.as_mut() {
+            webtransport.finished_sessions.insert(session_id);
+        }
         Ok(())
     }
 
+    /// Whether these bytes follow the end of a session. More than its FIN is an error.
+    pub(in super::super) fn check_finished_webtransport_session(
+        &mut self,
+        conn: &mut Transport,
+        session_id: u64,
+        bytes: usize,
+        fin: bool,
+    ) -> bool {
+        let Some(webtransport) = self.webtransport.as_mut() else {
+            return false;
+        };
+        if !webtransport.finished_sessions.contains(&session_id) {
+            return false;
+        }
+        if fin || bytes > 0 {
+            webtransport.finished_sessions.remove(&session_id);
+        }
+        if bytes > 0 {
+            conn.stop_receiving(session_id, H3_MESSAGE_ERROR);
+            if !fin {
+                webtransport.abandoned.insert(session_id);
+            }
+        }
+        true
+    }
+
+    /// Ask the peer to finish an established session soon. Both sides may go on using it.
+    pub fn drain_webtransport_session(
+        &mut self,
+        conn: &mut Transport,
+        session_id: u64,
+    ) -> Result<(), Error> {
+        if !self.webtransport_session_established(session_id) {
+            return Err(Error::IdError);
+        }
+        let capsule = Self::encode_capsule(WT_DRAIN_SESSION, &[]);
+        self.send_body(conn, session_id, &capsule, false).map(drop)
+    }
+
+    /// Whether the peer asked to finish this session.
+    pub fn webtransport_session_is_draining(&self, session_id: u64) -> bool {
+        self.webtransport
+            .as_ref()
+            .and_then(|webtransport| webtransport.sessions.get(&session_id))
+            .is_some_and(|session| session.draining || self.goaway_received)
+    }
+
     /// Next session that the peer ended, and why.
-    pub(in super::super) fn next_closed_webtransport_session(&mut self) -> Option<(u64, Closure)> {
+    pub fn next_closed_webtransport_session(&mut self) -> Option<(u64, Closure)> {
         self.webtransport.as_mut()?.closed.pop_front()
     }
 }

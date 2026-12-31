@@ -13,16 +13,13 @@ impl Connection {
                 return Err(Error::ClosedCriticalStream);
             }
             self.decoder.cancel_stream(stream_id)?;
-            #[cfg(test)]
             if self.drop_abandoned_webtransport_data(stream_id, true) {
                 continue;
             }
-            #[cfg(test)]
             self.settle_reset_webtransport_stream(conn, stream_id, _final_size)?;
             self.streams.remove(&stream_id);
             self.finished_streams.remove(&stream_id);
             self.masque_flow.remove(&stream_id);
-            #[cfg(test)]
             self.forget_webtransport_stream(stream_id);
             if self.peer_request_stream_id == Some(stream_id) {
                 self.peer_request_stream_id = None;

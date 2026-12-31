@@ -8,17 +8,6 @@ pub(in super::super) const WT_BUFFERED_STREAM_REJECTED: u64 = 0x3994_bd84;
 /// Most that one stream may send ahead of its session.
 const MAX_EARLY_BYTES: usize = 64 * 1024;
 
-/// One resource of a server that accepts sessions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in super::super) struct Service {
-    pub(in super::super) authority: String,
-    pub(in super::super) path: String,
-    /// Web origins that may connect, for example `https://app.example.com`.
-    pub(in super::super) origins: Vec<String>,
-    /// Whether a client that is no browser and sends no origin may connect.
-    pub(in super::super) allow_without_origin: bool,
-}
-
 /// `:443` is the default of https and names the same authority.
 fn same_authority(left: &[u8], right: &[u8]) -> bool {
     let plain = |authority: &[u8]| -> Vec<u8> {

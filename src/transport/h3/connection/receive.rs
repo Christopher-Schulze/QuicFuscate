@@ -163,11 +163,11 @@ impl Connection {
             return Ok(());
         }
         let received = &recv_buffer[..len];
-        #[cfg(test)]
-        if self.drop_abandoned_webtransport_data(stream_id, fin) {
+        if self.drop_abandoned_webtransport_data(stream_id, fin)
+            || self.check_finished_webtransport_session(conn, stream_id, len, fin)
+        {
             return Ok(());
         }
-        #[cfg(test)]
         if self.webtransport_session_of(stream_id).is_some() {
             return self.receive_webtransport_data(conn, stream_id, received, fin);
         }
@@ -241,7 +241,6 @@ impl Connection {
             std::mem::take(&mut stream.frame_buffer)
         };
 
-        #[cfg(test)]
         if self.streams.get(&stream_id).is_some_and(|stream| {
             matches!(stream._stream_type, StreamType::Unidirectional | StreamType::Bidirectional)
         }) && self.claim_webtransport_stream(conn, stream_id, &buffered, fin)?
@@ -353,7 +352,6 @@ impl Connection {
                 .get(&stream_id)
                 .map(|stream| stream.receive_message_state)
                 .ok_or(Error::IdError)?;
-            #[cfg(test)]
             if self.webtransport.is_some() && frame_type == webtransport::BIDIRECTIONAL_SIGNAL {
                 return Err(Error::FrameError);
             }
@@ -372,13 +370,16 @@ impl Connection {
                         .get(&stream_id)
                         .map(|st| matches!(st._stream_type, StreamType::Masque))
                         .unwrap_or(false);
-                    #[cfg(test)]
                     let is_session =
                         self.receive_webtransport_capsules(conn, stream_id, frame_data)?;
-                    #[cfg(not(test))]
-                    let is_session = false;
                     if is_session {
                         // The capsules are no body and concern nobody outside.
+                        if !self.streams.contains_key(&stream_id) {
+                            // They closed the session.
+                            let rest = buffered.len() - body_end;
+                            self.check_finished_webtransport_session(conn, stream_id, rest, fin);
+                            return Ok(());
+                        }
                     } else if is_masque {
                         let events = {
                             let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
@@ -416,7 +417,6 @@ impl Connection {
                         }
                     };
                     self.flush_qpack_decoder_instructions(conn)?;
-                    #[cfg(test)]
                     if self.track_received_webtransport_headers(conn, stream_id, &headers)? {
                         self.drop_refused_webtransport_request(stream_id, fin);
                         return Ok(());
@@ -464,7 +464,6 @@ impl Connection {
                         settings.blocked_streams,
                     )?;
                     self.peer_settings = Some(settings);
-                    #[cfg(test)]
                     self.record_webtransport_settings(
                         frame_data,
                         conn.peer_supports_reliable_reset(),
