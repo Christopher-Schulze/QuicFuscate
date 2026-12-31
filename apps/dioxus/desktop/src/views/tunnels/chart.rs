@@ -18,8 +18,13 @@ const MAX_POINTS: usize = 720;
 const SMOOTHING: f64 = 0.14;
 const MEGABIT: f64 = 1_000_000.0;
 /// Upper ends of the scale in Mbit/s.
-const SCALES: [f64; 13] =
-    [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0];
+const SCALES: [f64; 16] = [
+    1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0,
+    20_000.0, 50_000.0, 100_000.0,
+];
+/// Distance in pixels from the edge to the middle of the first and the last label. The curves use the space between them,
+/// so a value is as high as its label.
+const LABEL_MIDDLE: f64 = 6.0;
 
 /// The picture is planned on a grid of 100 by 28. The curves end at 80.
 const GRID_WIDTH: f64 = 100.0;
@@ -34,7 +39,6 @@ struct Curve {
     border: &'static str,
     border_width: f64,
     alpha: f64,
-    top: f64,
     glow_radius: f64,
     dot_radius: f64,
 }
@@ -45,7 +49,6 @@ const DOWN: Curve = Curve {
     border: "rgba(255,255,255,0.9)",
     border_width: 0.14,
     alpha: 1.0,
-    top: 5.0,
     glow_radius: 1.65,
     dot_radius: 0.78,
 };
@@ -55,7 +58,6 @@ const UP: Curve = Curve {
     border: "rgba(255,255,255,0.88)",
     border_width: 0.12,
     alpha: 0.95,
-    top: 9.0,
     glow_radius: 1.45,
     dot_radius: 0.66,
 };
@@ -86,8 +88,8 @@ fn scale_label(mbit: f64) -> String {
 /// The samples and the canvas they are drawn on.
 #[derive(Default)]
 struct Plot {
-    samples: VecDeque<(f64, f64)>,
-    smoothed: (f64, f64),
+    /// Nothing where no rate is known.
+    samples: VecDeque<Option<(f64, f64)>>,
     scale: f64,
     is_active: bool,
     canvas: Option<HtmlCanvasElement>,
@@ -98,35 +100,43 @@ struct Plot {
 impl Plot {
     fn clear(&mut self) {
         self.samples.clear();
-        self.smoothed = (0.0, 0.0);
         self.scale = SCALES[0];
     }
 
     fn push(&mut self, throughput: Option<Throughput>) {
-        let (down, up) =
-            throughput.map_or((0.0, 0.0), |throughput| (throughput.down, throughput.up));
-        self.smoothed.0 += SMOOTHING * (down - self.smoothed.0);
-        self.smoothed.1 += SMOOTHING * (up - self.smoothed.1);
+        // A curve starts at the bottom and moves towards the measured rate.
+        let (down, up) = self.samples.back().copied().flatten().unwrap_or_default();
+        let sample = throughput
+            .map(|rate| (down + SMOOTHING * (rate.down - down), up + SMOOTHING * (rate.up - up)));
         if self.samples.len() == MAX_SAMPLES {
             self.samples.pop_front();
         }
-        self.samples.push_back(self.smoothed);
-        let highest =
-            self.samples.iter().fold(0.0_f64, |highest, (down, up)| highest.max(*down).max(*up));
+        self.samples.push_back(sample);
+        let highest = self
+            .samples
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |highest, (down, up)| highest.max(*down).max(*up));
         self.scale = fitting_scale(highest, self.scale);
     }
 
-    /// Positions of one curve in pixels.
-    fn points(&self, curve: &Curve, value: impl Fn(&(f64, f64)) -> f64) -> Vec<(f64, f64)> {
-        let count = self.samples.len();
-        let step = (count / MAX_POINTS).max(1);
+    /// Positions of one curve in pixels, with a break where no rate is known. The newest sample is always one of them.
+    fn points(&self, value: impl Fn(&(f64, f64)) -> f64) -> Vec<Option<(f64, f64)>> {
+        let last = self.samples.len().saturating_sub(1);
+        let step = self.samples.len().div_ceil(MAX_POINTS).max(1);
         let highest = self.scale * MEGABIT;
-        let position = |(index, sample): (usize, &(f64, f64))| {
-            let x = index as f64 / count.saturating_sub(1).max(1) as f64 * CURVE_WIDTH;
-            let y = GRID_HEIGHT - (value(sample) / highest).min(1.0) * (GRID_HEIGHT - curve.top);
-            (x / GRID_WIDTH * self.width, y / GRID_HEIGHT * self.height)
+        let position = |(index, sample): (usize, &Option<(f64, f64)>)| {
+            let share = (value(sample.as_ref()?) / highest).min(1.0);
+            let x = index as f64 / last.max(1) as f64 * CURVE_WIDTH / GRID_WIDTH * self.width;
+            Some((x, self.height - LABEL_MIDDLE - share * (self.height - 2.0 * LABEL_MIDDLE)))
         };
-        self.samples.iter().enumerate().step_by(step).map(position).collect()
+        // Counted from the newest one, so a sample keeps its place among the drawn ones while time goes on.
+        self.samples
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| (last - index) % step == 0)
+            .map(position)
+            .collect()
     }
 
     fn draw(&self) -> Result<(), JsValue> {
@@ -149,8 +159,7 @@ impl Plot {
         if self.samples.len() < 2 {
             return Ok(());
         }
-        let (down, up) =
-            (self.points(&DOWN, |sample| sample.0), self.points(&UP, |sample| sample.1));
+        let (down, up) = (self.points(|sample| sample.0), self.points(|sample| sample.1));
         self.draw_curve(&context, &DOWN, &down)?;
         self.draw_curve(&context, &UP, &up)?;
         if self.is_active {
@@ -189,7 +198,7 @@ impl Plot {
         &self,
         context: &CanvasRenderingContext2d,
         curve: &Curve,
-        points: &[(f64, f64)],
+        points: &[Option<(f64, f64)>],
     ) -> Result<(), JsValue> {
         context.save();
         context.set_global_alpha(curve.alpha);
@@ -198,12 +207,14 @@ impl Plot {
         context.set_line_cap("round");
         context.set_line_join("round");
         context.begin_path();
-        for (index, (x, y)) in points.iter().enumerate() {
-            if index == 0 {
-                context.move_to(*x, *y);
-            } else {
-                context.line_to(*x, *y);
+        let mut continues = false;
+        for point in points {
+            match point {
+                Some((x, y)) if continues => context.line_to(*x, *y),
+                Some((x, y)) => context.move_to(*x, *y),
+                None => {}
             }
+            continues = point.is_some();
         }
         context.stroke();
         context.restore();
@@ -215,9 +226,9 @@ impl Plot {
         &self,
         context: &CanvasRenderingContext2d,
         curve: &Curve,
-        points: &[(f64, f64)],
+        points: &[Option<(f64, f64)>],
     ) -> Result<(), JsValue> {
-        let Some((x, y)) = points.last() else { return Ok(()) };
+        let Some(Some((x, y))) = points.last() else { return Ok(()) };
         for (radius, color) in [
             ((curve.glow_radius * self.unit()).max(1.0), curve.glow),
             ((curve.dot_radius * self.unit()).max(0.7), curve.color),
@@ -373,7 +384,8 @@ mod tests {
         assert_eq!(fitting_scale(47e6, 50.0), 100.0);
         assert_eq!(fitting_scale(27e6, 50.0), 50.0);
         assert_eq!(fitting_scale(9e6, 50.0), 10.0);
-        assert_eq!(fitting_scale(1e15, 1.0), 10_000.0);
+        assert_eq!(fitting_scale(18e9, 1.0), 20_000.0);
+        assert_eq!(fitting_scale(1e15, 1.0), 100_000.0);
     }
 
     #[test]
@@ -385,20 +397,47 @@ mod tests {
         );
     }
 
+    fn plot() -> Plot {
+        Plot { scale: 1.0, width: 100.0, height: 112.0, ..Plot::default() }
+    }
+
     #[test]
-    fn a_rate_in_bits_lands_at_its_share_of_the_scale() {
-        let mut plot = Plot { scale: 1.0, width: 100.0, height: 28.0, ..Plot::default() };
-        for _ in 0..200 {
-            plot.push(Some(Throughput { down: 5e6, up: 0.0 }));
+    fn a_rate_is_as_high_as_its_label_in_both_directions() {
+        let mut plot = plot();
+        for _ in 0..400 {
+            plot.push(Some(Throughput { down: 5e6, up: 5e6 }));
         }
         assert_eq!(plot.scale, 10.0);
-        let points = plot.points(&DOWN, |sample| sample.0);
-        let (x, y) = points[points.len() - 1];
-        assert!((x - 80.0).abs() < 1e-9 && (y - (28.0 - 23.0 / 2.0)).abs() < 1e-6, "{x} {y}");
-        assert_eq!(points.len(), 200);
-        for _ in 0..MAX_SAMPLES {
-            plot.push(None);
+        let (down, up) = (plot.points(|sample| sample.0), plot.points(|sample| sample.1));
+        assert_eq!(down, up);
+        let Some(Some((x, y))) = down.last() else { panic!("the newest sample is drawn") };
+        // The labels stand at 6 (10 Mbit/s), 56 (5) and 106 (0).
+        assert!((x - 80.0).abs() < 1e-9 && (y - 56.0).abs() < 1e-6, "{x} {y}");
+    }
+
+    #[test]
+    fn the_newest_sample_is_drawn_and_never_too_many() {
+        for count in [1, 2, 719, 720, 721, 1439, 1440, MAX_SAMPLES, MAX_SAMPLES + 5] {
+            let mut plot = plot();
+            for index in 0..count {
+                plot.push(Some(Throughput { down: index as f64, up: 0.0 }));
+            }
+            let points = plot.points(|sample| sample.0);
+            assert_eq!(plot.samples.len(), count.min(MAX_SAMPLES));
+            assert!(points.len() <= MAX_POINTS, "{count}: {}", points.len());
+            let end = if count == 1 { 0.0 } else { 80.0 };
+            assert_eq!(points.last().copied().flatten().map(|(x, _)| x), Some(end), "{count}");
         }
-        assert_eq!(plot.samples.len(), MAX_SAMPLES);
+        assert!(plot().points(|sample| sample.0).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_rate_is_a_gap_and_no_zero() {
+        let mut plot = plot();
+        for rate in [Some(1e6), Some(1e6), None, None, Some(0.0)] {
+            plot.push(rate.map(|down| Throughput { down, up: 0.0 }));
+        }
+        let known: Vec<_> = plot.points(|sample| sample.0).iter().map(Option::is_some).collect();
+        assert_eq!(known, [true, true, false, false, true]);
     }
 }
