@@ -1,1 +1,1 @@
-{}
+{"main":{"identifier":"main","description":"What the interface may use besides the commands of this application: events of the host, hiding its window after everything is saved, and updates.","local":true,"windows":["main"],"permissions":["core:event:allow-listen","core:window:allow-hide","updater:allow-check","updater:allow-download-and-install"]}}

@@ -1175,6 +1175,7 @@ The window is fixed at 900 x 670. The app needs the same operating system rights
 #### Desktop Tray and Startup
 
 - Closing the window saves the state and hides the window; the tunnel keeps running. If saving fails or takes longer than 5 seconds, the window stays open and shows the unsaved state.
+- `apps/tauri/src-tauri/capabilities/main.json` names the few plugin commands the interface may use: host events, hiding the window, and updates. A test keeps it equal to what the interface calls.
 - The tray shows status and the active tunnel, and offers connect, disconnect, show, hide, auto-connect, start at login and quit.
 - Quit disconnects, stops the engine and exits with status 1 if cleanup failed.
 - Start at login changes the operating system entry first and then saves. If saving fails, the entry is restored.
