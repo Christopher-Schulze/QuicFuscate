@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireHeavyLock } from "./heavy.js";
 import { REPO_ROOT } from "./repo.js";
-import { affectedIntegrations, affectedPackages, changedPaths, integrationGroups, verifyTestOutput } from "./rust.js";
+import { affectedIntegrations, affectedPackages, changedPaths, includedFeatures, integrationGroups, verifyTestOutput } from "./rust.js";
 
-const manifest = /** @type {{test: import("./rust.js").Integration[], features: {default: string[]}}} */ (
+const manifest = /** @type {{test: import("./rust.js").Integration[], features: Record<string, string[]>}} */ (
   Bun.TOML.parse(readFileSync(join(REPO_ROOT, "Cargo.toml"), "utf8"))
 );
 const simd = "scripts/tests/rust/rt-simd-selfcheck.rs";
@@ -74,15 +74,16 @@ test("the Linux transport lane requires each native case from both targets", () 
   expect(() => verifyTestOutput(reports[0], targets, false)).toThrow("zc_batch_sendmmsg_kernel_path_sends_all_datagrams");
 });
 
-test("default features share one compile, SIMD stays separate and unavailable hosts never pass empty targets", () => {
-  const groups = integrationGroups(manifest.test, manifest.features.default, "linux", "x64");
-  expect(groups.size).toBe(2);
+test("included features share one compile, others get their own and unavailable hosts never pass empty targets", () => {
+  const groups = integrationGroups(manifest.test, includedFeatures(manifest.features), "linux", "x64");
+  expect(groups.size).toBe(1);
   const normal = groups.get("rust-tests")?.map(({ name }) => name);
   expect(normal).toContain("it-privilege-boundary");
   expect(normal).toContain("rt-transport-uring");
   expect(normal).toContain("rt-io-hotpath-kernel-integration");
-  expect(normal).not.toContain("rt-simd-selfcheck");
-  const isolated = groups.get("rust-tests,simd-selfcheck") ?? [];
+  expect(normal).toContain("rt-simd-selfcheck");
+  // Without the inclusion the target would still run, in a build of its own.
+  const isolated = integrationGroups(manifest.test, ["rust-tests", ...manifest.features.default], "linux", "x64").get("rust-tests,simd-selfcheck") ?? [];
   expect(isolated.map(({ name }) => name)).toEqual(["rt-simd-selfcheck"]);
   expect(() => integrationGroups([{ ...isolated[0], "required-features": ["rust-tests"] }], [])).toThrow("must require simd-selfcheck");
   const native = integrationGroups(manifest.test, [], "linux", "x64").get("io_uring,rust-tests") ?? [];

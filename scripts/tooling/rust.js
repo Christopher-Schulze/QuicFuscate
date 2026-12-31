@@ -8,6 +8,7 @@ import { gitPaths, REPO_ROOT } from "./repo.js";
 const PRODUCT = "quicfuscate";
 const DESKTOP_MANIFEST = "apps/tauri/src-tauri/Cargo.toml";
 const SIMD = "rt-simd-selfcheck";
+const HISTOGRAM = "rt-brain-histogram";
 const LINUX = ["rt-transport-uring", "rt-io-hotpath-kernel-integration"];
 const SHARED = /^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/.*)$/;
 const INTEGRATION_INPUT = /^(?:build\.rs$|src\/|crates\/|config\/|scripts\/tests\/(?:rust|fixtures)\/|tests\/)/;
@@ -21,7 +22,6 @@ const WHOLE_GROUPS = {
   workspace: [WORKSPACE_TESTS],
   desktop: [DESKTOP_TESTS],
   all: [WORKSPACE_TESTS, DESKTOP_TESTS],
-  // The workspace group covers integrations, including a separate SIMD feature set.
   "all-features": [["cargo", "test", "--locked", "--workspace", "--all-features", "--lib"]],
 };
 
@@ -77,7 +77,7 @@ function integrationInventory() {
   }));
   const simd = tests.find(({ name }) => name === SIMD);
   if (!simd?.["required-features"]?.includes("simd-selfcheck") || product.features.default?.includes("simd-selfcheck")) {
-    throw new CheckFailure([`${SIMD} requires a separate simd-selfcheck feature lane`]);
+    throw new CheckFailure([`${SIMD} must require simd-selfcheck, which never ships`]);
   }
   return { product, tests };
 }
@@ -100,10 +100,15 @@ export function affectedIntegrations(paths, tests) {
   return tests.filter(({ name }) => selected.has(name));
 }
 
-/** Group only equal effective features. A default feature such as io_uring costs no extra compile.
- * @param {Integration[]} tests @param {string[]} defaults @param {string} [platform] @param {string} [arch]
+/** Features that `rust-tests` builds anyway: the default ones and those it includes. @param {Record<string, string[] | undefined>} features */
+export function includedFeatures(features) {
+  return ["rust-tests", ...(features.default ?? []), ...(features["rust-tests"] ?? [])];
+}
+
+/** Group only equal effective features. An included feature such as io_uring costs no extra compile.
+ * @param {Integration[]} tests @param {string[]} included @param {string} [platform] @param {string} [arch]
  */
-export function integrationGroups(tests, defaults, platform = process.platform, arch = process.arch) {
+export function integrationGroups(tests, included, platform = process.platform, arch = process.arch) {
   /** @type {Map<string, Integration[]>} */
   const groups = new Map();
   for (const target of tests) {
@@ -115,7 +120,7 @@ export function integrationGroups(tests, defaults, platform = process.platform, 
     // rust-tests also enables the privilege and logging probes used by integration subprocesses.
     const required = target["required-features"] ?? [];
     if (name === SIMD && !required.includes("simd-selfcheck")) throw new CheckFailure([`${name} must require simd-selfcheck`]);
-    const features = [...new Set(["rust-tests", ...required.filter((feature) => !defaults.includes(feature))])].sort().join(",");
+    const features = [...new Set(["rust-tests", ...required.filter((feature) => !included.includes(feature))])].sort().join(",");
     if (!groups.has(features)) groups.set(features, []);
     groups.get(features)?.push(target);
   }
@@ -134,6 +139,7 @@ export function verifyTestOutput(output, targets, integrationsOnly = true) {
   /** @type {Record<string, string[]>} */
   const required = {
     [SIMD]: ["varint_roundtrip_and_consistency", "congestion_aggregation_matches_scalar"],
+    [HISTOGRAM]: process.arch === "x64" ? ["decay_histogram_x86_backends_match_scalar", "jensen_shannon_x86_backends_match_scalar"] : [],
     "it-privilege-boundary": [
       "unknown_and_root_identities_fail_closed", "capability_cli_json_is_clean_and_reports_each_target_lookup",
       "capability_report_is_serializable_and_readiness_is_fail_closed",
@@ -164,7 +170,7 @@ export function verifyTestOutput(output, targets, integrationsOnly = true) {
 
 /** @param {ReturnType<typeof integrationInventory>} inventory @param {Integration[]} selected */
 async function runIntegrations({ product }, selected) {
-  for (const [features, tests] of integrationGroups(selected, product.features.default ?? [])) {
+  for (const [features, tests] of integrationGroups(selected, includedFeatures(product.features))) {
     const names = tests.map(({ name }) => name);
     for (const test of tests) {
       const source = readFileSync(join(REPO_ROOT, test.path), "utf8");
@@ -204,9 +210,9 @@ async function runCargoTests(command) {
   const inventory = integrationInventory();
   const output = await runHeavy([...command, "--", "--format=pretty", "--color=never"], { capture: true });
   console.log(output.trim());
-  verifyTestOutput(output, ["it-privilege-boundary", ...(process.platform === "linux" ? LINUX : [])], false);
+  verifyTestOutput(output, ["it-privilege-boundary", SIMD, HISTOGRAM, ...(process.platform === "linux" ? LINUX : [])], false);
   // Cargo omits targets with additional required features from the normal workspace run.
-  const enabled = new Set(["rust-tests", ...(inventory.product.features.default ?? [])]);
+  const enabled = new Set(includedFeatures(inventory.product.features));
   await runIntegrations(inventory, inventory.tests.filter((test) => test["required-features"]?.some((feature) => !enabled.has(feature))));
 }
 

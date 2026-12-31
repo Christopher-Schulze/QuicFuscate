@@ -182,7 +182,7 @@ internal_avx10_preview = ["qf-cpu/internal_avx10_preview"]
 # pq = ["dep:pqcrypto-mlkem", "dep:pqcrypto-mldsa"]
 
 # --- Test-only features ---
-rust-tests = ["qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
+rust-tests = ["simd-selfcheck", "qf-cpu/rust-tests", "qf-crypto/rust-tests", "qf-fec/rust-tests", "qf-logging/rust-tests", "qf-memory-pool/rust-tests", "qf-stealth/rust-tests", "qf-simd/rust-tests", "qf-transport-cc/rust-tests", "qf-transport-pn/rust-tests", "qf-transport-recovery/rust-tests", "qf-transport-types/rust-tests"]
 process-probes = ["client", "server", "rate_limiter", "rust-tests"]
 benches = ["qf-crypto/benches", "qf-fec/benches", "dep:maybenot-simulator"]
 masque-tests = []
