@@ -173,49 +173,14 @@ jobs:
       - name: Build diagnostic binaries for the packet proof
         run: cargo build --locked --release --features wire-proof,engine-probe --bin quicfuscate --bin qf-aead-wire-proof --bin qf-e2e-desktop
 
-      - name: Installed server provides the tunnel
-        shell: bash
-        run: |
-          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-            -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout qf.key -out qf.crt
-          # The service has a private /tmp, so its files must live elsewhere.
-          sudo install -D -m 0600 qf.key /etc/qf-test/qf.key
-          sudo install -m 0644 qf.crt /etc/qf-test/qf.crt
-          mkdir -p /tmp/qf-web && echo '<!doctype html><title>test</title>' >/tmp/qf-web/index.html
-          sudo bash scripts/install/install-server-linux.sh --binary target/release/quicfuscate \
-            --cert /etc/qf-test/qf.crt --key /etc/qf-test/qf.key --assets /tmp/qf-web
-          for attempt in 1 2 3 4 5; do
-            [ -n "$(ip -o link show type tun)" ] && break
-            sleep 1
-          done
-          # A tun device reports its state as UNKNOWN, so the address is the proof.
-          ip -br addr show type tun | tee /dev/stderr | grep -E '([0-9]+\.){3}[0-9]+' >/dev/null
-          test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1
-          # A second run is an update: it starts the new version and keeps all settings.
-          installer() { sudo bash scripts/install/install-server-linux.sh --cert /etc/qf-test/qf.crt \
-            --key /etc/qf-test/qf.key --assets /tmp/qf-web --binary "$1"; }
-          pid() { systemctl show -p MainPID --value quicfuscate.service; }
-          before=$(pid); settings=$(sudo sha256sum /etc/quicfuscate/quicfuscate.{toml,env} /etc/quicfuscate/qkey-registry.key)
-          installer target/release/quicfuscate
-          test "$(pid)" != "$before"
-          test "$(sudo sha256sum /etc/quicfuscate/quicfuscate.{toml,env} /etc/quicfuscate/qkey-registry.key)" = "$settings"
-          # A version that does not start is replaced by the previous one.
-          printf '#!/bin/sh\n[ "$1" = --version ]\n' >/tmp/qf-broken && chmod +x /tmp/qf-broken
-          if installer /tmp/qf-broken; then exit 1; fi
-          systemctl is-active quicfuscate.service
-          cmp target/release/quicfuscate /usr/local/bin/quicfuscate
-          # A file for another CPU changes nothing.
-          printf 'no program' >/tmp/qf-foreign && chmod +x /tmp/qf-foreign
-          before=$(pid)
-          if installer /tmp/qf-foreign; then exit 1; fi
-          test "$(pid)" = "$before"
-          sudo systemctl disable --now quicfuscate.service
-          test -z "$(ip -o link show type tun)"
-
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
+
+      # A runner is thrown away, so the installer may change it.
+      - name: Install, update and remove the server
+        run: sudo env "PATH=$PATH" CI=true QF_DISPOSABLE_HOST=1 QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test installer
 
       - name: Test the tunnel
         run: sudo env "PATH=$PATH" CI=true QF_MEASURE=1 QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel

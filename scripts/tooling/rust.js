@@ -314,6 +314,14 @@ export async function runProductTests(args) {
 }
 
 /** @param {string[]} args */
+export async function runInstallerTest(args) {
+  if (args.length > 0) throw new UsageError("Usage: bun scripts/qf.js test installer");
+  if (process.platform !== "linux" || process.getuid?.() !== 0) throw new CheckFailure(["UNAVAILABLE: the installer needs Linux with systemd and root"]);
+  if (process.env.QF_DISPOSABLE_HOST !== "1") throw new CheckFailure(["the test installs and removes a system service: set QF_DISPOSABLE_HOST=1 on a machine that is thrown away"]);
+  await runHeavy([process.execPath, "test", "--timeout", "120000", "scripts/tests/install"]);
+}
+
+/** @param {string[]} args */
 export async function runRustLint(args) {
   if (args.length > 1 || (args[0] && args[0] !== "all-features")) throw new UsageError("Usage: bun scripts/qf.js lint [all-features]");
   await runHeavy(["cargo", "fmt", "--all", "--", "--check"]);

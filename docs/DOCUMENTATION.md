@@ -203,6 +203,18 @@ Installer rules:
 - The admin password is never printed. After the first start `admin-auth.json` is authoritative, so later password changes in the environment file have no effect.
 - A failed service start prints the service status and the last 50 journal lines and returns an error.
 
+#### Remove the Server
+
+This stops the service, which also removes the TUN device, routes and firewall rules, and then deletes the program, all settings, the QKey registry and the logs. Copy `/etc/quicfuscate` and `/var/lib/quicfuscate` first if you want to come back later: together they hold every key and QKey.
+
+```bash
+sudo systemctl disable --now quicfuscate.service
+sudo rm -rf /etc/systemd/system/quicfuscate.service /usr/local/bin/quicfuscate /usr/share/quicfuscate
+sudo rm -rf /etc/quicfuscate /var/lib/quicfuscate /var/log/quicfuscate
+sudo systemctl daemon-reload
+sudo userdel quicfuscate
+```
+
 ### Systemd Service Contract
 
 The unit is `scripts/install/quicfuscate-server.service`. It starts as root with primary group `quicfuscate` and passes `--tun`, the listen address, certificate, configuration, admin web and QKey options from `quicfuscate.env`.

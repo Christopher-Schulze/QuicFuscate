@@ -42,6 +42,10 @@ const COMMANDS = {
     summary: "Test real VPN tunnels in network namespaces (Linux, root)",
     run: async (args) => (await import("./tooling/netns.js")).runTunnelTests(args),
   },
+  "test installer": {
+    summary: "Install, update and remove the server as a service (Linux, root, only on a machine that is thrown away)",
+    run: async (args) => (await import("./tooling/rust.js")).runInstallerTest(args),
+  },
   e2e: {
     summary: "Run the browser tests of `admin` or `desktop`, options go to Playwright. `server` uses a real server",
     run: async (args) => (await import("./tooling/dev.js")).runBrowserTests(args),

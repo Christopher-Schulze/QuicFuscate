@@ -10,7 +10,7 @@ const VERSION = "Cargo.toml#version";
 const FRONTEND = /^(?:apps\/dioxus\/|crates\/qf-ui-contracts\/|scripts\/tests\/frontend\/|config\/tool-versions\.env$|scripts\/tooling\/(?:dev|frontend|product|tools|ui-build|ui-parity|versions)\.js$|package\.json$|bun\.lock$|Cargo\.toml#version$)/;
 const RUST = /^(?:src|crates|benches|examples|config|\.cargo|apps\/dioxus)\/|^scripts\/tests\/(?:rust|fixtures|fuzz)\/|^scripts\/benchmarks\/.*\.rs$|^scripts\/tooling\/(?:ci-sources|rust)\.js$|^(?:build\.rs|Cargo\.(?:toml|toml#version|lock)|rust-toolchain\.toml|rustfmt\.toml|clippy\.toml)$/;
 /** No compiler, Rust test or frontend test reads these. The tooling lane checks them on every push. */
-const NEITHER = /^(?:docs\/|assets\/logo\/|\.github\/(?:ISSUE_TEMPLATE\/|workflows\/(?!ci\.yml$))|scripts\/(?:tooling\/(?!ci-scope)|tests\/(?:tunnel|product)\/|install\/|benchmarks\/(?!.*\.rs$))|apps\/tauri\/|[^/]+\.md$|LICENSE$|\.gitignore$)/;
+const NEITHER = /^(?:docs\/|assets\/logo\/|\.github\/(?:ISSUE_TEMPLATE\/|workflows\/(?!ci\.yml$))|scripts\/(?:tooling\/(?!ci-scope)|tests\/(?:install|tunnel|product)\/|install\/|benchmarks\/(?!.*\.rs$))|apps\/tauri\/|[^/]+\.md$|LICENSE$|\.gitignore$)/;
 
 /** @param {string[] | null} paths null means that no green run is known */
 export function selectLanes(paths) {
