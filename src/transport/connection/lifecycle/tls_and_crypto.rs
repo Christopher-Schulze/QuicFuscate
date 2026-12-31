@@ -62,6 +62,9 @@ fn parse_peer_connection_ids(
     Ok(ids)
 }
 
+/// Empty transport parameter that allows RESET_STREAM_AT frames.
+const RESET_STREAM_AT_PARAMETER_ID: u64 = 0x1d;
+
 /// Read the UDP payload limit and the flow-control grant of one endpoint.
 fn parse_transport_limits(
     parameters: &[u8],
@@ -101,6 +104,12 @@ fn parse_transport_limits(
             } else {
                 grant.set(parameter_id, value)?;
             }
+        }
+        if parameter_id == RESET_STREAM_AT_PARAMETER_ID {
+            if value_len != 0 || grant.reliable_reset {
+                return Err(crate::error::ConnectionError::InvalidPacket);
+            }
+            grant.reliable_reset = true;
         }
         offset = end;
     }

@@ -53,6 +53,11 @@ impl Connection {
 
     /// Pops one peer RESET_STREAM notification for the application protocol owner.
     pub fn stream_reset_next(&mut self) -> Option<(u64, u64)> {
+        self.next_stream_reset().map(|(stream_id, error_code, _)| (stream_id, error_code))
+    }
+
+    /// Like [`Self::stream_reset_next`], with the final size of the stream as third value.
+    pub(crate) fn next_stream_reset(&mut self) -> Option<(u64, u64, u64)> {
         let reset = self.reset_streams.pop_front()?;
         self.reset_stream_ids.remove(&reset.0);
         Some(reset)

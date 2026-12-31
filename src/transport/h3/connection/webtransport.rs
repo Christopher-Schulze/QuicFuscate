@@ -4,10 +4,12 @@
 //! it until negotiation and authorization are complete. A session is a
 //! CONNECT stream. Its data streams carry raw bytes after a short prefix.
 
+mod ending;
 mod flow_control;
 
 use super::*;
 use crate::transport::Connection as Transport;
+pub(super) use ending::*;
 pub(super) use flow_control::*;
 
 pub(super) const SETTINGS_WT_ENABLED: u64 = 0x2c7c_f000;
@@ -73,6 +75,8 @@ pub(super) struct PeerCapabilities {
     pub(super) connect_protocol: bool,
     pub(super) h3_datagram: bool,
     pub(super) enabled: bool,
+    /// RESET_STREAM_AT, a transport parameter. It keeps the session ID of a reset stream.
+    pub(super) reliable_reset: bool,
     pub(super) credit: Credit,
 }
 
@@ -87,6 +91,8 @@ struct Session {
     consumed: Credit,
     /// Start of a capsule whose end is still missing.
     capsules: Vec<u8>,
+    /// Why the session ends. Without a capsule it is a regular end.
+    closure: Closure,
 }
 
 #[derive(Debug, Default)]
@@ -95,6 +101,8 @@ pub(super) struct WebTransport {
     sessions: HashMap<u64, Session>,
     /// The session of every data stream.
     session_of_stream: HashMap<u64, u64>,
+    /// Sessions that ended and that the application did not hear of yet.
+    closed: VecDeque<(u64, Closure)>,
     /// Data streams that wait until their session is established.
     pending_streams: HashSet<u64>,
 }
@@ -151,9 +159,14 @@ impl Connection {
         Ok(peer)
     }
 
-    pub(super) fn record_webtransport_settings(&mut self, payload: &[u8]) -> Result<(), Error> {
+    pub(super) fn record_webtransport_settings(
+        &mut self,
+        payload: &[u8],
+        reliable_reset: bool,
+    ) -> Result<(), Error> {
         if let Some(webtransport) = self.webtransport.as_mut() {
-            webtransport.peer = Self::parse_webtransport_settings(payload)?;
+            webtransport.peer =
+                PeerCapabilities { reliable_reset, ..Self::parse_webtransport_settings(payload)? };
         }
         Ok(())
     }
@@ -162,6 +175,7 @@ impl Connection {
         self.webtransport.as_ref().is_some_and(|webtransport| {
             let peer = &webtransport.peer;
             peer.enabled
+                && peer.reliable_reset
                 && peer.h3_datagram
                 && (self.is_server || peer.connect_protocol)
                 && peer.credit.unidirectional_streams > 0
@@ -193,6 +207,12 @@ impl Connection {
 
     pub(super) fn webtransport_session_count(&self) -> usize {
         self.webtransport.as_ref().map_or(0, |webtransport| webtransport.sessions.len())
+    }
+
+    /// Bytes that count for a session: what this endpoint sent, and what its peer sent.
+    pub(super) fn webtransport_data_used(&self, session_id: u64) -> Option<(u64, u64)> {
+        let session = self.webtransport.as_ref()?.sessions.get(&session_id)?;
+        Some((session.used_by_us.data_bytes, session.used_by_peer.data_bytes))
     }
 
     pub(super) fn webtransport_session_of(&self, stream_id: u64) -> Option<u64> {
@@ -271,8 +291,11 @@ impl Connection {
             }
         }
         webtransport.pending_streams.remove(&stream_id);
-        if webtransport.sessions.remove(&stream_id).is_none() {
+        let Some(session) = webtransport.sessions.remove(&stream_id) else {
             return;
+        };
+        if session.established {
+            webtransport.closed.push_back((stream_id, session.closure));
         }
         let mut orphans = Vec::new();
         webtransport.session_of_stream.retain(|data_stream_id, session_id| {
@@ -296,6 +319,7 @@ impl Connection {
     /// is complete.
     pub(super) fn claim_webtransport_stream(
         &mut self,
+        conn: &mut Transport,
         stream_id: u64,
         buffered: &[u8],
         fin: bool,
@@ -318,8 +342,10 @@ impl Connection {
         match prefix {
             Ok(None) => Ok(false),
             Ok(Some((session_id, prefix_len))) => {
-                self.bind_webtransport_stream(stream_id, session_id, kind)?;
-                self.receive_webtransport_data(stream_id, &buffered[prefix_len..], fin)?;
+                if self.bind_webtransport_stream(conn, stream_id, session_id, kind)? {
+                    let data = &buffered[prefix_len..];
+                    self.receive_webtransport_data(conn, stream_id, data, fin)?;
+                }
                 Ok(true)
             }
             Err(Error::BufferTooShort) if !fin => {
@@ -332,37 +358,46 @@ impl Connection {
         }
     }
 
+    /// `false` if the stream exceeds the credit, which ends the session.
     fn bind_webtransport_stream(
         &mut self,
+        conn: &mut Transport,
         stream_id: u64,
         session_id: u64,
         kind: StreamKind,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let webtransport = self.negotiated_webtransport()?;
         if session_id & 0x03 != 0 || webtransport.session_of_stream.contains_key(&stream_id) {
             return Err(Error::IdError);
         }
         let session = webtransport.sessions.get_mut(&session_id).ok_or(Error::IdError)?;
-        session.used_by_peer.use_stream(kind, &session.granted_to_peer)?;
+        let within_credit = session.used_by_peer.use_stream(kind, &session.granted_to_peer).is_ok();
         webtransport.session_of_stream.insert(stream_id, session_id);
-        Ok(())
+        if !within_credit {
+            self.abort_webtransport_session(conn, session_id, WT_FLOW_CONTROL_ERROR)?;
+        }
+        Ok(within_credit)
     }
 
     /// Buffer raw bytes of a data stream. HTTP/3 frames do not exist on it.
     pub(super) fn receive_webtransport_data(
         &mut self,
+        conn: &mut Transport,
         stream_id: u64,
         data: &[u8],
         fin: bool,
     ) -> Result<(), Error> {
         let webtransport = self.webtransport.as_mut().ok_or(Error::SettingsError)?;
-        let session_id = webtransport.session_of_stream.get(&stream_id).ok_or(Error::IdError)?;
-        let session = webtransport.sessions.get_mut(session_id).ok_or(Error::IdError)?;
+        let session_id = *webtransport.session_of_stream.get(&stream_id).ok_or(Error::IdError)?;
+        let session = webtransport.sessions.get_mut(&session_id).ok_or(Error::IdError)?;
         let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
         if data.len() > MAX_BUFFERED_H3_FRAME.saturating_sub(stream.body_buffer.len()) {
             return Err(Error::ExcessiveLoad);
         }
-        session.used_by_peer.use_data(data.len(), &session.granted_to_peer)?;
+        if session.used_by_peer.use_data(data.len(), &session.granted_to_peer).is_err() {
+            return self.abort_webtransport_session(conn, session_id, WT_FLOW_CONTROL_ERROR);
+        }
+        stream._received_bytes += data.len();
         stream.body_buffer.extend_from_slice(data);
         stream.fin_received |= fin;
         if session.established {

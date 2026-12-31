@@ -201,6 +201,15 @@ pub fn wire_len_with<V: VarIntCodec, A: FrameAcceleration>(
         F::Ack { ack_delay, ranges, ecn_counts } => {
             checked_ack_wire_len_with::<V, A>(*ack_delay, ranges, ecn_counts.as_ref())
         }
+        F::ResetStreamAt { stream_id, error_code, final_size, reliable_size } => {
+            checked_len_sum(&[
+                1,
+                V::varint_len(*stream_id),
+                V::varint_len(*error_code),
+                V::varint_len(*final_size),
+                V::varint_len(*reliable_size),
+            ])
+        }
         F::ResetStream { stream_id, error_code, final_size } => checked_len_sum(&[
             1,
             V::varint_len(*stream_id),
@@ -360,6 +369,11 @@ pub fn to_bytes_with<V: VarIntCodec, A: FrameAcceleration>(
                 write_varint_at::<V>(ecn.ect0, out, &mut off)?;
                 write_varint_at::<V>(ecn.ect1, out, &mut off)?;
                 write_varint_at::<V>(ecn.ce, out, &mut off)?;
+            }
+        }
+        F::ResetStreamAt { stream_id, error_code, final_size, reliable_size } => {
+            for value in [0x24, *stream_id, *error_code, *final_size, *reliable_size] {
+                write_varint_at::<V>(value, out, &mut off)?;
             }
         }
         F::ResetStream { stream_id, error_code, final_size } => {
@@ -654,7 +668,7 @@ fn frame_type_allowed(ty: u64, pkt: PacketType) -> bool {
             // sender separately requires explicit replay-safe stream admission.
             stream_frame_type(ty) || matches!(ty, 0x00 | 0x01 | 0x04 | 0x05 | 0x10..=0x17 | 0x1d)
         }
-        PT::Short => matches!(ty, 0x00..=0x1e | 0x30 | 0x31 | FEC_SOURCE_TYPE | FEC_TYPE),
+        PT::Short => matches!(ty, 0x00..=0x1e | 0x24 | 0x30 | 0x31 | FEC_SOURCE_TYPE | FEC_TYPE),
         PT::Retry | PT::VersionNegotiation => false,
     }
 }
@@ -741,6 +755,12 @@ pub fn from_bytes_with<'a, V: VarIntCodec, A: FrameAcceleration>(
             let final_size = c.get_varint::<V>()?;
             F::ResetStream { stream_id, error_code, final_size }
         }
+        0x24 => F::ResetStreamAt {
+            stream_id: c.get_varint::<V>()?,
+            error_code: c.get_varint::<V>()?,
+            final_size: c.get_varint::<V>()?,
+            reliable_size: c.get_varint::<V>()?,
+        },
         0x05 => {
             let stream_id = c.get_varint::<V>()?;
             let error_code = c.get_varint::<V>()?;
@@ -1156,6 +1176,12 @@ mod tests {
     #[test]
     fn fec_frames_round_trip_only_in_one_rtt_packets() {
         let frames = [
+            Frame::ResetStreamAt {
+                stream_id: 4,
+                error_code: 300,
+                final_size: 70_000,
+                reliable_size: 6,
+            },
             Frame::FecSource { tag: [7; FEC_SOURCE_TAG_LEN] },
             Frame::Fec { data: Cow::Borrowed(&[1, 2, 3]) },
             Frame::Fec { data: Cow::Borrowed(&[]) },

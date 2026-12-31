@@ -174,6 +174,10 @@ impl Connection {
         buf[..len].copy_from_slice(&stream.recv_buf[..len]);
         stream.recv_buf.drain(..len);
 
+        if stream.recv_reset.is_some() {
+            self.finish_reliable_reset(stream_id)?;
+            return Ok((len, false));
+        }
         let fin = stream.recv_fin && stream.recv_buf.is_empty();
         if fin {
             self.finish_receiving(stream_id);

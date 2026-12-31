@@ -423,7 +423,7 @@ impl Connection {
             if has_data {
                 self.stream_ledger_has_capacity(1)
             } else {
-                stream.send_fin && self.stream_ledger_has_capacity(0)
+                stream.wants_fin() && self.stream_ledger_has_capacity(0)
             }
         })
     }
@@ -589,7 +589,7 @@ impl Connection {
                     if cursor.2
                         || *offset != stream.send_off.saturating_add(cursor.1 as u64)
                         || data.len() > available.saturating_sub(cursor.1)
-                        || *fin != (stream.send_fin && cursor.1 + data.len() == available)
+                        || *fin != (stream.wants_fin() && cursor.1 + data.len() == available)
                         || entries >= MAX_STREAM_ORIGINAL_TRANSMISSIONS
                     {
                         return Err(ConnectionError::InvalidState);
@@ -759,6 +759,7 @@ impl Connection {
                 | Frame::MaxStreamsBidi { .. }
                 | Frame::MaxStreamsUni { .. }
                 | Frame::ResetStream { .. }
+                | Frame::ResetStreamAt { .. }
                 | Frame::StopSending { .. }
                 | Frame::NewToken { .. }
                 | Frame::NewConnectionId { .. }

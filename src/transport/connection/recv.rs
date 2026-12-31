@@ -15,6 +15,7 @@ impl Connection {
         &mut self,
         stream_id: u64,
         error_code: u64,
+        final_size: u64,
     ) -> Result<(), crate::error::ConnectionError> {
         if self.reset_stream_ids.contains(&stream_id) {
             return Ok(());
@@ -23,7 +24,7 @@ impl Connection {
             return Err(crate::error::ConnectionError::ProtocolViolation);
         }
         self.reset_stream_ids.insert(stream_id);
-        self.reset_streams.push_back((stream_id, error_code));
+        self.reset_streams.push_back((stream_id, error_code, final_size));
         Ok(())
     }
 
@@ -656,6 +657,21 @@ impl Connection {
                             self.note_peer_reset();
                             ack_eliciting = true;
                         }
+                        Frame::ResetStreamAt {
+                            stream_id,
+                            error_code,
+                            final_size,
+                            reliable_size,
+                        } => {
+                            self.on_reset_stream_at(
+                                stream_id,
+                                error_code,
+                                final_size,
+                                reliable_size,
+                            )?;
+                            self.note_peer_reset();
+                            ack_eliciting = true;
+                        }
                         Frame::StopSending { stream_id, error_code } => {
                             self.on_stop_sending(stream_id, error_code)?;
                             self.note_peer_reset();
@@ -1058,7 +1074,7 @@ impl Connection {
                 matches!(&frame.staged_stream, Some(StagedStreamFrame::Fresh { stream_id: id, fin: true, .. }) if *id == stream_id)
             });
             let available = stream.send_buf.len().saturating_sub(consumed);
-            if available == 0 && (!stream.send_fin || fin_staged) {
+            if available == 0 && (!stream.wants_fin() || fin_staged) {
                 continue;
             }
             if self.stream_transmissions.len().saturating_add(staged_entries)
@@ -1114,7 +1130,7 @@ impl Connection {
             {
                 return Ok((off, None));
             }
-            let fin = stream.send_fin && body_len == available && !fin_staged;
+            let fin = stream.wants_fin() && body_len == available && !fin_staged;
             let data = Arc::<[u8]>::from(&stream.send_buf[consumed..consumed + body_len]);
             let written =
                 frames::write_stream_frame(stream_id, offset, data.as_ref(), fin, &mut out[off..])?;

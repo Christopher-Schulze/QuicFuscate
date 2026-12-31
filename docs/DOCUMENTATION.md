@@ -2168,6 +2168,8 @@ Supported versions are QUIC v2 (`0x6b3343cf`) and v1 (`0x00000001`). `transport.
 
 Receive flow control counts only newly covered bytes. Duplicates and overlaps cost no credit. An ACK is cleared from the pending state only after its frame was written. A queued close is sent ahead of other control frames. Flow control limits, stream resets and connection IDs stay with their packet until it is acknowledged. If it is lost, they are sent again, limits with their present value.
 
+The transport accepts RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11), which the Firefox persona announces. The promised first bytes reach the application before the reset. Product builds never send this frame.
+
 `transport::Connection::key_update()` returns a `Result`. With a TLS provider, the provider owns the write-key change, and a failure leaves the key phase unchanged.
 
 ### Loss Recovery

@@ -5,7 +5,7 @@ impl Connection {
         &mut self,
         conn: &mut super::super::super::Connection,
     ) -> Result<(), Error> {
-        while let Some((stream_id, error_code)) = conn.stream_reset_next() {
+        while let Some((stream_id, error_code, _final_size)) = conn.next_stream_reset() {
             if self._peer_control_stream_id == Some(stream_id)
                 || self.peer_qpack_encoder_stream_id == Some(stream_id)
                 || self.peer_qpack_decoder_stream_id == Some(stream_id)
@@ -14,11 +14,7 @@ impl Connection {
             }
             self.decoder.cancel_stream(stream_id)?;
             #[cfg(test)]
-            {
-                // Nobody reads the rest any more.
-                let unread = self.streams.get(&stream_id).map_or(0, |s| s.body_buffer.len());
-                self.credit_webtransport_data(stream_id, unread);
-            }
+            self.settle_reset_webtransport_stream(conn, stream_id, _final_size)?;
             self.streams.remove(&stream_id);
             self.finished_streams.remove(&stream_id);
             self.masque_flow.remove(&stream_id);

@@ -86,6 +86,8 @@ pub struct Stream {
     send_buf: Vec<u8>,
     recv_buf: Vec<u8>,
     send_fin: bool,
+    /// A reset ends the stream instead of a FIN.
+    send_reset: bool,
     recv_fin: bool,
     send_off: u64,
     /// Highest byte offset observed on the receive side (flow control accounting).
@@ -94,6 +96,8 @@ pub struct Stream {
     recv_next: u64,
     /// Final size of the stream once FIN is received (offset + data_len).
     recv_final_size: Option<u64>,
+    /// The peer ended the stream early, but its first bytes still arrive.
+    recv_reset: Option<ReliableReset>,
     /// Out-of-order fragments keyed by starting offset.
     recv_frags: BTreeMap<u64, Vec<u8>>,
     priority_urgency: u8,
@@ -111,17 +115,27 @@ pub struct Stream {
     recv_done: bool,
 }
 
+/// End of a stream by RESET_STREAM_AT.
+#[derive(Clone, Copy, Debug)]
+struct ReliableReset {
+    error_code: u64,
+    /// The application still gets at least this many bytes.
+    reliable_size: u64,
+}
+
 impl Stream {
     fn new(max_stream_data_rx: u64, max_stream_data_tx: u64) -> Self {
         Self {
             send_buf: Vec::new(),
             recv_buf: Vec::new(),
             send_fin: false,
+            send_reset: false,
             recv_fin: false,
             send_off: 0,
             recv_off: 0,
             recv_next: 0,
             recv_final_size: None,
+            recv_reset: None,
             recv_frags: BTreeMap::new(),
             priority_urgency: 3,
             #[cfg(any(test, feature = "rust-tests"))]
@@ -143,11 +157,17 @@ impl Stream {
         self.send_off > 0 || self.recv_off > 0 || self.send_fin || self.unsent_len() > 0
     }
 
+    /// Whether a FIN still has to be sent.
+    fn wants_fin(&self) -> bool {
+        self.send_fin && !self.send_reset
+    }
+
     /// End the send half and return the number of dropped bytes.
     fn discard_unsent(&mut self) -> usize {
         let discarded = self.unsent_len();
         self.send_buf.clear();
         self.send_fin = true;
+        self.send_reset = true;
         self.send_done = true;
         discarded
     }

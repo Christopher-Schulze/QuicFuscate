@@ -165,7 +165,7 @@ impl Connection {
         let received = &recv_buffer[..len];
         #[cfg(test)]
         if self.webtransport_session_of(stream_id).is_some() {
-            return self.receive_webtransport_data(stream_id, received, fin);
+            return self.receive_webtransport_data(conn, stream_id, received, fin);
         }
         let existing_type = self.streams.get(&stream_id).map(|stream| stream._stream_type);
         match existing_type {
@@ -240,7 +240,7 @@ impl Connection {
         #[cfg(test)]
         if self.streams.get(&stream_id).is_some_and(|stream| {
             matches!(stream._stream_type, StreamType::Unidirectional | StreamType::Bidirectional)
-        }) && self.claim_webtransport_stream(stream_id, &buffered, fin)?
+        }) && self.claim_webtransport_stream(conn, stream_id, &buffered, fin)?
         {
             return Ok(());
         }
@@ -458,7 +458,10 @@ impl Connection {
                     )?;
                     self.peer_settings = Some(settings);
                     #[cfg(test)]
-                    self.record_webtransport_settings(frame_data)?;
+                    self.record_webtransport_settings(
+                        frame_data,
+                        conn.peer_supports_reliable_reset(),
+                    )?;
                     if let Some(stream) = self.streams.get_mut(&stream_id) {
                         stream.settings_received = true;
                     }

@@ -277,6 +277,9 @@ pub enum Frame<'a> {
     Ack { ack_delay: u64, ranges: AckRanges, ecn_counts: Option<EcnCounts> },
     /// RESET_STREAM frame abruptly terminating send-side of a stream.
     ResetStream { stream_id: u64, error_code: u64, final_size: u64 },
+    /// RESET_STREAM_AT frame: like RESET_STREAM, but the first `reliable_size` bytes still
+    /// arrive (draft-ietf-quic-reliable-stream-reset-11).
+    ResetStreamAt { stream_id: u64, error_code: u64, final_size: u64, reliable_size: u64 },
     /// STOP_SENDING frame requesting the peer stop sending on a stream.
     StopSending { stream_id: u64, error_code: u64 },
     /// CRYPTO frame carrying TLS handshake data.

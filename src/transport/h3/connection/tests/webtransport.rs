@@ -23,6 +23,8 @@ impl Pair {
     fn new(client_offers: bool, server_offers: bool) -> Self {
         let BenchConnectionPair { mut client, mut server, recv_info } =
             bench_paired_1rtt_connections();
+        client.allow_reliable_reset_for_test();
+        server.allow_reliable_reset_for_test();
         let config = must_succeed(Config::new());
         let endpoint = |transport: &mut Transport, offers: bool| {
             must_succeed(if offers {
@@ -102,6 +104,54 @@ impl Pair {
         h3.write_webtransport_stream(transport, stream_id, data, fin)
     }
 
+    fn reset(&mut self, side: Side, stream_id: u64, code: u32) -> Result<(), Error> {
+        let (h3, transport) = match side {
+            Side::Client => (&mut self.client_h3, &mut self.client),
+            Side::Server => (&mut self.server_h3, &mut self.server),
+        };
+        h3.reset_webtransport_stream(transport, stream_id, code)
+    }
+
+    fn lose_packets(&mut self, from: Side, count: usize) {
+        let sender = match from {
+            Side::Client => &mut self.client,
+            Side::Server => &mut self.server,
+        };
+        let mut packet = [0u8; 2048];
+        for _ in 0..count {
+            let _ = sender.send(&mut packet);
+        }
+    }
+
+    fn run_recovery_timer(&mut self, side: Side) {
+        let transport = match side {
+            Side::Client => &mut self.client,
+            Side::Server => &mut self.server,
+        };
+        if let Some(deadline) = transport.recovery_deadline() {
+            std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+            transport.on_recovery_timeout(std::time::Instant::now());
+        }
+    }
+
+    fn move_one_packet(&mut self, from: Side) {
+        let back = crate::transport::RecvInfo {
+            from: self.recv_info.to,
+            to: self.recv_info.from,
+            ecn: None,
+        };
+        let (sender, receiver, info) = match from {
+            Side::Client => (&mut self.client, &mut self.server, &self.recv_info),
+            Side::Server => (&mut self.server, &mut self.client, &back),
+        };
+        let mut packet = [0u8; 2048];
+        match sender.send(&mut packet) {
+            Ok((length, _)) => drop(must_succeed(receiver.recv(&mut packet[..length], info))),
+            // The congestion window waits for acknowledgements.
+            Err(_) => drop(self.exchange()),
+        }
+    }
+
     fn h3(&self, side: Side) -> &Connection {
         match side {
             Side::Client => &self.client_h3,
@@ -166,6 +216,12 @@ fn varints(values: &[u64]) -> Vec<u8> {
     encoded
 }
 
+fn reset_with(events: &[(Side, u64, Event)], side: Side, stream_id: u64, code: u64) -> bool {
+    events.iter().any(|(at, id, event)| {
+        *at == side && *id == stream_id && matches!(event, Event::Reset(got) if *got == code)
+    })
+}
+
 fn has_data(events: &[(Side, u64, Event)], side: Side, stream_id: u64) -> bool {
     events
         .iter()
@@ -221,7 +277,9 @@ fn every_missing_capability_of_the_peer_prevents_a_session() {
     let mut supports = |settings: &[[u64; 2]]| {
         let payload = varints(&settings.concat());
         [&mut pair.client_h3, &mut pair.server_h3].map(|h3| {
-            must_succeed(h3.record_webtransport_settings(&payload));
+            must_succeed(h3.record_webtransport_settings(&payload, false));
+            assert!(!h3.peer_supports_webtransport(), "without RESET_STREAM_AT");
+            must_succeed(h3.record_webtransport_settings(&payload, true));
             h3.peer_supports_webtransport()
         })
     };
@@ -377,10 +435,16 @@ fn webtransport_stream_limits_and_duplicate_acceptance_fail_closed() {
     }
     pair.exchange();
 
-    // A peer that ignores its limit is refused by the receiver as well.
+    // A peer that ignores its limit is refused by the receiver as well. Only the session ends
+    // (draft 16 section 5.6.2).
     let stream_id = pair.client_h3.next_uni_stream_id;
     pair.send_raw(stream_id, &[&varints(&[UNIDIRECTIONAL_STREAM_TYPE, session_id])], false);
-    assert!(matches!(pair.try_exchange(), Err(Error::ExcessiveLoad)));
+    let events = pair.exchange();
+    for side in [Side::Client, Side::Server] {
+        assert!(reset_with(&events, side, session_id, WT_FLOW_CONTROL_ERROR), "{events:?}");
+        assert_eq!(pair.h3(side).webtransport_session_count(), 0);
+    }
+    assert!(!pair.server_h3.streams.contains_key(&stream_id));
 }
 
 #[test]
@@ -707,4 +771,120 @@ fn capsules_may_be_split_anywhere_and_unknown_ones_are_skipped() {
             false
         )
         .is_err());
+}
+
+#[test]
+fn application_errors_skip_the_reserved_code_points() {
+    for (application, http3) in [
+        (0, 0x52e4_a40f_a8db),
+        (0x1d, 0x52e4_a40f_a8f8),
+        (0x1e, 0x52e4_a40f_a8fa),
+        (u32::MAX, 0x52e5_ac98_3162),
+    ] {
+        assert_eq!(application_error_to_http3(application), http3);
+        assert_eq!(application_error_from_http3(http3), Some(application));
+    }
+    for other in [0x52e4_a40f_a8f9, 0x52e4_a40f_a8da, 0x52e5_ac98_3163, WT_SESSION_GONE] {
+        assert_eq!(application_error_from_http3(other), None);
+    }
+}
+
+/// Without the reliable header the peer could not tell whose stream was reset, and both sides
+/// would count the lost bytes differently until the session was stuck.
+#[test]
+fn a_reset_keeps_the_credit_of_both_sides_equal() {
+    for (side, peer) in BOTH_WAYS {
+        for kind in [StreamKind::Unidirectional, StreamKind::Bidirectional] {
+            let (mut pair, session_id) = Pair::with_session();
+            let mut moved = 0u64;
+            for round in 0..12u32 {
+                let (h3, transport) = match side {
+                    Side::Client => (&mut pair.client_h3, &mut pair.client),
+                    Side::Server => (&mut pair.server_h3, &mut pair.server),
+                };
+                let data = vec![7u8; 200_000];
+                let stream_id = must_succeed(
+                    h3.send_webtransport_stream(transport, session_id, kind, &data, false),
+                );
+                moved += data.len() as u64;
+                assert!(moved < 12 * LOCAL_CREDIT.data_bytes);
+                if round % 2 == 1 {
+                    pair.exchange();
+                }
+                // Some bytes leave and get lost, which only the final size tells the peer.
+                pair.lose_packets(side, 5);
+                // Otherwise only the header and a little data leave before the reset.
+                while let Err(error) = pair.reset(side, stream_id, round) {
+                    assert!(matches!(error, Error::Done), "{error:?}");
+                    pair.move_one_packet(side);
+                }
+                let code = application_error_to_http3(round);
+                let mut events = Vec::new();
+                for _ in 0..200 {
+                    events.extend(pair.exchange());
+                    if reset_with(&events, peer, stream_id, code) {
+                        break;
+                    }
+                    while pair.h3(peer).streams.contains_key(&stream_id)
+                        && !pair.body(peer, stream_id).is_empty()
+                    {}
+                    pair.run_recovery_timer(side);
+                }
+                assert!(reset_with(&events, peer, stream_id, code), "{side:?} {kind:?} {round}");
+                if kind == StreamKind::Bidirectional {
+                    // The other direction ends as well, which frees the stream.
+                    let _ = pair.write(peer, stream_id, &[], true);
+                    pair.exchange();
+                }
+                assert!(pair.h3(peer).webtransport_session_established(session_id));
+                let (sent, _) = pair.h3(side).webtransport_data_used(session_id).unwrap();
+                let (_, received) = pair.h3(peer).webtransport_data_used(session_id).unwrap();
+                assert_eq!(sent, received, "{side:?} {kind:?} {round}");
+            }
+        }
+    }
+}
+
+#[test]
+fn closing_a_session_tells_the_reason_and_ends_its_streams() {
+    for (side, peer) in BOTH_WAYS {
+        let (mut pair, session_id) = Pair::with_session();
+        let stream_id = pair.send(peer, session_id, StreamKind::Bidirectional, b"open");
+        pair.exchange();
+        // A long reason is cut at a character boundary.
+        let closure = Closure { code: 77, reason: "ü".repeat(600) };
+        let (h3, transport) = match side {
+            Side::Client => (&mut pair.client_h3, &mut pair.client),
+            Side::Server => (&mut pair.server_h3, &mut pair.server),
+        };
+        must_succeed(h3.close_webtransport_session(transport, session_id, &closure));
+        assert!(h3.close_webtransport_session(transport, session_id, &closure).is_err());
+        let events = pair.exchange();
+        assert!(reset_with(&events, peer, stream_id, WT_SESSION_GONE), "{events:?}");
+        let h3 = match peer {
+            Side::Client => &mut pair.client_h3,
+            Side::Server => &mut pair.server_h3,
+        };
+        let expected = Closure { code: 77, reason: "ü".repeat(512) };
+        assert_eq!(h3.next_closed_webtransport_session(), Some((session_id, expected)));
+        assert_eq!(h3.next_closed_webtransport_session(), None);
+        for side in [side, peer] {
+            assert_eq!(pair.h3(side).webtransport_session_count(), 0);
+            assert!(!pair.h3(side).streams.contains_key(&stream_id));
+        }
+    }
+}
+
+#[test]
+fn a_malformed_close_resets_the_session() {
+    let too_long = [&[0u8; 4][..], &[b'a'; 1025]].concat();
+    for payload in [&[0u8, 0, 0][..], &[0, 0, 0, 1, 0xFF], &too_long] {
+        let (mut pair, session_id) = Pair::with_session();
+        let capsule = Connection::encode_capsule(WT_CLOSE_SESSION, payload);
+        must_succeed(pair.client_h3.send_body(&mut pair.client, session_id, &capsule, false));
+        let events = pair.exchange();
+        assert!(reset_with(&events, Side::Client, session_id, H3_MESSAGE_ERROR), "{events:?}");
+        assert_eq!(pair.server_h3.webtransport_session_count(), 0);
+        assert_eq!(pair.server_h3.next_closed_webtransport_session(), None);
+    }
 }

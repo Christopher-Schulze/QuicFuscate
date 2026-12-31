@@ -25,6 +25,8 @@ pub(super) struct Grant {
     pub(super) uni: u64,
     /// Number of streams the other endpoint may open, by type.
     pub(super) streams: [u64; 2],
+    /// The other endpoint may send RESET_STREAM_AT.
+    pub(super) reliable_reset: bool,
 }
 
 impl Grant {
@@ -35,6 +37,7 @@ impl Grant {
             foreign_bidi: config.initial_max_stream_data_bidi_remote,
             uni: config.initial_max_stream_data_uni,
             streams: [config.initial_max_streams_bidi, config.initial_max_streams_uni],
+            reliable_reset: false,
         }
     }
 
@@ -219,10 +222,16 @@ impl Connection {
         let beyond_final_size = stream
             .recv_final_size
             .is_some_and(|final_size| end > final_size || (fin && end != final_size));
+        let already_counted = stream.recv_reset.is_some();
         if beyond_final_size || (fin && end < stream.recv_off) {
             return Err(self.fail_connection(ConnectionError::FinalSize, FINAL_SIZE_ERROR));
         }
-        let added = Self::newly_covered_bytes(stream.recv_next, &stream.recv_frags, offset, end);
+        // A reset with reliable bytes counted the whole stream at once.
+        let added = if already_counted {
+            0
+        } else {
+            Self::newly_covered_bytes(stream.recv_next, &stream.recv_frags, offset, end)
+        };
         if end > stream.max_stream_data_rx
             || self.conn_bytes_recvd.saturating_add(added) > self.conn_max_data
         {
@@ -263,26 +272,167 @@ impl Connection {
         if !self.admit_stream_frame(stream_id, Half::Receive)? {
             return Ok(());
         }
+        if self.fix_final_size(stream_id, error_code, final_size)? {
+            self.end_receiving_by_reset(stream_id, error_code)?;
+        }
+        Ok(())
+    }
+
+    /// The peer gave up sending, but the application still gets the first bytes.
+    pub(super) fn on_reset_stream_at(
+        &mut self,
+        stream_id: u64,
+        error_code: u64,
+        final_size: u64,
+        reliable_size: u64,
+    ) -> Result<(), ConnectionError> {
+        if reliable_size > final_size {
+            return Err(self.fail_connection(ConnectionError::InvalidFrame, FRAME_ENCODING_ERROR));
+        }
+        if reliable_size == 0 {
+            return self.on_reset_stream(stream_id, error_code, final_size);
+        }
+        if !self.admit_stream_frame(stream_id, Half::Receive)?
+            || !self.fix_final_size(stream_id, error_code, final_size)?
+        {
+            return Ok(());
+        }
+        if let Some(stream) = self.streams.get_mut(&stream_id) {
+            let known = stream.recv_reset.map_or(u64::MAX, |reset| reset.reliable_size);
+            // Reordering may bring an older and larger promise last. The smallest one counts.
+            let reliable_size = reliable_size.min(known);
+            stream.recv_reset = Some(crate::transport::ReliableReset { error_code, reliable_size });
+        }
+        self.finish_reliable_reset(stream_id)
+    }
+
+    /// Check and count the final size that a reset announces. `false` if the receive half is
+    /// already finished.
+    fn fix_final_size(
+        &mut self,
+        stream_id: u64,
+        error_code: u64,
+        final_size: u64,
+    ) -> Result<bool, ConnectionError> {
         let Some(stream) = self.streams.get_mut(&stream_id).filter(|stream| !stream.recv_done)
         else {
-            return Ok(());
+            return Ok(false);
         };
         if final_size < stream.recv_off
             || stream.recv_final_size.is_some_and(|known| known != final_size)
         {
             return Err(self.fail_connection(ConnectionError::FinalSize, FINAL_SIZE_ERROR));
         }
-        // Bytes that never arrive still count against the connection window.
-        let missing = final_size - stream.recv_off;
+        if let Some(reset) = stream.recv_reset {
+            if reset.error_code != error_code {
+                let error = ConnectionError::InvalidStreamState(stream_id);
+                return Err(self.fail_connection(error, STREAM_STATE_ERROR));
+            }
+            return Ok(true);
+        }
+        // Bytes that never arrive still count against the connection window, gaps included.
+        let missing =
+            Self::newly_covered_bytes(stream.recv_next, &stream.recv_frags, 0, final_size);
         let exceeds_stream = final_size > stream.max_stream_data_rx;
-        stream.discard_received();
+        stream.recv_final_size = Some(final_size);
         self.conn_bytes_recvd = self.conn_bytes_recvd.saturating_add(missing);
         if exceeds_stream || self.conn_bytes_recvd > self.conn_max_data {
             return Err(self.fail_connection(ConnectionError::FlowControl, FLOW_CONTROL_ERROR));
         }
-        self.enqueue_peer_stream_reset(stream_id, error_code)?;
+        Ok(true)
+    }
+
+    /// Report the reset once the application read what the peer promised.
+    pub(super) fn finish_reliable_reset(&mut self, stream_id: u64) -> Result<(), ConnectionError> {
+        let Some(stream) = self.streams.get(&stream_id).filter(|stream| !stream.recv_done) else {
+            return Ok(());
+        };
+        match stream.recv_reset {
+            Some(reset)
+                if stream.recv_next >= reset.reliable_size && stream.recv_buf.is_empty() =>
+            {
+                self.end_receiving_by_reset(stream_id, reset.error_code)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn end_receiving_by_reset(
+        &mut self,
+        stream_id: u64,
+        error_code: u64,
+    ) -> Result<(), ConnectionError> {
+        let mut final_size = 0;
+        if let Some(stream) = self.streams.get_mut(&stream_id) {
+            final_size = stream.recv_final_size.unwrap_or(stream.recv_off);
+            stream.discard_received();
+        }
+        self.enqueue_peer_stream_reset(stream_id, error_code, final_size)?;
         self.free_finished_stream(stream_id);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::transport) fn allow_reliable_reset_for_test(&mut self) {
+        self.stream_limits.theirs.reliable_reset = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn stream_limits_for_test(&self) -> Grant {
+        self.stream_limits.theirs
+    }
+
+    /// Whether the peer understands RESET_STREAM_AT.
+    #[cfg(test)]
+    pub(in crate::transport) fn peer_supports_reliable_reset(&self) -> bool {
+        self.stream_limits.theirs.reliable_reset
+    }
+
+    /// End the send half early. The first `reliable_size` bytes still arrive, everything after
+    /// them may get lost. `Done` if they have not left yet, then try again after sending.
+    /// Returns the final size, which leaves out what was never sent.
+    /// Only WebTransport needs it, which product builds do not offer yet.
+    #[cfg(test)]
+    pub(in crate::transport) fn reset_stream_at(
+        &mut self,
+        stream_id: u64,
+        error_code: u64,
+        reliable_size: u64,
+    ) -> Result<u64, ConnectionError> {
+        if !self.peer_supports_reliable_reset() {
+            return Err(ConnectionError::InvalidState);
+        }
+        let Some(stream) = self.streams.get_mut(&stream_id).filter(|stream| !stream.send_reset)
+        else {
+            return Err(ConnectionError::InvalidStreamState(stream_id));
+        };
+        if reliable_size > stream.send_off {
+            return Err(ConnectionError::Done);
+        }
+        let discarded = stream.discard_unsent();
+        stream.send_done = false;
+        let final_size = stream.send_off;
+        self.send_buffered_bytes = self.send_buffered_bytes.saturating_sub(discarded);
+        Self::queue_control_frame(
+            &mut self.pending_control,
+            Frame::ResetStreamAt { stream_id, error_code, final_size, reliable_size },
+        );
+        let expendable: Vec<u64> = self
+            .stream_transmissions
+            .iter()
+            .filter(|(_, sent)| sent.stream_id == stream_id && sent.offset >= reliable_size)
+            .map(|(transmission_id, _)| *transmission_id)
+            .collect();
+        for transmission_id in expendable {
+            self.retire_stream_transmission(transmission_id);
+        }
+        if let Some(stream) = self.streams.get_mut(&stream_id) {
+            if stream.unacknowledged == 0 {
+                stream.send_done = true;
+                self.free_finished_stream(stream_id);
+            }
+        }
+        Ok(final_size)
     }
 
     /// The peer does not want our data: end the stream with its error code.
@@ -294,7 +444,8 @@ impl Connection {
         if !self.admit_stream_frame(stream_id, Half::Send)? {
             return Ok(());
         }
-        let Some(stream) = self.streams.get_mut(&stream_id).filter(|stream| !stream.send_done)
+        // After a reset neither the final size nor the error code may change any more.
+        let Some(stream) = self.streams.get_mut(&stream_id).filter(|stream| !stream.send_reset)
         else {
             return Ok(());
         };

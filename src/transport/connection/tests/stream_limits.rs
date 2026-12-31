@@ -2,7 +2,7 @@ use super::super::streams::Grant;
 use super::*;
 
 /// Let both sides send everything they have.
-fn exchange(pair: &mut BenchConnectionPair) {
+pub(super) fn exchange(pair: &mut BenchConnectionPair) {
     let to_client = RecvInfo { from: pair.recv_info.to, to: pair.recv_info.from, ecn: None };
     let mut packet = [0u8; 2048];
     for _ in 0..8 {
@@ -22,13 +22,21 @@ fn exchange(pair: &mut BenchConnectionPair) {
 }
 
 /// Deliver one frame of the client to the server.
-fn deliver(pair: &mut BenchConnectionPair, frame: &Frame<'static>) -> Result<(), ConnectionError> {
+pub(super) fn deliver(
+    pair: &mut BenchConnectionPair,
+    frame: &Frame<'static>,
+) -> Result<(), ConnectionError> {
     let mut packet = [0u8; 2048];
     let length = pair.client.send_test_short_frame(&mut packet, frame).expect("frame");
     pair.server.recv(&mut packet[..length], &pair.recv_info).map(drop)
 }
 
-fn stream_frame(stream_id: u64, offset: u64, length: usize, fin: bool) -> Frame<'static> {
+pub(super) fn stream_frame(
+    stream_id: u64,
+    offset: u64,
+    length: usize,
+    fin: bool,
+) -> Frame<'static> {
     Frame::Stream { stream_id, offset, data: vec![7u8; length].into(), fin }
 }
 
@@ -119,7 +127,14 @@ fn a_peer_that_breaks_a_stream_rule_is_closed_with_the_right_code() {
 #[test]
 fn sending_respects_what_the_peer_allows_until_it_allows_more() {
     let mut pair = bench_paired_1rtt_connections();
-    let grant = Grant { data: 12, own_bidi: 1, foreign_bidi: 8, uni: 0, streams: [2, 1] };
+    let grant = Grant {
+        data: 12,
+        own_bidi: 1,
+        foreign_bidi: 8,
+        uni: 0,
+        streams: [2, 1],
+        reliable_reset: false,
+    };
     pair.client.apply_peer_grant(grant);
     let blocked = |client: &Connection, wanted: &Frame<'static>| {
         client.pending_control.iter().any(|frame| frame == wanted)

@@ -88,7 +88,8 @@ pub struct Connection {
     pub(super) write_key: WriteKeyUse,
     pub(super) readable_streams: VecDeque<u64>,
     pub(super) readable_stream_ids: HashSet<u64>,
-    pub(super) reset_streams: VecDeque<(u64, u64)>,
+    /// Stream, error code and final size of resets that the application did not take yet.
+    pub(super) reset_streams: VecDeque<(u64, u64, u64)>,
     pub(super) reset_stream_ids: HashSet<u64>,
     pub(super) writable_streams: VecDeque<u64>,
     pub(super) writable_stream_ids: HashSet<u64>,

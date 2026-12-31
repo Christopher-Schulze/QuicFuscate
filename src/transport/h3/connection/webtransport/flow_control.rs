@@ -108,24 +108,49 @@ impl Connection {
         }
         session.capsules.extend_from_slice(data);
         let outcome = Self::decode_masque_capsules(&mut session.capsules).and_then(|capsules| {
-            capsules.iter().try_for_each(|(kind, payload)| session.apply_capsule(*kind, payload))
+            for (kind, payload) in capsules {
+                if kind == WT_CLOSE_SESSION {
+                    return Closure::parse(&payload).map(Some);
+                }
+                session.apply_capsule(kind, &payload)?;
+            }
+            Ok(None)
         });
-        if outcome.is_err() {
-            self.abort_webtransport_session(conn, session_id, WT_FLOW_CONTROL_ERROR)?;
+        match outcome {
+            Ok(None) => {}
+            Ok(Some(closure)) => self.finish_webtransport_session(conn, session_id, closure)?,
+            Err(Error::InternalError) => {
+                self.abort_webtransport_session(conn, session_id, H3_MESSAGE_ERROR)?;
+            }
+            Err(_) => self.abort_webtransport_session(conn, session_id, WT_FLOW_CONTROL_ERROR)?,
         }
         Ok(true)
     }
 
     /// End a session after an error of the peer. The HTTP/3 connection goes on.
-    fn abort_webtransport_session(
+    pub(super) fn abort_webtransport_session(
         &mut self,
         conn: &mut Transport,
         session_id: u64,
         error_code: u64,
     ) -> Result<(), Error> {
-        let reset = |conn: &mut Transport, stream_id, code| {
-            conn.on_stop_sending(stream_id, code).map_err(|_| Error::InternalError)
-        };
+        self.reset_webtransport_streams_of(conn, session_id)?;
+        conn.on_stop_sending(session_id, error_code).map_err(|_| Error::InternalError)?;
+        self.forget_webtransport_stream(session_id);
+        // The event says more than a regular end.
+        if let Some(webtransport) = self.webtransport.as_mut() {
+            webtransport.closed.retain(|(closed, _)| *closed != session_id);
+        }
+        self.pending_events.push_back((session_id, Event::Reset(error_code)));
+        Ok(())
+    }
+
+    /// Reset our half of every data stream, because its session is over.
+    pub(super) fn reset_webtransport_streams_of(
+        &mut self,
+        conn: &mut Transport,
+        session_id: u64,
+    ) -> Result<(), Error> {
         if let Some(webtransport) = self.webtransport.as_ref() {
             let one_way_from_peer =
                 |stream_id: u64| stream_id & 0x02 != 0 && (stream_id & 0x01 == 0) == self.is_server;
@@ -133,13 +158,42 @@ impl Connection {
                 webtransport.session_of_stream.iter().filter(|(_, owner)| **owner == session_id)
             {
                 if !one_way_from_peer(stream_id) {
-                    reset(conn, stream_id, WT_SESSION_GONE)?;
+                    conn.on_stop_sending(stream_id, WT_SESSION_GONE)
+                        .map_err(|_| Error::InternalError)?;
                 }
             }
         }
-        reset(conn, session_id, error_code)?;
-        self.forget_webtransport_stream(session_id);
-        self.pending_events.push_back((session_id, Event::Reset(error_code)));
+        Ok(())
+    }
+
+    /// Count a data stream that the peer reset. Bytes that never arrived used credit as well, or
+    /// both endpoints would disagree about the rest.
+    pub(in super::super) fn settle_reset_webtransport_stream(
+        &mut self,
+        conn: &mut Transport,
+        stream_id: u64,
+        final_size: u64,
+    ) -> Result<(), Error> {
+        let Some(session_id) = self.webtransport_session_of(stream_id) else {
+            return Ok(());
+        };
+        let Some(stream) = self.streams.get(&stream_id) else {
+            return Ok(());
+        };
+        let unread = stream.body_buffer.len();
+        let sent_by_us = (stream_id & 0x01 == 1) == self.is_server;
+        // The header belongs to whoever opened the stream.
+        let header = if sent_by_us { 0 } else { webtransport_header_len(session_id) };
+        let missing = final_size.saturating_sub(header + stream._received_bytes as u64) as usize;
+        let session = self
+            .webtransport
+            .as_mut()
+            .and_then(|state| state.sessions.get_mut(&session_id))
+            .ok_or(Error::IdError)?;
+        if session.used_by_peer.use_data(missing, &session.granted_to_peer).is_err() {
+            return self.abort_webtransport_session(conn, session_id, WT_FLOW_CONTROL_ERROR);
+        }
+        session.consumed.data_bytes += (unread + missing) as u64;
         Ok(())
     }
 
