@@ -2166,7 +2166,7 @@ Supported versions are QUIC v2 (`0x6b3343cf`) and v1 (`0x00000001`). `transport.
 | Pending control frames | 256 |
 | Pending stream resets | 1,024 |
 
-Receive flow control counts only newly covered bytes. Duplicates and overlaps cost no credit. An ACK is cleared from the pending state only after its frame was written. A queued close is sent ahead of other control frames.
+Receive flow control counts only newly covered bytes. Duplicates and overlaps cost no credit. An ACK is cleared from the pending state only after its frame was written. A queued close is sent ahead of other control frames. Flow control limits, stream resets and connection IDs stay with their packet until it is acknowledged. If it is lost, they are sent again, limits with their present value.
 
 `transport::Connection::key_update()` returns a `Result`. With a TLS provider, the provider owns the write-key change, and a failure leaves the key phase unchanged.
 
