@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { isBrowserDocumentVisible } from "@quicfuscate/time";
 
   // ---------------------------------------------------------------------------
@@ -12,6 +13,7 @@
   const SAMPLE_COUNT = HISTORY_SECONDS * UPDATES_PER_SECOND; // 1710
   const MINIMAL_SMOOTHING_ALPHA = 0.14;
   const MAX_RENDER_POINTS = 720;
+  const BITS_PER_MEGABIT = 1_000_000;
 
   const DOWN_COLOR = "rgba(92,103,245,0.96)";
   const UP_COLOR = "rgba(131,103,245,0.94)";
@@ -21,6 +23,7 @@
 
   // -- Props ------------------------------------------------------------------
   interface Props {
+    /** Bits per second, like `upBps`. */
     downBps: number;
     upBps: number;
     isActive: boolean;
@@ -31,9 +34,11 @@
   // -- Reactive state ---------------------------------------------------------
   let canvasEl: HTMLCanvasElement | undefined = $state(undefined);
   let containerEl: HTMLDivElement | undefined = $state(undefined);
-  let cssW = $state(0);
-  let cssH = $state(0);
   let currentScale = $state(1); // Mbit/s
+
+  // -- Drawing size (non-reactive: the drawing effect writes it and must not restart because of it)
+  let cssW = 0;
+  let cssH = 0;
 
   // -- Circular buffers (non-reactive, mutation only) -------------------------
   const downBuf = new Float32Array(SAMPLE_COUNT);
@@ -206,7 +211,7 @@
 
   // -- Scale hysteresis -------------------------------------------------------
   function computeScale(rawMaxBps: number, prev: number): number {
-    const rawMaxMbps = rawMaxBps / 125000; // bytes/s -> Mbit/s
+    const rawMaxMbps = rawMaxBps / BITS_PER_MEGABIT;
     const paddedMax = rawMaxMbps * 1.08;
     if (paddedMax <= prev * 0.92 && paddedMax >= prev * 0.56) return prev;
     // find next nice step
@@ -255,7 +260,7 @@
     const newScale = computeScale(rawMax, currentScale);
     if (newScale !== currentScale) currentScale = newScale;
 
-    const maxBps = currentScale * 125000; // Mbit/s -> bytes/s
+    const maxBps = currentScale * BITS_PER_MEGABIT;
     const scaleY = h / 28;
 
     // Only draw traces and endpoints when there's actual data
@@ -301,54 +306,64 @@
   }
 
   // -- Lifecycle via $effect --------------------------------------------------
-  $effect(() => {
-    if (!containerEl) return;
+  let frameId: number | null = null;
 
-    let samplingId: ReturnType<typeof setInterval> | null = null;
-    let rafId: number | null = null;
-    let running = true;
-    let tabVisible = isBrowserDocumentVisible();
-
-    // Capture initial size
-    cssW = containerEl.clientWidth;
-    cssH = containerEl.clientHeight;
-    gridDirty = true;
-
-    // ResizeObserver
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const cr = entry.contentRect;
-        if (cr.width !== cssW || cr.height !== cssH) {
-          cssW = cr.width;
-          cssH = cr.height;
-          gridDirty = true;
-        }
-      }
+  /** Draw once with the next frame. Nothing is drawn while nothing changes. */
+  function requestDraw(): void {
+    if (frameId !== null || !isBrowserDocumentVisible()) return;
+    frameId = requestAnimationFrame(() => {
+      frameId = null;
+      renderFrame();
     });
-    ro.observe(containerEl);
+  }
 
-    // Visibility
+  // Size, pixel density and visibility
+  $effect(() => {
+    const container = containerEl;
+    if (!container) return;
+
+    const ro = new ResizeObserver(() => {
+      const { clientWidth, clientHeight } = container;
+      if (clientWidth === cssW && clientHeight === cssH) return;
+      cssW = clientWidth;
+      cssH = clientHeight;
+      gridDirty = true;
+      requestDraw();
+    });
+    ro.observe(container);
+
+    let density: MediaQueryList | null = null;
+    function onDensityChange(): void {
+      density?.removeEventListener("change", onDensityChange);
+      density = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      density.addEventListener("change", onDensityChange);
+      requestDraw();
+    }
+    onDensityChange();
+
     function onVisChange(): void {
-      tabVisible = isBrowserDocumentVisible();
       resetSamples();
-      if (!tabVisible && rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      if (tabVisible && rafId === null && running) {
-        rafLoop();
-      }
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      frameId = null;
+      requestDraw();
     }
     document.addEventListener("visibilitychange", onVisChange);
 
-    // Sampling - only when active, reset when inactive
-    samplingId = setInterval(() => {
-      if (!tabVisible) return;
-      if (!isActive) {
-        // Reset buffers when not active - no phantom lines
-        resetSamples();
-        return;
-      }
+    return () => {
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      frameId = null;
+      ro.disconnect();
+      density?.removeEventListener("change", onDensityChange);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  });
+
+  // Sampling - only while active, and every activation starts empty, so there are no phantom lines
+  $effect(() => {
+    if (!isActive) return;
+    untrack(requestDraw);
+    const samplingId = setInterval(() => {
+      if (!isBrowserDocumentVisible()) return;
       // Exponential smoothing
       smoothedDown += MINIMAL_SMOOTHING_ALPHA * (downBps - smoothedDown);
       smoothedUp += MINIMAL_SMOOTHING_ALPHA * (upBps - smoothedUp);
@@ -356,24 +371,12 @@
       upBuf[writeIdx] = smoothedUp;
       writeIdx = (writeIdx + 1) % SAMPLE_COUNT;
       if (sampleCount < SAMPLE_COUNT) sampleCount++;
+      requestDraw();
     }, SAMPLE_INTERVAL_MS);
-
-    // RAF loop
-    function rafLoop(): void {
-      if (!running) return;
-      renderFrame();
-      if (tabVisible && running) {
-        rafId = requestAnimationFrame(rafLoop);
-      }
-    }
-    if (tabVisible) rafLoop();
-
     return () => {
-      running = false;
-      if (samplingId !== null) clearInterval(samplingId);
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      ro.disconnect();
-      document.removeEventListener("visibilitychange", onVisChange);
+      clearInterval(samplingId);
+      resetSamples();
+      requestDraw();
     };
   });
 </script>
