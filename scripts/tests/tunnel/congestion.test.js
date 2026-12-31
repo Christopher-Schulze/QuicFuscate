@@ -37,3 +37,25 @@ test("stays usable on a bad mobile path", () => withNetwork(async (net) => {
   await client.impair();
   expect((await client.ping(SERVER, 20)).loss).toBeLessThan(0.1);
 }));
+
+// Most devices use CUBIC, which fills every queue that it finds. The queue of the link stays short, so it is ours that has to.
+test("a transfer leaves the round trips of everybody else alone", () => withNetwork(async (net) => {
+  const { server, client, gateways } = await net.tunnel();
+  for (const node of [client, server]) await node.run(["sysctl", "-w", "net.ipv4.tcp_congestion_control=cubic"]);
+  const [serverTunnel, clientTunnel] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
+  await server.serve([serverTunnel]);
+  await client.serve([clientTunnel]);
+  // Room for more than a second of data, as in many routers.
+  const link = ["delay", "10ms", "rate", "20mbit", "limit", "3000"];
+  await server.run(["tc", "qdisc", "replace", "dev", gateways[0], "root", "netem", ...link]);
+  await client.impair(...link);
+  for (const [direction, from, host] of /** @type {const} */ ([["download", server, clientTunnel], ["upload", client, serverTunnel]])) {
+    await from.tcp(host, 5_000_000, 60_000);
+    const [{ seconds }, { medianMs, loss }] = await Promise.all([from.tcp(host, 20_000_000, 60_000), client.ping(serverTunnel, 70)]);
+    console.log(`${direction}: ${(160 / seconds).toFixed(1)} Mbit/s, round trip ${medianMs} ms`);
+    expect(160 / seconds).toBeGreaterThan(14);
+    expect(loss).toBeLessThan(0.03);
+    // Without load it is 20 ms. With a single queue and a controller that kept its own it was 90 to 170 ms, now 55 to 85.
+    expect(medianMs).toBeLessThan(95);
+  }
+}));

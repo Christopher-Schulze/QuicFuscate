@@ -106,21 +106,21 @@ async function measure(comparison) {
   console.log(`samples ${JSON.stringify(results)}`);
 }
 
-/** Where both processes spend their time during one download: functions, then system calls. */
-async function profile() {
+/** Where both processes spend their time during a transfer: functions, then system calls. @param {"download" | "upload"} direction */
+async function profile(direction) {
   await withNetwork(async (net) => {
     const { server, client, vpn, connection } = await net.tunnel();
-    const receiver = `${TUNNEL.v4}.2`;
-    await client.serve([receiver]);
-    await server.tcp(receiver, TRANSFER_BYTES, 120_000);
+    const [sender, target, receiver] = direction === "download" ? [server, client, `${TUNNEL.v4}.2`] : [client, server, `${TUNNEL.v4}.1`];
+    await target.serve([receiver]);
+    await sender.tcp(receiver, TRANSFER_BYTES, 120_000);
     for (const [name, product] of /** @type {[string, { process: { child: { pid: number } } }][]} */ ([["client", connection], ["server", vpn]])) {
       const pid = String(product.process.child.pid);
       const data = net.path(`${name}.perf`);
       /** @param {string[]} command */
       const during = async (command) => {
         const observer = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
-        await server.tcp(receiver, TRANSFER_BYTES, 120_000);
-        await server.tcp(receiver, TRANSFER_BYTES, 120_000);
+        await sender.tcp(receiver, TRANSFER_BYTES, 120_000);
+        await sender.tcp(receiver, TRANSFER_BYTES, 120_000);
         observer.kill("SIGINT");
         const [output, errors] = await Promise.all([new Response(observer.stdout).text(), new Response(observer.stderr).text()]);
         await observer.exited;
@@ -190,8 +190,38 @@ async function idle() {
   }
 }
 
+/** Uploads of a growing number of clients at once. The volume stays the same, so only the number of connections differs. */
+async function clients() {
+  const ticks = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
+  for (const count of [1, 8, 32]) {
+    await withNetwork(async (net) => {
+      const { server, clients: nodes } = await net.standard(count);
+      const vpn = await net.startServer(server);
+      for (const [index, node] of nodes.entries()) await net.connect(vpn, node, { host: index + 2 });
+      const gateway = `${TUNNEL.v4}.1`;
+      await server.serve([gateway]);
+      const { pid } = vpn.process.child;
+      const upload = async (/** @type {number} */ bytes) => {
+        const started = performance.now();
+        await Promise.all(nodes.map((node) => node.tcp(gateway, Math.floor(bytes / count), 120_000)));
+        return (performance.now() - started) / 1000;
+      };
+      await upload(16_000_000);
+      const before = cpuSeconds(readFileSync(`/proc/${pid}/stat`, "utf8"), ticks);
+      let seconds = 0;
+      const load = async () => {
+        for (let run = 0; run < 3; run++) seconds += await upload(32_000_000);
+      };
+      const [, ping] = await Promise.all([load(), nodes[0].ping(gateway, 200, [], 0.03)]);
+      const used = cpuSeconds(readFileSync(`/proc/${pid}/stat`, "utf8"), ticks) - before;
+      const resident = /^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1];
+      console.log(`${count} clients: ${(768 / seconds).toFixed(0)} Mbit/s, server ${(used / 0.096).toFixed(1)} s/GB, ${(Number(resident) / 1024).toFixed(0)} MiB, rtt ${ping.medianMs} ms, p99 ${ping.p99Ms} ms, lost ${(ping.loss * 100).toFixed(0)}%`);
+    });
+  }
+}
+
 /** Measurements that compare no arms. @type {Record<string, () => Promise<void>>} */
-const SINGLE = { profile, hops, idle };
+const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), hops, idle, clients };
 
 /** @param {string[]} args */
 export async function runTunnelBenchmark(args) {

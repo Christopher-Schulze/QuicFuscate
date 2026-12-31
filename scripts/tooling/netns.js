@@ -580,7 +580,7 @@ export class Network {
   async connect(server, node, { host = 2, ...options } = {}) {
     const client = this.startClient(node, await server.issueQKey(), options);
     const needs = [client.process, server.process];
-    await this.tunnelReady(node, [`${TUNNEL.v4}.${host}/24`, `${TUNNEL.v6}:${host}/64`], [`${TUNNEL.v4}.1`, `${TUNNEL.v6}:1`], needs);
+    await this.tunnelReady(node, [`${TUNNEL.v4}.${host}/24`, `${TUNNEL.v6}:${host.toString(16)}/64`], [`${TUNNEL.v4}.1`, `${TUNNEL.v6}:1`], needs);
     if (!options.args?.includes("--split-tunnel")) await waitFor(`resolver of ${node.name}`, async () => (await node.resolver()) !== SERVER_ADDRESS, { needs });
     return client;
   }
