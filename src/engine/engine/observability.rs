@@ -11,6 +11,19 @@ impl QuicFuscateEngine {
 
     pub(super) fn refresh_stats(&self) {
         let metrics = &self.instrumentation;
+        let (recovered, received) = match self.server_metrics.as_ref() {
+            Some(server) => (
+                server.fec_packets_recovered.load(Ordering::Relaxed),
+                server.fec_packets_decoded.load(Ordering::Relaxed),
+            ),
+            None => self
+                .client_runtime
+                .as_ref()
+                .and_then(|runtime| runtime.connection())
+                .map_or((0, 0), |connection| connection.fec_recovery()),
+        };
+        self.stats.fec_recovered_packets.store(recovered, Ordering::Relaxed);
+        self.stats.fec_received_packets.store(received, Ordering::Relaxed);
         if let Some(metrics) = self.server_metrics.as_ref() {
             self.stats
                 .bytes_sent

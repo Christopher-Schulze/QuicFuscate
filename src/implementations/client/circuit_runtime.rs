@@ -193,6 +193,10 @@ impl ClientDataPlane {
         &mut self.hops[0]
     }
 
+    pub fn hops(&self) -> &[QuicFuscateConnection] {
+        &self.hops
+    }
+
     pub fn exit(&self) -> &QuicFuscateConnection {
         &self.hops[self.hops.len() - 1]
     }

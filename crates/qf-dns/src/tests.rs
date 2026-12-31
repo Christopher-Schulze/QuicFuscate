@@ -932,6 +932,41 @@ fn test_persona_cipher_list_rejects_unmappable_suites() {
     assert!(matches!(result, Err(DnsProxyError::ConfigError(_))));
 }
 
+/// The persona lists have only TLS 1.3 suites, so a server without TLS 1.3 is refused at the first message.
+#[test]
+fn a_persona_connection_needs_a_server_with_tls_1_3() {
+    #[derive(Debug)]
+    struct NoCertificate;
+    impl rustls::server::ResolvesServerCert for NoCertificate {
+        fn resolve(
+            &self,
+            _: rustls::server::ClientHello<'_>,
+        ) -> Option<std::sync::Arc<rustls::sign::CertifiedKey>> {
+            None
+        }
+    }
+    let answer_of = |version: &'static rustls::SupportedProtocolVersion| {
+        let config = forwarding::persona_rustls_config(&[0x1301, 0x1302, 0x1303]).expect("persona");
+        let name = "dns.example".try_into().expect("name");
+        let mut client = rustls::ClientConnection::new(config.into(), name).expect("client");
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).expect("hello");
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[version])
+            .expect("version")
+            .with_no_client_auth()
+            .with_cert_resolver(std::sync::Arc::new(NoCertificate));
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let mut server = rustls::ServerConnection::new(config.into()).expect("server");
+        server.read_tls(&mut hello.as_slice()).expect("read");
+        server.process_new_packets().expect_err("no certificate").to_string()
+    };
+    let (old, new) = (answer_of(&rustls::version::TLS12), answer_of(&rustls::version::TLS13));
+    assert!(old.contains("Tls12NotOffered"), "{old}");
+    assert!(new.contains("certificate"), "{new}");
+}
+
 #[test]
 fn test_client_policy_constructor_carries_stealth_flags() {
     let config = DnsProxyConfig::for_client_endpoints_with_policy(

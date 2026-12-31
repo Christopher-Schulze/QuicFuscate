@@ -1225,14 +1225,10 @@ async fn engine_stats(
         return Ok(None);
     }
     let stats = engine.stats();
-    let metrics = quicfuscate::instrumentation::global();
-    let fec_recovered_packets = metrics.fec.packets_recovered.load(Ordering::Relaxed);
-    let fec_decoded_packets = metrics.fec.packets_decoded.load(Ordering::Relaxed);
-    let fec_activity_percent = if fec_decoded_packets == 0 {
-        0.0
-    } else {
-        ((fec_recovered_packets as f64 / fec_decoded_packets as f64) * 100.0).clamp(0.0, 100.0)
-    };
+    let fec_recovered_packets = stats.fec_recovered_packets;
+    let fec_activity_percent =
+        (fec_recovered_packets as f64 / stats.fec_received_packets.max(1) as f64 * 100.0)
+            .clamp(0.0, 100.0);
     let stealth_mode = engine
         .active_stealth_mode()
         .map(|mode| mode.as_str().to_string())

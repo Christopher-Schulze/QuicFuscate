@@ -107,6 +107,8 @@ pub struct QuicFuscateConnection {
     /// every in-QUIC FEC frame of the peer, zero on a link without FEC.
     fec_capture_budget: u32,
     fec_source_copies: u64,
+    /// Packets that repair data brought back. Counted always, unlike the detailed FEC telemetry.
+    fec_recovered_packets: u64,
     fec_epoch_rejects: u64,
     /// Encoder state the current epoch describes.
     fec_tx_generation: u64,
@@ -694,6 +696,7 @@ impl QuicFuscateConnection {
             fec_peer: FecPeerSupport::Unknown,
             fec_capture_budget: 0,
             fec_source_copies: 0,
+            fec_recovered_packets: 0,
             fec_epoch_rejects: 0,
             fec_tx_generation: 0,
             fec_coding_failures: 0,
@@ -1153,6 +1156,7 @@ impl QuicFuscateConnection {
             data[1..protected_start].copy_from_slice(connection_id.as_ref());
             data[protected_start..].copy_from_slice(protected);
             self.deliver_wire_payload(data, from, to)?;
+            self.fec_recovered_packets += 1;
             self.conn.take_received_fec_tag();
         }
         Ok(())
@@ -1373,6 +1377,11 @@ impl QuicFuscateConnection {
     /// Return exact connection-local FEC policy, mode, and wire evidence.
     pub fn fec_telemetry_snapshot(&self) -> crate::fec::FecTelemetrySnapshot {
         self.fec.telemetry_snapshot()
+    }
+
+    /// Packets that repair data brought back, and all packets received including those.
+    pub fn fec_recovery(&self) -> (u64, u64) {
+        (self.fec_recovered_packets, self.conn.stats().recv as u64)
     }
 
     /// Returns current stealth mode for this connection.

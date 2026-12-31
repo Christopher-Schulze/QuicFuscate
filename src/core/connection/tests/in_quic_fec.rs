@@ -34,6 +34,19 @@ fn a_single_loss_is_recovered_without_retransmission() {
 }
 
 #[test]
+fn recovered_packets_are_counted_without_telemetry() {
+    let mut pair = stealth_pair();
+    pair.protect(4);
+    let before = pair.server.fec_recovery();
+    assert_eq!(before.0, 0);
+    pair.send_window(&fec_payloads(8, 700), &[1, 6]);
+    let (recovered, received) = pair.server.fec_recovery();
+    assert_eq!(recovered, 2);
+    assert!(received >= before.1 + 8, "recovered packets belong to the received ones");
+    assert_eq!(pair.client.fec_recovery().0, 0, "the sender recovered nothing");
+}
+
+#[test]
 fn bursts_are_recovered_also_across_window_borders() {
     recovers(1, 8, &[2, 3, 4, 5]);
     recovers(2, 48, &[30, 31, 32, 41]);

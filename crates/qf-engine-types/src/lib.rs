@@ -1317,6 +1317,10 @@ pub struct EngineStats {
     pub rtt_ms: AtomicU64,
     /// Packet loss percentage (0-100).
     pub loss_percent: AtomicU64,
+    /// Packets of the active connection that repair data brought back.
+    pub fec_recovered_packets: AtomicU64,
+    /// Packets of the active connection including those.
+    pub fec_received_packets: AtomicU64,
     /// Current stealth mode (as u8).
     pub stealth_mode: AtomicU64,
     /// Current FEC mode (as u8).
@@ -1339,6 +1343,8 @@ impl EngineStats {
             uptime_secs: self.uptime_secs.load(Ordering::Relaxed),
             rtt_ms: self.rtt_ms.load(Ordering::Relaxed),
             loss_percent: self.loss_percent.load(Ordering::Relaxed),
+            fec_recovered_packets: self.fec_recovered_packets.load(Ordering::Relaxed),
+            fec_received_packets: self.fec_received_packets.load(Ordering::Relaxed),
             data_plane_ready: self.data_plane_ready.load(Ordering::Relaxed),
             data_plane_faults: self.data_plane_faults.load(Ordering::Relaxed),
         }
@@ -1364,6 +1370,10 @@ pub struct StatsSnapshot {
     pub rtt_ms: u64,
     /// Current packet loss percentage (0-100).
     pub loss_percent: u64,
+    /// Packets of the active connection that repair data brought back.
+    pub fec_recovered_packets: u64,
+    /// Packets of the active connection including those.
+    pub fec_received_packets: u64,
     /// Whether the requested packet data plane is currently available.
     pub data_plane_ready: u64,
     /// Number of terminal data-plane faults observed by the active runtime.

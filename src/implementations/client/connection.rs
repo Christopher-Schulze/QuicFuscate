@@ -435,6 +435,16 @@ impl ClientConnection {
         guard.exit_mut().set_fec_control_policy(policy)
     }
 
+    /// Packets that repair data brought back and all received packets, summed over every hop.
+    pub fn fec_recovery(&self) -> (u64, u64) {
+        let guard = self.inner.lock();
+        guard
+            .hops()
+            .iter()
+            .map(|hop| hop.fec_recovery())
+            .fold((0, 0), |sum, hop| (sum.0 + hop.0, sum.1 + hop.1))
+    }
+
     /// Return exact active FEC policy, mode, and wire counters.
     pub fn fec_telemetry_snapshot(&self) -> crate::fec::FecTelemetrySnapshot {
         let guard = self.inner.lock();
