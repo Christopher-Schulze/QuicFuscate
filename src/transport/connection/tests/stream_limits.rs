@@ -174,3 +174,109 @@ fn stop_sending_and_reset_end_a_stream_once() {
     assert!(pair.client.streams.is_empty());
     assert!(pair.server.streams.is_empty());
 }
+
+/// Move packets one way until the sender is silent. Returns how many there were.
+fn move_packets(from: &mut Connection, to: &mut Connection, info: &RecvInfo, lose: bool) -> usize {
+    let mut packet = [0u8; 2048];
+    let mut count = 0;
+    while let Ok((length, _)) = from.send(&mut packet) {
+        if length == 0 {
+            break;
+        }
+        count += 1;
+        if !lose {
+            to.recv(&mut packet[..length], info).expect("a valid packet");
+        }
+    }
+    count
+}
+
+/// The receiver doubles its window once at three quarters. When that single frame was lost,
+/// nobody ever sent it again, and the transfer stood still for good.
+#[test]
+fn a_lost_window_update_does_not_stop_a_transfer() {
+    let BenchConnectionPair { mut client, mut server, recv_info } = bench_paired_1rtt_connections();
+    let to_client = RecvInfo { from: recv_info.to, to: recv_info.from, ecn: None };
+    let window = server.config.initial_max_stream_data_bidi_remote as usize;
+    let total = window + window / 2;
+    let chunk = [7u8; 1000];
+    let (mut written, mut read) = (0, 0);
+    let mut buffer = [0u8; 4096];
+    let (mut losses, mut idle) = (0, 0);
+    for _ in 0..4_000 {
+        let before = read;
+        while written < total && client.stream_send(0, &chunk, false).is_ok() {
+            written += chunk.len();
+        }
+        move_packets(&mut client, &mut server, &recv_info, false);
+        while let Ok((length, _)) = server.stream_recv(0, &mut buffer) {
+            if length == 0 {
+                break;
+            }
+            read += length;
+        }
+        // Lose every packet that carries the first window update.
+        let update =
+            server.pending_control.iter().any(|frame| matches!(frame, Frame::MaxStreamData { .. }));
+        let lose = update && losses == 0;
+        losses += usize::from(lose);
+        move_packets(&mut server, &mut client, &to_client, lose);
+        idle = if read > before { 0 } else { idle + 1 };
+        if read >= total || idle > 50 {
+            break;
+        }
+        // Later packets of the server prove the loss. The ACKs in the lost packet are missing as
+        // well, so the client needs its recovery timer to go on.
+        server.queue_ping();
+        if losses > 0 {
+            if let Some(deadline) = client.recovery_deadline() {
+                let wait = deadline.saturating_duration_since(client.clock.now());
+                std::thread::sleep(wait.min(std::time::Duration::from_millis(30)));
+                client.on_recovery_timeout(client.clock.now());
+            }
+        }
+    }
+    assert_eq!(losses, 1, "the update must have been lost once");
+    assert!(read >= total, "{read} of {total} bytes arrived");
+    assert!(server.sent_control.len() < 4, "acknowledged frames are forgotten");
+}
+
+#[test]
+fn lost_control_frames_return_with_their_present_value() {
+    let mut c = make_conn();
+    let frames = [
+        Frame::MaxData { max: 5 },
+        Frame::MaxStreamsBidi { max: 5 },
+        Frame::MaxStreamsUni { max: 5 },
+        // This stream does not exist any more.
+        Frame::MaxStreamData { stream_id: 4_000, max: 5 },
+        Frame::ResetStream { stream_id: 8, error_code: 3, final_size: 9 },
+        Frame::StopSending { stream_id: 12, error_code: 4 },
+        Frame::RetireConnectionId { seq_num: 2 },
+        Frame::HandshakeDone,
+        // These need no repetition.
+        Frame::Ping { mtu_probe: None },
+        Frame::DataBlocked { limit: 5 },
+    ];
+    c.pending_control.extend(frames.iter().cloned());
+    let indices: Vec<usize> = (0..frames.len()).collect();
+    c.retain_control_frames(77, &indices);
+    c.pending_control.clear();
+    c.restore_lost_control_frames(76);
+    assert!(c.pending_control.is_empty(), "another packet was lost");
+
+    c.restore_lost_control_frames(77);
+    c.restore_lost_control_frames(77);
+    let mut returned: Vec<Frame<'static>> = c.pending_control.drain(..).collect();
+    returned.reverse();
+    let expected = [
+        Frame::MaxData { max: c.conn_max_data },
+        Frame::MaxStreamsBidi { max: c.peer_stream_limit(false) },
+        Frame::MaxStreamsUni { max: c.peer_stream_limit(true) },
+        frames[4].clone(),
+        frames[5].clone(),
+        frames[6].clone(),
+        Frame::HandshakeDone,
+    ];
+    assert_eq!(returned, expected);
+}

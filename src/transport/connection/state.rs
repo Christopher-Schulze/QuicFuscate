@@ -123,6 +123,9 @@ pub struct Connection {
     pub(super) conn_bytes_sent: u64,
     /// Control frames admitted through `queue_control_frame`; bounded and window-update coalesced.
     pub(super) pending_control: VecDeque<Frame<'static>>,
+    /// Control frames in flight by packet number that a loss must bring back.
+    pub(super) sent_control:
+        std::collections::BTreeMap<u64, smallvec::SmallVec<[Frame<'static>; 2]>>,
     // Crypto context (AEAD/HP) hooks for header and payload processing
     pub(super) crypto: Arc<parking_lot::RwLock<packet::CryptoContext>>,
     /// Lock-free 1-RTT crypto keys for the data-plane hot path.

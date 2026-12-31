@@ -300,6 +300,7 @@ impl Connection {
             environment,
             conn_bytes_sent: 0,
             pending_control: VecDeque::new(),
+            sent_control: std::collections::BTreeMap::new(),
             crypto: Arc::new(parking_lot::RwLock::new(packet::CryptoContext::default())),
             crypto_1rtt: arc_swap::ArcSwapOption::new(None),
             short_header_tag_reserve: 0,
@@ -735,6 +736,66 @@ impl Connection {
         }
     }
 
+    /// Remember the control frames of one sent packet until its fate is known.
+    pub(super) fn retain_control_frames(&mut self, packet_number: u64, indices: &[usize]) {
+        let frames: smallvec::SmallVec<[Frame<'static>; 2]> = indices
+            .iter()
+            .filter_map(|&index| self.pending_control.get(index))
+            .filter(|frame| Self::is_reliable_control_frame(frame))
+            .cloned()
+            .collect();
+        if !frames.is_empty() {
+            self.sent_control.insert(packet_number, frames);
+        }
+    }
+
+    /// Whether the peer needs this frame even if its packet is lost (RFC 9000 section 13.3).
+    /// Path validation repeats its own frames, and a blocked write reports itself again.
+    fn is_reliable_control_frame(frame: &Frame<'_>) -> bool {
+        matches!(
+            frame,
+            Frame::MaxData { .. }
+                | Frame::MaxStreamData { .. }
+                | Frame::MaxStreamsBidi { .. }
+                | Frame::MaxStreamsUni { .. }
+                | Frame::ResetStream { .. }
+                | Frame::StopSending { .. }
+                | Frame::NewToken { .. }
+                | Frame::NewConnectionId { .. }
+                | Frame::RetireConnectionId { .. }
+                | Frame::HandshakeDone
+        )
+    }
+
+    /// Queue what a lost packet carried. A limit returns with its present value, because an old
+    /// one would be a promise that is long outdated.
+    pub(super) fn restore_lost_control_frames(&mut self, packet_number: u64) {
+        for frame in self.sent_control.remove(&packet_number).unwrap_or_default() {
+            let frame = match frame {
+                Frame::MaxData { .. } => Frame::MaxData { max: self.conn_max_data },
+                Frame::MaxStreamsBidi { .. } => {
+                    Frame::MaxStreamsBidi { max: self.peer_stream_limit(false) }
+                }
+                Frame::MaxStreamsUni { .. } => {
+                    Frame::MaxStreamsUni { max: self.peer_stream_limit(true) }
+                }
+                Frame::MaxStreamData { stream_id, .. } => {
+                    match self.streams.get(&stream_id) {
+                        Some(stream) if stream.recv_final_size.is_none() && !stream.recv_done => {
+                            Frame::MaxStreamData { stream_id, max: stream.max_stream_data_rx }
+                        }
+                        // The peer has nothing left to send.
+                        _ => continue,
+                    }
+                }
+                other => other,
+            };
+            if !self.pending_control.contains(&frame) {
+                self.pending_control.push_front(frame);
+            }
+        }
+    }
+
     pub(super) fn lose_stream_transmission_packet(&mut self, packet_number: u64) {
         let Some(transmission_id) = self.stream_transmission_by_pn.remove(&packet_number) else {
             return;
@@ -858,6 +919,7 @@ impl Connection {
             if *space == recovery::PacketSpace::Application {
                 self.zero_rtt_sent_pns.remove(pn);
                 self.lose_stream_transmission_packet(*pn);
+                self.restore_lost_control_frames(*pn);
                 self.pmtu_above_floor_pns.remove(pn);
                 if self.pmtu_probe_pn == Some(*pn) {
                     self.pmtu.on_probe_lost();
@@ -932,6 +994,7 @@ impl Connection {
             acked_bytes = acked_bytes.saturating_add(sz);
             if space == recovery::PacketSpace::Application {
                 self.zero_rtt_sent_pns.remove(&pn);
+                self.sent_control.remove(&pn);
                 self.acknowledge_stream_transmission_packet(pn);
                 above_floor_acked |= self.pmtu_above_floor_pns.remove(&pn);
                 if self.pmtu_probe_pn == Some(pn) {
@@ -953,6 +1016,7 @@ impl Connection {
             self.stats.lost_bytes = self.stats.lost_bytes.saturating_add(sz as u64);
             if space == recovery::PacketSpace::Application {
                 self.lose_stream_transmission_packet(pn);
+                self.restore_lost_control_frames(pn);
                 self.pmtu_above_floor_pns.remove(&pn);
                 if self.pmtu_probe_pn == Some(pn) {
                     self.pmtu.on_probe_lost();

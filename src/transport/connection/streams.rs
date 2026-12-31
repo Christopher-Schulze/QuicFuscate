@@ -375,6 +375,11 @@ impl Connection {
         }
     }
 
+    /// Number of streams that the peer may open in total.
+    pub(super) fn peer_stream_limit(&self, uni: bool) -> u64 {
+        self.stream_limits.peer.allowed[usize::from(uni)]
+    }
+
     /// Close the connection because the peer broke a rule.
     pub(super) fn fail_connection(&mut self, error: ConnectionError, code: u64) -> ConnectionError {
         self.record_local_error(error.clone());

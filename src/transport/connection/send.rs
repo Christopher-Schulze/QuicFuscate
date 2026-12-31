@@ -1126,6 +1126,9 @@ impl Connection {
             self.commit_staged_datagram_frame(packet_len)?;
         }
 
+        for frame in frames {
+            self.retain_control_frames(frame.pn, &frame.staged_controls);
+        }
         for index in control_indices.into_iter().rev() {
             self.pending_control.remove(index);
         }
