@@ -4,7 +4,7 @@
 //! Run with: `bun scripts/qf.js bench fec` or
 //! `cargo bench --features benches --bench fec_pipeline`.
 
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion, Throughput};
+use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
 use quicfuscate::fec::wire::{self, WireFecReceiver, WirePacketMeta, WireProfile};
 use quicfuscate::fec::{AdaptiveFec, Coded, FecConfig, FecMode, FecPacket};
 use quicfuscate::optimize::{global_pool, MemoryPool, PooledBlock};
@@ -17,7 +17,9 @@ const SYMBOL_LEN: usize = wire::SOURCE_LENGTH_LEN + PACKET_LEN;
 fn symbol(id: u64, pool: &Arc<MemoryPool>) -> PooledBlock {
     let mut block = PooledBlock::new(Arc::clone(pool));
     block[..wire::SOURCE_LENGTH_LEN].copy_from_slice(&(PACKET_LEN as u16).to_be_bytes());
+    // The first bytes name the packet, so no two of a stream are equal.
     block[wire::SOURCE_LENGTH_LEN..SYMBOL_LEN].fill(id as u8);
+    block[wire::SOURCE_LENGTH_LEN..][..8].copy_from_slice(&id.to_be_bytes());
     block
 }
 
@@ -84,37 +86,51 @@ fn stream(count: u64, every: usize, lost: u64) -> Vec<Received> {
     stream
 }
 
+/// Receive one stream and show every result to `seen`.
+fn run_receiver(stream: &[Received], pool: &Arc<MemoryPool>, mut seen: impl FnMut(&[FecPacket])) {
+    let mut receiver = WireFecReceiver::new(Arc::clone(pool));
+    let mut recovered = Vec::new();
+    for received in stream {
+        let report = match received {
+            Received::Source(meta) => receiver.receive_source_symbol(
+                *meta,
+                symbol(meta.sequence, pool),
+                SYMBOL_LEN,
+                &mut recovered,
+            ),
+            Received::Repair(frame) => receiver.receive_repair_symbol(frame, &mut recovered),
+        };
+        black_box(report.expect("valid symbol"));
+        seen(&recovered);
+    }
+}
+
+/// A receiver that recovers nothing would be the fastest one. Before anything is timed, every
+/// lost packet must come back exactly once with its own bytes.
+fn require_recovery(stream: &[Received], count: u64, lost: u64, pool: &Arc<MemoryPool>) {
+    let mut missing: Vec<u64> = (0..count).filter(|sequence| sequence % lost == lost - 1).collect();
+    run_receiver(stream, pool, |recovered| {
+        for packet in recovered {
+            let payload = packet.payload_slice().expect("recovered packet");
+            let id = u64::from_be_bytes(payload[..8].try_into().expect("packet name"));
+            assert_eq!(payload, &symbol(id, pool)[wire::SOURCE_LENGTH_LEN..SYMBOL_LEN]);
+            let position = missing.iter().position(|sequence| *sequence == id);
+            missing.remove(position.expect("only lost packets come back, and only once"));
+        }
+    });
+    assert_eq!(missing, [0; 0], "lost packets that never came back");
+}
+
 fn receive(c: &mut Criterion) {
     const SOURCES: u64 = 320;
     let pool = global_pool();
     let mut group = c.benchmark_group("fec_receive");
     group.throughput(Throughput::Elements(SOURCES));
-    for (name, stream) in [
-        ("nothing_lost", stream(SOURCES, 16, u64::MAX)),
-        ("one_in_ten_lost", stream(SOURCES, 4, 10)),
-    ] {
+    for (name, every, lost) in [("nothing_lost", 16, u64::MAX), ("one_in_ten_lost", 4, 10)] {
+        let stream = stream(SOURCES, every, lost);
+        require_recovery(&stream, SOURCES, lost, &pool);
         group.bench_function(name, |b| {
-            b.iter_batched(
-                || WireFecReceiver::new(Arc::clone(&pool)),
-                |mut receiver| {
-                    let mut recovered = Vec::new();
-                    for received in &stream {
-                        let report = match received {
-                            Received::Source(meta) => receiver.receive_source_symbol(
-                                *meta,
-                                symbol(meta.sequence, &pool),
-                                SYMBOL_LEN,
-                                &mut recovered,
-                            ),
-                            Received::Repair(frame) => {
-                                receiver.receive_repair_symbol(frame, &mut recovered)
-                            }
-                        };
-                        black_box(report.expect("valid symbol"));
-                    }
-                },
-                BatchSize::SmallInput,
-            );
+            b.iter(|| run_receiver(&stream, &pool, |_| {}));
         });
     }
     group.finish();

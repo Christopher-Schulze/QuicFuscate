@@ -35,6 +35,16 @@ async function repairState(node) {
 }
 
 /**
+ * @param {Awaited<ReturnType<typeof repairState>>} before @param {Awaited<ReturnType<typeof repairState>>} after
+ * @param {"recovered" | "repairs"} name
+ */
+function increase(before, after, name) {
+  const [first, last] = [before[name], after[name]];
+  if (!(last >= first)) throw new Error(`the ${name} counter went from ${first} to ${last}`);
+  return last - first;
+}
+
+/**
  * Send the same datagrams over the same impaired path with or without repair.
  * @param {boolean} repair
  */
@@ -49,7 +59,8 @@ async function measure(repair) {
     await net.connect(vpn, nodes.client, { args: policy(nodes.client.write("fec.toml", ALWAYS_ON)) });
     await nodes.server.serve([SERVER]);
     for (const [name, [burst, period]] of Object.entries(LOSSES)) {
-      const before = await repairState(nodes.server);
+      // Counters run on, so each period counts only what it added itself.
+      const [client, server] = [await repairState(nodes.client), await repairState(nodes.server)];
       await nodes.server.lose(`${clientSubnet(1).v4}.2`, burst, period);
       const { loss, corrupted, duplicates } = await nodes.client.udp(SERVER, { count: 3000, rate: 750 });
       const dropped = await nodes.server.endLoss();
@@ -57,8 +68,8 @@ async function measure(repair) {
       expect(dropped).toBeCloseTo(burst / period, 2);
       results[name] = {
         loss, share: loss / dropped,
-        recovered: (await repairState(nodes.server)).recovered - before.recovered,
-        repairs: (await repairState(nodes.client)).repairs,
+        recovered: increase(server, await repairState(nodes.server), "recovered"),
+        repairs: increase(client, await repairState(nodes.client), "repairs"),
       };
     }
   });
@@ -73,7 +84,8 @@ test("repairs fixed and burst loss that reaches the application without it", asy
     // Without repair the application loses about what the link drops.
     expect(off[name].share).toBeGreaterThan(0.6);
     expect(on[name].recovered).toBeGreaterThan(0);
-    expect(on[name].repairs).toBeGreaterThan(0);
+    // One repair for four sources, in every period and not only in the first one.
+    expect(on[name].repairs).toBeGreaterThan(3000 / 4 * 0.8);
     expect(on[name].share).toBeLessThan(off[name].share);
   }
   expect(on["fixed loss"].loss).toBeLessThan(off["fixed loss"].loss);

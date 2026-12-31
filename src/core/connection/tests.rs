@@ -1019,7 +1019,7 @@ fn pending_path_control_preempts_buffered_fec_datagram() {
 fn only_a_report_of_the_current_epoch_counts_as_loss() {
     let mut sender = test_connection_with(StealthConfig::performance());
     sender.fec_tx_profile = Some(WireProfile { epoch: 12, source_count: 4, total_count: 6 });
-    let entries = [wire::RecoveredSource { sequence: 1, packet_len: 1200 }; 3];
+    let entries = [1, 2, 3].map(|sequence| wire::RecoveredSource { sequence, packet_len: 1200 });
     let mut frame = [0u8; wire::MAX_REPORT_LEN];
     sender.conn.take_fec_callback_feedback();
     for (epoch, lost) in [(11, 0), (12, 3), (13, 0)] {

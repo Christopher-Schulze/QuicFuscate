@@ -220,11 +220,11 @@ impl AdaptiveFec {
         if self.control_policy() == FecControlPolicy::Off {
             return;
         }
-        // Lost packets never exceed sent ones here. Acknowledged packets stay as
-        // they are, so a report without new packets still proves a clean link.
+        // The weight is the number of known outcomes. Outcomes belong to older packets
+        // than the send counter, which may be zero when a loss is finally known.
+        self.loss_estimator.report_actual_observation(acknowledged_packets, lost_packets);
         self.loss_estimator
-            .report_actual_observation(acknowledged_packets, lost_packets.min(sent_packets));
-        self.loss_estimator.report_smoothed_rate(smoothed_loss, sent_packets);
+            .report_smoothed_rate(smoothed_loss, acknowledged_packets.saturating_add(lost_packets));
         let loss = self.loss_estimator.smoothed_loss();
         if !self.force_on {
             let mode = self.mode_manager.update(loss, self.loss_estimator.clean_link_confirmed());
@@ -597,6 +597,67 @@ mod tests {
         }
         assert_eq!(by_config.stream_every, 5, "never slower than configured");
         assert_eq!(by_config.current_mode(), FecMode::Streaming, "force_on keeps repairs running");
+    }
+
+    /// The outcome of a packet arrives long after it was sent, and the send counter may have
+    /// been read in between. The decision must not depend on when that happened.
+    #[test]
+    fn a_loss_reported_after_its_packets_were_counted_weighs_the_same() {
+        let mut together = fec(FecConfig::product_default(), []);
+        let mut late = fec(FecConfig::product_default(), []);
+        for step in 0..40 {
+            together.report_transport_loss(20, 16, 4, 0.2);
+            late.report_transport_loss(0, 16, 4, 0.2);
+            assert_eq!(late.current_mode(), together.current_mode(), "step {step}");
+            assert_eq!(late.stream_every, together.stream_every, "step {step}");
+        }
+        assert_eq!((late.current_mode(), late.stream_every), (FecMode::Streaming, 2));
+    }
+
+    #[test]
+    fn a_late_loss_alone_ends_a_clean_run() {
+        let mut fec = fec(FecConfig::product_default(), []);
+        fec.report_transport_loss(100, 100, 0, 0.0);
+        assert!(fec.loss_estimator.clean_link_confirmed());
+        fec.report_transport_loss(0, 0, 1, 0.01);
+        assert_eq!(fec.loss_estimator.clean_streak(), 0);
+        assert!(!fec.loss_estimator.clean_link_confirmed());
+        // More losses than new packets: the older ones count as well.
+        for _ in 0..3 {
+            fec.report_transport_loss(1, 0, 8, 0.5);
+        }
+        assert_eq!(fec.current_mode(), FecMode::Streaming);
+    }
+
+    /// Feedback arrives with nearly every packet. It once restarted the packet counter, so a
+    /// cadence above one hardly ever produced a repair.
+    #[test]
+    fn feedback_between_packets_does_not_postpone_repairs() {
+        // Without loss the operator limit of 5 holds, 10% loss asks for one repair per 4.
+        for (loss, due) in [
+            (0.0, [4, 9, 14, 19, 24, 29, 34, 39].as_slice()),
+            (0.1, &[3, 7, 11, 15, 19, 23, 27, 31, 35, 39]),
+        ] {
+            let config = FecConfig { force_on: true, ..FecConfig::product_default() };
+            let mut fec = fec(config, []);
+            let report = |fec: &mut AdaptiveFec| {
+                let lost = (loss * 10.0) as usize;
+                fec.report_transport_loss(10, 10 - lost, lost, loss);
+            };
+            for _ in 0..40 {
+                report(&mut fec);
+            }
+            let quiet = repairs_after(&mut fec, 40);
+            fec.restart_send_window();
+            let mut busy = Vec::new();
+            for id in 0..40 {
+                if matches!(fec.encode(source(&fec, id), true), Coded::Repair(_)) {
+                    busy.push(id);
+                }
+                report(&mut fec);
+            }
+            assert_eq!((busy.as_slice(), quiet.as_slice()), (due, due), "{loss}");
+        }
     }
 
     #[test]

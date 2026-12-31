@@ -311,6 +311,28 @@ fn fec_support_is_negotiated_with_the_masque_flow() {
     }
 }
 
+/// The connection reads its counters all the time, so the packets of a round trip are long
+/// counted as sent when their loss becomes known.
+#[test]
+fn losses_that_become_known_after_a_state_update_start_protection() {
+    let mut pair = stealth_pair();
+    pair.client.update_state();
+    assert_eq!(pair.client.fec.current_mode(), FecMode::Zero);
+
+    // Three round trips, because a single one may be a coincidence.
+    for _ in 0..3 {
+        let payloads = fec_payloads(30, 700);
+        let flight: Vec<_> = payloads.iter().flat_map(|data| pair.send(data)).collect();
+        pair.client.update_state();
+        let lost_before = pair.client.conn.stats().lost;
+        pair.deliver(&flight[10..]);
+        pair.acknowledge();
+        assert!(pair.client.conn.stats().lost >= lost_before + 10, "the losses are known now");
+        pair.client.update_state();
+    }
+    assert_eq!(pair.client.fec.current_mode(), FecMode::Streaming);
+}
+
 #[test]
 fn recovery_reports_reach_the_congestion_controller() {
     let mut pair = stealth_pair();
