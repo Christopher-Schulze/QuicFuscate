@@ -1019,6 +1019,15 @@ impl IoDriver {
         // spans per slot). Payloads stay in place - no per-datagram copy.
         const RECV_SLOT: usize = 65535;
         let batch_cap = self.normalized_batch_size();
+        // From here on every read asks for the segment size, so the kernel may join the bursts of the server. The
+        // handshake, a standby circuit and the multishot receiver read without it and would get one broken packet.
+        #[cfg(target_os = "linux")]
+        if let Err(error) = qf_transport_udp::enable_udp_gro_fd({
+            use std::os::fd::AsRawFd;
+            socket.as_raw_fd()
+        }) {
+            log::debug!("UDP GRO enable failed: {error}");
+        }
         let mut recv_flat = vec![0u8; batch_cap * RECV_SLOT];
         let mut send_buf = vec![0u8; 65535];
         let mut spans: Vec<(usize, usize)> = Vec::with_capacity(batch_cap * 4);

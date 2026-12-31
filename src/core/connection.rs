@@ -1187,11 +1187,13 @@ impl QuicFuscateConnection {
                 debug!("transport::recv closed connection after protected or terminal input: {error:?}");
                 Ok(())
             }
+            // Only a packet that opened can tell about the handshake. One that does not open may come from anybody, and
+            // RFC 9001 section 5.5 has it dropped. Otherwise a single forged packet would end every connection.
             Err(
                 error @ (crate::error::ConnectionError::TlsError(_)
                 | crate::error::ConnectionError::TlsAlert(_)
                 | crate::error::ConnectionError::PeerCertificateUnsupported),
-            ) => Err(error),
+            ) if packet_opened => Err(error),
             Err(error) if packet_opened => {
                 debug!("transport::recv rejected protected packet: {error:?}");
                 Ok(())
