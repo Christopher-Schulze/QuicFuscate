@@ -2203,6 +2203,8 @@ cc_algorithm = "bbr3"
 
 Any other value is rejected. A change through the engine applies to the next connection.
 
+A quiet application does not lower the bandwidth estimate of `bbr2` and `bbr3`. `bbr3` also keeps it under random loss. It lowers the estimate only when a queue never empties during a gain cycle or more than half of all packets are lost. After persistent congestion its window grows back to the initial window.
+
 The variable `QUICFUSCATE_BBR_MIN_RTT_WINDOW_MS` sets the minimum-RTT filter window for BBR2 and BBR3. The default is 10,000. Zero is ignored with a warning.
 
 ### Path MTU Discovery

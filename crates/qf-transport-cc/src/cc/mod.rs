@@ -27,6 +27,33 @@ pub(crate) fn configured_min_rtt_window_with_snapshot(
     }
 }
 
+/// A sender that used less than this share of its pacing had too little data to measure the path.
+const QUIET_SHARE: f64 = 0.25;
+
+/// What the application sent since a point in time.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SendUse {
+    since: Instant,
+    sent: usize,
+    window_filled: bool,
+}
+
+impl SendUse {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self { since: now, sent: 0, window_filled: false }
+    }
+
+    pub(crate) fn record(&mut self, bytes: usize, window_filled: bool) {
+        self.sent = self.sent.saturating_add(bytes);
+        self.window_filled |= window_filled;
+    }
+
+    pub(crate) fn is_quiet(&self, pacing_rate: u64, now: Instant) -> bool {
+        let allowed = pacing_rate as f64 * now.saturating_duration_since(self.since).as_secs_f64();
+        !self.window_filled && (self.sent as f64) < allowed * QUIET_SHARE
+    }
+}
+
 /// Selectable congestion control algorithm.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -256,3 +283,6 @@ impl CongestionController for CcImpl {
         cc_dispatch!(self, set_fec_callbacks, on_sent, on_lost);
     }
 }
+
+#[cfg(test)]
+mod link_tests;

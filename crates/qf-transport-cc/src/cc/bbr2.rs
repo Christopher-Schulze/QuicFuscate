@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     configured_min_rtt_window_with_snapshot, CongestionController, PathChangeEvent, PathChangeKind,
+    SendUse,
 };
 
 // ---------------------------------------------------------------------------
@@ -126,6 +127,8 @@ pub struct Bbr2 {
     // Bandwidth model
     max_bw_filter: MaxBwFilter,
     max_bw: u64,
+    /// Since the last bandwidth sample.
+    sample_use: SendUse,
     // RTT tracking
     min_rtt: Duration,
     rtt: Duration,
@@ -213,6 +216,7 @@ impl Bbr2 {
             cwnd_gain: STARTUP_CWND_GAIN,
             max_bw_filter: MaxBwFilter::new(),
             max_bw: 0,
+            sample_use: SendUse::new(now),
             min_rtt: INITIAL_RTT,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
@@ -490,8 +494,11 @@ impl Bbr2 {
         self.delivered = self.delivered.saturating_add(acked_bytes as u64);
         self.delivered_time = now;
 
-        // Update bandwidth model
-        self.update_bandwidth(delivery_rate);
+        // Update bandwidth model. A slow sample of a quiet application says nothing about the path.
+        if delivery_rate >= self.max_bw || !self.sample_use.is_quiet(self.pacing_rate, now) {
+            self.update_bandwidth(delivery_rate);
+        }
+        self.sample_use = SendUse::new(now);
         self.check_full_bw_reached(delivery_rate);
 
         // Track ack epoch
@@ -545,6 +552,9 @@ impl CongestionController for Bbr2 {
         } else {
             self.round_start = false;
         }
+
+        let window_filled = self.bytes_in_flight.saturating_add(self.mss) > self.cwnd;
+        self.sample_use.record(sent_bytes, window_filled);
 
         // App-limited marking
         if self.bytes_in_flight < self.cwnd / 2 {

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     configured_min_rtt_window_with_snapshot, CongestionController, PathChangeEvent, PathChangeKind,
+    SendUse,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +32,52 @@ const STARTUP_PACING_GAIN: f64 = 2.77;
 /// Default pacing gain cycle (standard BBR3 - no stealth shaping).
 const PROBE_BW_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 
+/// Queue that proves a slower path. Less is ordinary jitter.
+const STANDING_QUEUE: Duration = Duration::from_millis(5);
+/// Fewest packets that give a usable loss share.
+const LOSS_SAMPLE_PACKETS: usize = 32;
+
+/// What one gain cycle saw of the path, and the bandwidth of the cycle before.
+///
+/// Fewer delivered bytes alone do not prove a slower path: the application may be quiet, or a
+/// radio link may lose packets at random. Only a queue that never empties, or the loss of more
+/// than half of all packets, lets the older bandwidth expire.
+#[derive(Debug, Clone, Copy, Default)]
+struct PathCycle {
+    bandwidth: u64,
+    previous_bandwidth: u64,
+    min_rtt: Option<Duration>,
+    acked: usize,
+    lost: usize,
+}
+
+impl PathCycle {
+    fn is_congested(&self, min_rtt: Duration, mss: usize) -> bool {
+        let queued =
+            self.min_rtt.is_some_and(|rtt| rtt > min_rtt + STANDING_QUEUE.max(min_rtt / 4));
+        let flooded = self.lost > self.acked && self.acked + self.lost >= LOSS_SAMPLE_PACKETS * mss;
+        queued || flooded
+    }
+
+    /// Start the next cycle and return the bandwidth that still holds.
+    fn finish(&mut self, estimate: u64, min_rtt: Duration, mss: usize) -> u64 {
+        let congested = self.is_congested(min_rtt, mss) && self.bandwidth > 0;
+        let holds = if congested { self.bandwidth.max(self.previous_bandwidth) } else { estimate };
+        *self = Self {
+            previous_bandwidth: if congested { self.bandwidth } else { estimate },
+            ..Self::default()
+        };
+        holds.min(estimate)
+    }
+}
+
 /// BBR v3 congestion controller.
 pub struct Bbr3 {
     state: State,
     cwnd: usize,
     min_cwnd: usize,
+    /// Floor that the window regains by slow start after persistent congestion.
+    restored_min_cwnd: usize,
     mss: usize,
     bytes_in_flight: usize,
     pacing_rate: u64,
@@ -43,6 +85,8 @@ pub struct Bbr3 {
     pacing_gain: f64,
     cwnd_gain: f64,
     btlbw: u64,
+    path_cycle: PathCycle,
+    cycle_use: SendUse,
     min_rtt: Duration,
     rtt: Duration,
     /// EWMA RTT variance propagated from recovery (RFC 6298 `rttvar`).
@@ -123,6 +167,7 @@ impl Bbr3 {
             state: State::Startup,
             cwnd: min_cwnd,
             min_cwnd,
+            restored_min_cwnd: min_cwnd,
             mss,
             bytes_in_flight: 0,
             pacing_rate: startup_pacing_floor,
@@ -130,6 +175,8 @@ impl Bbr3 {
             pacing_gain: STARTUP_PACING_GAIN,
             cwnd_gain: 2.0,
             btlbw: 0,
+            path_cycle: PathCycle::default(),
+            cycle_use: SendUse::new(now),
             min_rtt: INITIAL_RTT,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
@@ -199,6 +246,7 @@ impl Bbr3 {
                 (self.rate_window_acked as f64 / window_elapsed.as_secs_f64()).max(0.0) as u64;
             self.rate_window_acked = 0;
             self.delivered_time = now;
+            self.path_cycle.bandwidth = self.path_cycle.bandwidth.max(rate);
             rate
         } else {
             self.btlbw
@@ -249,6 +297,9 @@ impl Bbr3 {
                     self.state = State::ProbeBw;
                     self.cycle_index = 0;
                     self.cycle_stamp = now;
+                    self.cycle_use = SendUse::new(now);
+                    self.path_cycle =
+                        PathCycle { previous_bandwidth: self.btlbw, ..PathCycle::default() };
                     self.pacing_gain = PROBE_BW_GAINS[0];
                     self.cwnd_gain = 2.0;
                     self.packet_conservation = false;
@@ -258,6 +309,14 @@ impl Bbr3 {
                 if now.duration_since(self.cycle_stamp) > self.min_rtt {
                     let next = (self.cycle_index + 1) % 8;
                     self.cycle_index = next;
+                    if next == 0 {
+                        // The delayed ACK of a lone packet looks like a queue.
+                        if self.cycle_use.is_quiet(self.btlbw, now) {
+                            self.path_cycle.min_rtt = None;
+                        }
+                        self.cycle_use = SendUse::new(now);
+                        self.btlbw = self.path_cycle.finish(self.btlbw, self.min_rtt, self.mss);
+                    }
                     self.pacing_gain = PROBE_BW_GAINS[next];
                     self.cycle_stamp = now;
                 }
@@ -292,6 +351,12 @@ impl Bbr3 {
             }
         }
 
+        // A window below the receiver's packets per ACK waits for its delay timer every round, so
+        // the model would confirm its own slowness forever.
+        if self.min_cwnd < self.restored_min_cwnd {
+            self.min_cwnd = (self.min_cwnd + acked_bytes).min(self.restored_min_cwnd);
+        }
+
         // Update cwnd
         self.extra_acked = self.ack_epoch_acked.saturating_sub(self.cwnd);
         let burst_boost = ((self.extra_acked / self.mss).min(4)) * self.mss;
@@ -323,6 +388,7 @@ impl Bbr3 {
 
     fn update_rtt_at(&mut self, rtt: Duration, now: Instant) {
         self.rtt = rtt;
+        self.path_cycle.min_rtt = Some(self.path_cycle.min_rtt.map_or(rtt, |min| min.min(rtt)));
         let window_expired =
             now.saturating_duration_since(self.probe_rtt_min_stamp) >= self.min_rtt_window;
         if self.min_rtt_expired || window_expired || rtt < self.min_rtt {
@@ -337,6 +403,9 @@ impl CongestionController for Bbr3 {
     fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, _now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_add(sent_bytes);
 
+        let window_filled = self.bytes_in_flight.saturating_add(self.mss) > self.cwnd;
+        self.cycle_use.record(sent_bytes, window_filled);
+
         if self.bytes_in_flight < self.cwnd / 2 {
             self.app_limited = self.delivered;
         }
@@ -348,6 +417,7 @@ impl CongestionController for Bbr3 {
 
     fn on_ack(&mut self, acked_bytes: usize, now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(acked_bytes);
+        self.path_cycle.acked = self.path_cycle.acked.saturating_add(acked_bytes);
         self.bbr3_on_ack(acked_bytes, now);
 
         let decay = 1.0 - self.loss_alpha;
@@ -361,6 +431,7 @@ impl CongestionController for Bbr3 {
 
     fn on_loss_packet(&mut self, packet_num: u64, lost_bytes: usize, _now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(lost_bytes);
+        self.path_cycle.lost = self.path_cycle.lost.saturating_add(lost_bytes);
 
         if let Some(ref cb) = self.fec_on_lost {
             cb(packet_num, lost_bytes);
@@ -396,6 +467,7 @@ impl CongestionController for Bbr3 {
         // through the public window setter.
         self.state = State::Startup;
         self.btlbw = 0;
+        self.path_cycle = PathCycle::default();
         self.full_bw = 0;
         self.full_bw_reached = false;
         self.full_bw_count = 0;
@@ -412,6 +484,7 @@ impl CongestionController for Bbr3 {
     fn on_path_change(&mut self, event: PathChangeEvent) {
         self.cwnd = event.congestion_window.max(self.mss * 2);
         self.min_cwnd = event.probe_target.max(self.cwnd).max(self.mss * 4);
+        self.restored_min_cwnd = self.min_cwnd;
         self.ack_epoch_acked = 0;
         self.extra_acked = 0;
         self.epoch_start = false;
@@ -425,6 +498,7 @@ impl CongestionController for Bbr3 {
             self.pacing_gain = STARTUP_PACING_GAIN;
             self.cwnd_gain = 2.0;
             self.btlbw = 0;
+            self.path_cycle = PathCycle::default();
             self.min_rtt = event.validation_rtt;
             self.rtt = event.validation_rtt;
             self.rtt_var = event.validation_rtt / 2;
@@ -458,6 +532,7 @@ impl CongestionController for Bbr3 {
     fn set_cwnd(&mut self, cwnd: usize) {
         self.cwnd = cwnd.max(self.mss * 2);
         self.min_cwnd = self.cwnd.max(self.mss * 4);
+        self.restored_min_cwnd = self.min_cwnd;
     }
 
     fn bytes_in_flight(&self) -> usize {
