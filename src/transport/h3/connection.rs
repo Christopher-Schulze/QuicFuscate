@@ -581,6 +581,8 @@ impl Connection {
         let len = std::cmp::min(out.len(), st.body_buffer.len());
         out[..len].copy_from_slice(&st.body_buffer[..len]);
         st.body_buffer.drain(..len);
+        #[cfg(test)]
+        self.credit_webtransport_data(stream_id, len);
         Ok(len)
     }
 
@@ -660,8 +662,15 @@ impl Connection {
             .filter_map(|(id, st)| {
                 let pending_event = self.pending_events.iter().any(|(event_id, _)| event_id == id);
                 #[cfg(test)]
-                let pending_event = pending_event || self.webtransport_stream_is_pending(*id);
-                if st.fin_received && st.body_buffer.is_empty() && !pending_event {
+                let pending_event = pending_event
+                    || self.webtransport_stream_is_pending(*id)
+                    || self.webtransport_reply_is_open(*id);
+                #[cfg(test)]
+                let nothing_follows =
+                    st.fin_received || self.webtransport_one_way_stream_is_sent(*id);
+                #[cfg(not(test))]
+                let nothing_follows = st.fin_received;
+                if nothing_follows && st.body_buffer.is_empty() && !pending_event {
                     Some(*id)
                 } else {
                     None
@@ -678,6 +687,8 @@ impl Connection {
                 self.peer_request_stream_id = None;
             }
         }
+        #[cfg(test)]
+        self.send_webtransport_credit(conn);
         self.pending_events.pop_front().map(Some).ok_or(Error::Done)
     }
 }

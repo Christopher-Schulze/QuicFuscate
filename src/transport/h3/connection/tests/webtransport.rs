@@ -94,6 +94,21 @@ impl Pair {
         must_succeed(h3.send_webtransport_stream(transport, session_id, kind, data, true))
     }
 
+    fn write(&mut self, side: Side, stream_id: u64, data: &[u8], fin: bool) -> Result<(), Error> {
+        let (h3, transport) = match side {
+            Side::Client => (&mut self.client_h3, &mut self.client),
+            Side::Server => (&mut self.server_h3, &mut self.server),
+        };
+        h3.write_webtransport_stream(transport, stream_id, data, fin)
+    }
+
+    fn h3(&self, side: Side) -> &Connection {
+        match side {
+            Side::Client => &self.client_h3,
+            Side::Server => &self.server_h3,
+        }
+    }
+
     /// Send raw bytes on a client stream, below HTTP/3.
     fn send_raw(&mut self, stream_id: u64, parts: &[&[u8]], fin: bool) {
         must_succeed(self.client.stream_send(stream_id, &parts.concat(), fin));
@@ -345,8 +360,15 @@ fn webtransport_stream_limits_and_duplicate_acceptance_fail_closed() {
         Err(Error::FrameUnexpected)
     ));
     for kind in [StreamKind::Bidirectional, StreamKind::Unidirectional] {
+        // They stay open, because a finished stream makes room for the next one.
         for _ in 0..4 {
-            pair.send(Side::Client, session_id, kind, &[]);
+            must_succeed(pair.client_h3.send_webtransport_stream(
+                &mut pair.client,
+                session_id,
+                kind,
+                &[],
+                false,
+            ));
         }
         assert!(matches!(
             pair.client_h3.send_webtransport_stream(&mut pair.client, session_id, kind, &[], true),
@@ -456,4 +478,233 @@ fn a_product_endpoint_neither_offers_nor_accepts_webtransport() {
     assert!(pair.exchange().iter().any(|(side, id, event)| *side == Side::Server
         && *id == request_id
         && matches!(event, Event::Headers { .. })));
+}
+
+const BOTH_WAYS: [(Side, Side); 2] = [(Side::Client, Side::Server), (Side::Server, Side::Client)];
+
+fn finished(events: &[(Side, u64, Event)], side: Side, stream_id: u64) -> usize {
+    events
+        .iter()
+        .filter(|(at, id, event)| {
+            *at == side && *id == stream_id && matches!(event, Event::Finished)
+        })
+        .count()
+}
+
+/// The registration of a stream used to end with the data of the peer, so a request could never
+/// be answered on its own stream.
+#[test]
+fn a_reply_follows_on_the_stream_of_its_request() {
+    for (asker, replier) in BOTH_WAYS {
+        for read_first in [false, true] {
+            let (mut pair, session_id) = Pair::with_session();
+            let stream_id = pair.send(asker, session_id, StreamKind::Bidirectional, b"question");
+            let mut events = pair.exchange();
+            if read_first {
+                assert_eq!(pair.body(replier, stream_id), b"question");
+            }
+            // Idle polls must not end the stream either.
+            events.extend(pair.exchange());
+            events.extend(pair.exchange());
+            must_succeed(pair.write(replier, stream_id, b"ans", false));
+            events.extend(pair.exchange());
+            must_succeed(pair.write(replier, stream_id, b"wer", true));
+            events.extend(pair.exchange());
+            if !read_first {
+                assert_eq!(pair.body(replier, stream_id), b"question");
+            }
+            assert_eq!(pair.body(asker, stream_id), b"answer");
+            events.extend(pair.exchange());
+            for side in [asker, replier] {
+                assert_eq!(finished(&events, side, stream_id), 1, "{side:?} of {asker:?}");
+                assert_eq!(pair.h3(side).webtransport_session_of(stream_id), None);
+                assert!(!pair.h3(side).streams.contains_key(&stream_id), "nothing stays behind");
+                assert!(matches!(pair.write(side, stream_id, b"late", true), Err(Error::IdError)));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_open_bidirectional_stream_of_a_session_takes_a_reply() {
+    let (mut pair, session_id) = Pair::with_session();
+    let one_way = pair.send(Side::Client, session_id, StreamKind::Unidirectional, b"data");
+    let two_way = pair.send(Side::Client, session_id, StreamKind::Bidirectional, b"data");
+    pair.exchange();
+    for stream_id in [one_way, session_id, two_way + 4] {
+        assert!(matches!(pair.write(Side::Server, stream_id, b"x", false), Err(Error::IdError)));
+    }
+    // The client already finished its direction.
+    assert!(matches!(pair.write(Side::Client, two_way, b"x", false), Err(Error::IdError)));
+    must_succeed(pair.write(Side::Server, two_way, b"x", true));
+}
+
+#[test]
+fn a_blocked_reply_is_taken_whole_or_not_at_all() {
+    let (mut pair, session_id) = Pair::with_session();
+    let stream_id = pair.send(Side::Client, session_id, StreamKind::Bidirectional, b"more");
+    pair.exchange();
+    let (mut sent, mut received) = (Vec::new(), Vec::new());
+    let mut blocked = 0;
+    for index in 0..5_000u32 {
+        let chunk: Vec<u8> = (0..500u32).map(|byte| (index * 7 + byte) as u8).collect();
+        while let Err(error) = pair.write(Side::Server, stream_id, &chunk, false) {
+            assert!(matches!(error, Error::Done), "{error:?}");
+            blocked += 1;
+            assert!(blocked < 10_000, "the write never resumes");
+            pair.exchange();
+            loop {
+                let part = pair.body(Side::Client, stream_id);
+                if part.is_empty() {
+                    break;
+                }
+                received.extend(part);
+            }
+        }
+        sent.extend(chunk);
+    }
+    assert!(blocked > 0, "the test must reach the limit");
+    must_succeed(pair.write(Side::Server, stream_id, &[], true));
+    for _ in 0..200 {
+        pair.exchange();
+        loop {
+            let part = pair.body(Side::Client, stream_id);
+            if part.is_empty() {
+                break;
+            }
+            received.extend(part);
+        }
+        if received.len() == sent.len() {
+            break;
+        }
+    }
+    assert!(received == sent, "{} of {} bytes, in order and once", received.len(), sent.len());
+}
+
+#[test]
+fn a_reset_stream_leaves_its_sibling_alone() {
+    let (mut pair, session_id) = Pair::with_session();
+    // Its sending direction stays open, so the reset is still possible.
+    let broken = must_succeed(pair.client_h3.send_webtransport_stream(
+        &mut pair.client,
+        session_id,
+        StreamKind::Bidirectional,
+        b"one",
+        false,
+    ));
+    let healthy = pair.send(Side::Client, session_id, StreamKind::Bidirectional, b"two");
+    pair.exchange();
+    must_succeed(pair.client.on_stop_sending(broken, 9));
+    let events = pair.exchange();
+    assert!(events.iter().any(|(side, id, event)| *side == Side::Server
+        && *id == broken
+        && matches!(event, Event::Reset(9))));
+    assert!(matches!(pair.write(Side::Server, broken, b"x", true), Err(Error::IdError)));
+    must_succeed(pair.write(Side::Server, healthy, b"still here", true));
+    pair.exchange();
+    assert_eq!(pair.body(Side::Client, healthy), b"still here");
+    assert!(pair.h3(Side::Server).webtransport_session_established(session_id));
+}
+
+/// Without new credit a session ended for good after its first streams.
+#[test]
+fn finished_streams_make_room_for_new_ones() {
+    for (side, peer) in BOTH_WAYS {
+        for kind in [StreamKind::Unidirectional, StreamKind::Bidirectional] {
+            let (mut pair, session_id) = Pair::with_session();
+            for round in 0..20u8 {
+                let stream_id = pair.send(side, session_id, kind, &[round]);
+                pair.exchange();
+                assert_eq!(pair.body(peer, stream_id), [round]);
+                if kind == StreamKind::Bidirectional {
+                    must_succeed(pair.write(peer, stream_id, &[], true));
+                }
+                pair.exchange();
+            }
+            for h3 in [&pair.client_h3, &pair.server_h3] {
+                assert_eq!(
+                    h3.streams
+                        .keys()
+                        .filter(|id| h3.webtransport_session_of(**id).is_some())
+                        .count(),
+                    0
+                );
+            }
+        }
+    }
+}
+
+fn capsule(kind: u64, value: u64) -> Vec<u8> {
+    Connection::encode_capsule(kind, &varints(&[value]))
+}
+
+#[test]
+fn a_capsule_that_breaks_flow_control_ends_only_its_session() {
+    let granted = LOCAL_CREDIT;
+    for broken in [
+        capsule(WT_MAX_DATA, granted.data_bytes),
+        capsule(WT_MAX_DATA, granted.data_bytes - 1),
+        capsule(WT_MAX_STREAMS_BIDI, granted.bidirectional_streams),
+        capsule(WT_MAX_STREAMS_UNI, (1 << 60) + 1),
+        // WT_MAX_STREAM_DATA and WT_STREAM_DATA_BLOCKED are prohibited over HTTP/3.
+        capsule(0x190B_4D3E, 1),
+        capsule(0x190B_4D42, 1),
+        // The value does not fill the capsule.
+        Connection::encode_capsule(WT_MAX_DATA, &[0xBF, 0xFF, 0xFF, 0xFF, 0]),
+    ] {
+        let (mut pair, session_id) = Pair::with_session();
+        let other = pair.request_session();
+        pair.accept_session(other);
+        let stream_id = pair.send(Side::Server, session_id, StreamKind::Bidirectional, b"open");
+        pair.exchange();
+        must_succeed(pair.client_h3.send_body(&mut pair.client, session_id, &broken, false));
+        let events = pair.exchange();
+        for side in [Side::Client, Side::Server] {
+            assert!(
+                events.iter().any(|(at, id, event)| *at == side
+                    && *id == session_id
+                    && matches!(event, Event::Reset(WT_FLOW_CONTROL_ERROR))),
+                "{side:?} must learn why: {events:?}"
+            );
+            assert!(!pair.h3(side).webtransport_session_established(session_id));
+            assert!(pair.h3(side).webtransport_session_established(other));
+        }
+        assert!(matches!(pair.write(Side::Client, stream_id, b"x", true), Err(Error::IdError)));
+        let healthy = pair.send(Side::Client, other, StreamKind::Bidirectional, b"fine");
+        pair.exchange();
+        assert_eq!(pair.body(Side::Server, healthy), b"fine");
+    }
+}
+
+#[test]
+fn capsules_may_be_split_anywhere_and_unknown_ones_are_skipped() {
+    let (mut pair, session_id) = Pair::with_session();
+    let unknown = Connection::encode_capsule(0x3F42, b"for somebody else");
+    let blocked = capsule(0x190B_4D43, 4);
+    let bytes = [unknown, blocked, capsule(WT_MAX_STREAMS_UNI, 9)].concat();
+    for byte in bytes {
+        must_succeed(pair.client_h3.send_body(&mut pair.client, session_id, &[byte], false));
+        assert!(pair.exchange().is_empty(), "capsules are no data of the application");
+    }
+    for _ in 0..9 {
+        pair.server_h3
+            .send_webtransport_stream(
+                &mut pair.server,
+                session_id,
+                StreamKind::Unidirectional,
+                b"",
+                false,
+            )
+            .expect("nine streams are allowed now");
+    }
+    assert!(pair
+        .server_h3
+        .send_webtransport_stream(
+            &mut pair.server,
+            session_id,
+            StreamKind::Unidirectional,
+            b"",
+            false
+        )
+        .is_err());
 }

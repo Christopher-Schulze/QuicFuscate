@@ -4,8 +4,11 @@
 //! it until negotiation and authorization are complete. A session is a
 //! CONNECT stream. Its data streams carry raw bytes after a short prefix.
 
+mod flow_control;
+
 use super::*;
 use crate::transport::Connection as Transport;
+pub(super) use flow_control::*;
 
 pub(super) const SETTINGS_WT_ENABLED: u64 = 0x2c7c_f000;
 pub(super) const SETTINGS_WT_INITIAL_MAX_DATA: u64 = 0x2b61;
@@ -73,11 +76,17 @@ pub(super) struct PeerCapabilities {
     pub(super) credit: Credit,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Default)]
 struct Session {
     established: bool,
     used_by_us: Credit,
+    granted_to_us: Credit,
     used_by_peer: Credit,
+    granted_to_peer: Credit,
+    /// Bytes that the application read and streams of the peer that ended.
+    consumed: Credit,
+    /// Start of a capsule whose end is still missing.
+    capsules: Vec<u8>,
 }
 
 #[derive(Debug, Default)]
@@ -198,14 +207,19 @@ impl Connection {
     }
 
     fn register_webtransport_session(&mut self, session_id: u64) -> Result<(), Error> {
-        let sessions = &mut self.negotiated_webtransport()?.sessions;
+        let webtransport = self.negotiated_webtransport()?;
+        let granted_to_us = webtransport.peer.credit;
+        let sessions = &mut webtransport.sessions;
         if session_id & 0x03 != 0 || sessions.contains_key(&session_id) {
             return Err(Error::IdError);
         }
         if sessions.len() >= MAX_SESSIONS {
             return Err(Error::ExcessiveLoad);
         }
-        sessions.insert(session_id, Session::default());
+        sessions.insert(
+            session_id,
+            Session { granted_to_us, granted_to_peer: LOCAL_CREDIT, ..Session::default() },
+        );
         Ok(())
     }
 
@@ -242,7 +256,20 @@ impl Connection {
         let Some(webtransport) = self.webtransport.as_mut() else {
             return;
         };
-        webtransport.session_of_stream.remove(&stream_id);
+        let from_peer = (stream_id & 0x01 == 0) == self.is_server;
+        let session = webtransport
+            .session_of_stream
+            .remove(&stream_id)
+            .filter(|_| from_peer)
+            .and_then(|session_id| webtransport.sessions.get_mut(&session_id));
+        if let Some(session) = session {
+            let closed = &mut session.consumed;
+            if stream_id & 0x02 != 0 {
+                closed.unidirectional_streams += 1;
+            } else {
+                closed.bidirectional_streams += 1;
+            }
+        }
         webtransport.pending_streams.remove(&stream_id);
         if webtransport.sessions.remove(&stream_id).is_none() {
             return;
@@ -316,7 +343,7 @@ impl Connection {
             return Err(Error::IdError);
         }
         let session = webtransport.sessions.get_mut(&session_id).ok_or(Error::IdError)?;
-        session.used_by_peer.use_stream(kind, &LOCAL_CREDIT)?;
+        session.used_by_peer.use_stream(kind, &session.granted_to_peer)?;
         webtransport.session_of_stream.insert(stream_id, session_id);
         Ok(())
     }
@@ -335,7 +362,7 @@ impl Connection {
         if data.len() > MAX_BUFFERED_H3_FRAME.saturating_sub(stream.body_buffer.len()) {
             return Err(Error::ExcessiveLoad);
         }
-        session.used_by_peer.use_data(data.len(), &LOCAL_CREDIT)?;
+        session.used_by_peer.use_data(data.len(), &session.granted_to_peer)?;
         stream.body_buffer.extend_from_slice(data);
         stream.fin_received |= fin;
         if session.established {
@@ -460,6 +487,64 @@ impl Connection {
         self.send_response(conn, session_id, &[Header::new(b":status", b"200")], false)
     }
 
+    /// Whether this endpoint may still write on a bidirectional data stream. Its registration has
+    /// to outlive the data of the peer, or no reply could follow.
+    pub(super) fn webtransport_reply_is_open(&self, stream_id: u64) -> bool {
+        stream_id & 0x02 == 0
+            && self.webtransport_session_of(stream_id).is_some()
+            && self.streams.get(&stream_id).is_some_and(|stream| !stream.fin_sent)
+    }
+
+    /// Whether this endpoint finished its own unidirectional data stream. The peer never answers
+    /// on it, so nothing else would end its registration.
+    pub(super) fn webtransport_one_way_stream_is_sent(&self, stream_id: u64) -> bool {
+        stream_id & 0x02 != 0
+            && self.webtransport_session_of(stream_id).is_some()
+            && self.streams.get(&stream_id).is_some_and(|stream| stream.fin_sent)
+    }
+
+    /// Write more bytes on an open bidirectional data stream, whoever opened it.
+    ///
+    /// Either all of `data` is taken or nothing. `Error::Done` means that flow control or the
+    /// credit of the session blocks it now, and the same call can be repeated later.
+    pub(super) fn write_webtransport_stream(
+        &mut self,
+        conn: &mut Transport,
+        stream_id: u64,
+        data: &[u8],
+        fin: bool,
+    ) -> Result<(), Error> {
+        if !self.webtransport_reply_is_open(stream_id) {
+            return Err(Error::IdError);
+        }
+        if data.len() > MAX_BUFFERED_H3_FRAME {
+            return Err(Error::ExcessiveLoad);
+        }
+        let webtransport = self.negotiated_webtransport()?;
+        let session_id = webtransport.session_of_stream.get(&stream_id).ok_or(Error::IdError)?;
+        let session = webtransport.sessions.get_mut(session_id).ok_or(Error::IdError)?;
+        if !session.established {
+            return Err(Error::FrameUnexpected);
+        }
+        let mut used = session.used_by_us;
+        used.use_data(data.len(), &session.granted_to_us).map_err(|_| Error::Done)?;
+        let sent = conn.stream_send(stream_id, data, fin).map_err(|error| match error {
+            crate::error::ConnectionError::FlowControl => Error::Done,
+            _ => Error::InternalError,
+        })?;
+        if sent != data.len() {
+            return Err(Error::InternalError);
+        }
+        session.used_by_us = used;
+        let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
+        stream.sent_bytes += sent;
+        stream.fin_sent = fin;
+        if fin {
+            self.finished_streams.insert(stream_id);
+        }
+        Ok(())
+    }
+
     /// Open a data stream in an established session and send its first bytes.
     pub(super) fn send_webtransport_stream(
         &mut self,
@@ -470,14 +555,13 @@ impl Connection {
         fin: bool,
     ) -> Result<u64, Error> {
         let webtransport = self.negotiated_webtransport()?;
-        let granted = webtransport.peer.credit;
         let session = webtransport.sessions.get(&session_id).ok_or(Error::IdError)?;
         if !session.established {
             return Err(Error::FrameUnexpected);
         }
         let mut used = session.used_by_us;
-        used.use_stream(kind, &granted)?;
-        used.use_data(data.len(), &granted)?;
+        used.use_stream(kind, &session.granted_to_us)?;
+        used.use_data(data.len(), &session.granted_to_us)?;
         if data.len() > MAX_BUFFERED_H3_FRAME {
             return Err(Error::ExcessiveLoad);
         }

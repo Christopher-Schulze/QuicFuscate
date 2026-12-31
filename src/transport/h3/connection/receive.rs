@@ -368,7 +368,14 @@ impl Connection {
                         .get(&stream_id)
                         .map(|st| matches!(st._stream_type, StreamType::Masque))
                         .unwrap_or(false);
-                    if is_masque {
+                    #[cfg(test)]
+                    let is_session =
+                        self.receive_webtransport_capsules(conn, stream_id, frame_data)?;
+                    #[cfg(not(test))]
+                    let is_session = false;
+                    if is_session {
+                        // The capsules are no body and concern nobody outside.
+                    } else if is_masque {
                         let events = {
                             let stream = self.streams.get_mut(&stream_id).ok_or(Error::IdError)?;
                             let buffered_len = stream

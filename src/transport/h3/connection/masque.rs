@@ -13,6 +13,12 @@ impl Connection {
                 return Err(Error::ClosedCriticalStream);
             }
             self.decoder.cancel_stream(stream_id)?;
+            #[cfg(test)]
+            {
+                // Nobody reads the rest any more.
+                let unread = self.streams.get(&stream_id).map_or(0, |s| s.body_buffer.len());
+                self.credit_webtransport_data(stream_id, unread);
+            }
             self.streams.remove(&stream_id);
             self.finished_streams.remove(&stream_id);
             self.masque_flow.remove(&stream_id);
