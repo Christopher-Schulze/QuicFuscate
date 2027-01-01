@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { CheckFailure, expectNoArguments } from "./errors.js";
-import { runHeavy } from "./heavy.js";
+import { runHeavy, SMALL_FREE_BYTES } from "./heavy.js";
 import { REPO_ROOT } from "./repo.js";
 
 /** Exact declaration packages. The Bun version must match the one that runs the tooling in CI. */
@@ -90,6 +90,6 @@ export async function runTypeCheck(args) {
     writeFileSync(join(staging, "tsconfig.json"), contents, { flag: "wx" });
   });
   if (readFileSync(config, "utf8") !== contents) throw new CheckFailure([`invalid type check configuration: ${config}`]);
-  await runHeavy([process.execPath, "check", "--no-script", "--threads=1", "--no-pretty", "-p", config]);
+  await runHeavy([process.execPath, "check", "--no-script", "--threads=1", "--no-pretty", "-p", config], { space: SMALL_FREE_BYTES });
   console.log("PASS: types");
 }

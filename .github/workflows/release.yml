@@ -7,6 +7,10 @@ on:
 
 jobs:
   full:
+    # What the called workflow asks for. It gets nothing that is not granted here.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/full.yml
 
   release-version-contract:

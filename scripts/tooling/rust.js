@@ -24,6 +24,11 @@ const WHOLE_GROUPS = {
   library: [["cargo", "test", "--locked", "--workspace", "--lib", "--features", "rust-tests"], INTERFACE_TESTS],
   interface: [INTERFACE_TESTS],
   workspace: [WORKSPACE_TESTS],
+  // What `workspace` tests and the push lane does not: the programs and the examples in the documentation.
+  remainder: [
+    ["cargo", "test", "--locked", "--workspace", "--features", "rust-tests", "--no-fail-fast", "--bins"],
+    ["cargo", "test", "--locked", "--workspace", "--features", "rust-tests", "--no-fail-fast", "--doc"],
+  ],
   desktop: [DESKTOP_TESTS],
   all: [WORKSPACE_TESTS, INTERFACE_TESTS, DESKTOP_TESTS],
   "all-features": [["cargo", "test", "--locked", "--workspace", "--all-features", "--lib"]],
@@ -271,7 +276,7 @@ export async function runRustTests(args) {
     if (!/^test result: ok\. [1-9]\d* passed;/m.test(output)) throw new CheckFailure([`${scope}: no library tests passed for ${filters.join(" ")}. For an integration use test integration <target>.`]);
     return;
   }
-  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | interface | desktop | windows | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
+  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | remainder | interface | desktop | windows | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
 
   const paths = changedPaths(REPO_ROOT);
   if (paths === null) {
@@ -321,16 +326,22 @@ export async function runInstallerTest(args) {
   await runHeavy([process.execPath, "test", "--timeout", "120000", "scripts/tests/install"]);
 }
 
-/** @param {string[]} args */
+/**
+ * `all-features` covers every feature together and none at all. `features` is only that, for a commit that has passed
+ * the ordinary lint.
+ * @param {string[]} args
+ */
 export async function runRustLint(args) {
-  if (args.length > 1 || (args[0] && args[0] !== "all-features")) throw new UsageError("Usage: bun scripts/qf.js lint [all-features]");
-  await runHeavy(["cargo", "fmt", "--all", "--", "--check"]);
-  const features = args[0] === "all-features" ? ["--all-features"] : ["--features", "rust-tests"];
-  await runHeavy(["cargo", "clippy", "--locked", "--workspace", "--all-targets", ...features, "--", "-D", "warnings"]);
-  // Test helpers can hide a mistake that only the shipped build has, so the product is checked without them as well.
-  await runHeavy(["cargo", "clippy", "--locked", "-p", PRODUCT, "--", "-D", "warnings"]);
+  const [scope] = args;
+  if (args.length > 1 || (scope && !["all-features", "features"].includes(scope))) throw new UsageError("Usage: bun scripts/qf.js lint [all-features | features]");
+  const clippy = (/** @type {string[]} */ ...selection) => runHeavy(["cargo", "clippy", "--locked", ...selection, "--", "-D", "warnings"]);
+  if (scope !== "features") await runHeavy(["cargo", "fmt", "--all", "--", "--check"]);
+  await clippy("--workspace", "--all-targets", ...(scope ? ["--all-features"] : ["--features", "rust-tests"]));
   // The opposite end: code of a feature that is switched off must not be left over.
-  if (args[0] === "all-features") await runHeavy(["cargo", "clippy", "--locked", "-p", PRODUCT, "--no-default-features", "--", "-D", "warnings"]);
+  if (scope) await clippy("-p", PRODUCT, "--no-default-features");
+  if (scope === "features") return;
+  // Test helpers can hide a mistake that only the shipped build has, so the product is checked without them as well.
+  await clippy("-p", PRODUCT);
   await runHeavy(["cargo", "fmt", "--all", "--manifest-path", INTERFACE_MANIFEST, "--", "--check"]);
-  await runHeavy(["cargo", "clippy", "--locked", "--manifest-path", INTERFACE_MANIFEST, "--workspace", "--all-targets", "--", "-D", "warnings"]);
+  await clippy("--manifest-path", INTERFACE_MANIFEST, "--workspace", "--all-targets");
 }

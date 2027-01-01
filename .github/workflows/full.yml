@@ -8,6 +8,10 @@ on:
         description: Also run everything that needs a Mac
         type: boolean
         default: false
+      lanes:
+        description: Run only these jobs, for example "windows"
+        type: string
+        default: ""
       tunnel:
         description: Run only these tunnel tests, for example "engine-uplink fec"
         type: string
@@ -16,11 +20,19 @@ on:
         description: How often each of them runs
         type: number
         default: 1
+  # A release proves everything again, with optimized programs. A run on request leaves out what a green run has
+  # already shown for the same inputs.
   workflow_call:
     inputs:
+      complete:
+        type: boolean
+        default: true
       macos:
         type: boolean
         default: true
+      lanes:
+        type: string
+        default: ""
       tunnel:
         type: string
         default: ""
@@ -28,16 +40,22 @@ on:
         type: number
         default: 1
 
+# Later runs compare only with runs of this exact title, see scripts/tooling/ci-scope.js.
+run-name: "${{ inputs.tunnel != '' && format('Tunnel tests: {0}', inputs.tunnel) || inputs.lanes != '' && format('Single lanes: {0}', inputs.lanes) || 'Full verification' }}"
+
 permissions:
   contents: read
+  # Find the last green run to compare with.
+  actions: read
 
 env:
+  QF_COMPLETE: ${{ inputs.complete }}
   # Every qf.js command reports the CPU time and peak memory of its process tree.
   QF_MEASURE: "1"
 
 jobs:
   outside-state:
-    if: ${{ inputs.tunnel == '' }}
+    if: ${{ inputs.tunnel == '' && (inputs.lanes == '' || contains(inputs.lanes, 'outside-state')) }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
@@ -48,6 +66,16 @@ jobs:
         with:
           bun-version: "1.5.0"
 
+      # The license check reads the source of every package in four lockfiles. Loading them was most of its cost.
+      - name: Cache the sources of all packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/advisory-dbs
+          key: ${{ runner.os }}-sources-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-sources-
+
       - name: Check advisories and the age of recorded browser captures
         run: |
           bun scripts/qf.js check deps
@@ -55,7 +83,7 @@ jobs:
           bun scripts/qf.js check source --ages
 
   full-tests:
-    if: ${{ inputs.tunnel == '' }}
+    if: ${{ inputs.tunnel == '' && (inputs.lanes == '' || contains(inputs.lanes, 'full-tests')) }}
     timeout-minutes: 90
     runs-on: ubuntu-latest
     steps:
@@ -79,24 +107,47 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}
-          # A changed lockfile rebuilds only what it changed.
-          restore-keys: ${{ runner.os }}-full-
+          key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          # A changed lockfile or crate rebuilds only what it changed.
+          restore-keys: |
+            ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}-
+            ${{ runner.os }}-full-
+
+      - name: Keep the build of unchanged files
+        run: bun scripts/qf.js ci sources restore
+
+      - name: Look for the push run of this commit
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/qf.js ci scope pushed
 
       # io_uring is a default feature, so this also runs the Linux-only io_uring suites (TODO-1004)
       # and the native x86_64 provider and persona baseline (TODO-883).
       - name: Run every workspace test once
-        run: bun scripts/qf.js test workspace
-
-      - name: Lint and test with all features
+        if: ${{ steps.push.outputs.proven != 'true' }}
         run: |
+          bun scripts/qf.js test workspace
           bun scripts/qf.js lint all-features
-          bun scripts/qf.js test all-features
+
+      # The push run has shown the ordinary lint and all library and integration tests for this commit.
+      - name: Run what the push run leaves out
+        if: ${{ steps.push.outputs.proven == 'true' }}
+        run: |
+          bun scripts/qf.js test remainder
+          bun scripts/qf.js lint features
+
+      - name: Test with all features
+        if: ${{ !cancelled() }}
+        run: bun scripts/qf.js test all-features
+
+      - name: Record the files of this build for the cache
+        run: bun scripts/qf.js ci sources save
 
   # Everything that needs a Mac, on one machine. Separate jobs each waited up to 15 minutes for a runner.
   # Developers run this on their own Mac, so it runs here only before a release or when it is asked for.
   macos:
-    if: ${{ inputs.tunnel == '' && (inputs.macos) }}
+    if: ${{ inputs.tunnel == '' && (inputs.macos || contains(inputs.lanes, 'macos')) }}
     timeout-minutes: 50
     runs-on: macos-latest
     env:
@@ -168,47 +219,75 @@ jobs:
         with:
           submodules: false
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      - name: Look for a green run with the same inputs
+        id: scope
+        if: ${{ inputs.tunnel == '' && inputs.lanes == '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/qf.js ci scope linux-tunnel
+
       - name: Set up Rust
+        if: ${{ steps.scope.outputs.run != 'false' }}
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.99.1"
 
       - name: Cache cargo registry
+        if: ${{ steps.scope.outputs.run != 'false' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-22.04-tunnel-${{ hashFiles('**/Cargo.lock') }}
-          # A changed lockfile rebuilds only what it changed.
-          restore-keys: ${{ runner.os }}-22.04-tunnel-
+          key: ${{ runner.os }}-22.04-${{ inputs.complete && 'release' || 'optimized' }}-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          # A changed lockfile or crate rebuilds only what it changed.
+          restore-keys: |
+            ${{ runner.os }}-22.04-${{ inputs.complete && 'release' || 'optimized' }}-${{ hashFiles('**/Cargo.lock') }}-
+            ${{ runner.os }}-22.04-${{ inputs.complete && 'release' || 'optimized' }}-
+
+      - name: Keep the build of unchanged files
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        run: bun scripts/qf.js ci sources restore
 
       - name: Install netns test dependencies
-        run: sudo apt-get update && sudo apt-get install -y tcpdump
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        # The package list of the image is usually fresh enough, and reading it again costs more than the package.
+        run: command -v tcpdump || sudo apt-get install -y tcpdump || { sudo apt-get update && sudo apt-get install -y tcpdump; }
 
       - name: Build diagnostic binaries for the packet proof
-        run: cargo build --locked --release --features wire-proof,engine-probe --bin quicfuscate --bin qf-aead-wire-proof --bin qf-e2e-desktop
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.5.0"
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        env:
+          # Optimized like a release, without the last optimization across all packages, which every program repeats
+          # when it is linked. Before a release the programs are built exactly as they ship.
+          CARGO_PROFILE_RELEASE_LTO: ${{ inputs.complete && 'thin' || 'off' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.complete && '1' || '16' }}
+        run: bun scripts/qf.js measure cargo build --locked --release --features wire-proof,engine-probe --bin quicfuscate --bin qf-aead-wire-proof --bin qf-e2e-desktop
 
       # A runner is thrown away, so the installer may change it.
       - name: Install, update and remove the server
-        if: ${{ inputs.tunnel == '' }}
+        if: ${{ steps.scope.outputs.run != 'false' && inputs.tunnel == '' }}
         run: sudo env "PATH=$PATH" CI=true QF_DISPOSABLE_HOST=1 QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test installer
 
       - name: Test the tunnel
+        if: ${{ steps.scope.outputs.run != 'false' }}
         env:
           TESTS: ${{ inputs.tunnel }}
           REPEAT: ${{ inputs.repeat }}
         # Unquoted on purpose: every word names one test.
         run: sudo env "PATH=$PATH" CI=true QF_MEASURE=1 QF_REPEAT="$REPEAT" QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel $TESTS
 
+      - name: Record the files of this build for the cache
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        run: bun scripts/qf.js ci sources save
+
   windows:
-    if: ${{ inputs.tunnel == '' }}
+    if: ${{ inputs.tunnel == '' && (inputs.lanes == '' || contains(inputs.lanes, 'windows')) }}
     timeout-minutes: 45
     runs-on: windows-latest
     env:
@@ -218,36 +297,57 @@ jobs:
         with:
           submodules: false
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: "1.99.1"
-
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
 
+      - name: Look for a green run with the same inputs
+        id: scope
+        if: ${{ inputs.tunnel == '' && inputs.lanes == '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/qf.js ci scope windows
+
+      - name: Set up Rust
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.99.1"
+
       - name: Cache cargo registry
+        if: ${{ steps.scope.outputs.run != 'false' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          # A changed lockfile rebuilds only what it changed.
-          restore-keys: ${{ runner.os }}-cargo-
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          # A changed lockfile or crate rebuilds only what it changed.
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-
+            ${{ runner.os }}-cargo-
+
+      - name: Keep the build of unchanged files
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        run: bun scripts/qf.js ci sources restore
 
       - name: Build the client
+        if: ${{ steps.scope.outputs.run != 'false' }}
         run: cargo build --locked --bin quicfuscate --features tun-windows
 
       - name: Outer header on a real socket and the uplink without a descriptor
+        if: ${{ steps.scope.outputs.run != 'false' }}
         run: bun scripts/qf.js test windows
+
+      - name: Record the files of this build for the cache
+        if: ${{ steps.scope.outputs.run != 'false' }}
+        run: bun scripts/qf.js ci sources save
 
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
   frontend:
-    if: ${{ inputs.tunnel == '' }}
+    if: ${{ inputs.tunnel == '' && (inputs.lanes == '' || contains(inputs.lanes, 'frontend')) }}
     timeout-minutes: 40
     # The pinned Playwright has no Chromium for Ubuntu 26.04.
     runs-on: ubuntu-24.04
@@ -259,40 +359,73 @@ jobs:
         with:
           bun-version: "1.5.0"
 
+      - name: Look for a green run with the same inputs
+        id: ui
+        if: ${{ inputs.lanes == '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/qf.js ci scope frontend
+
+      - name: Look for a green run with the same product
+        id: server
+        if: ${{ inputs.lanes == '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/qf.js ci scope admin-server
+
       - name: Set up Rust
+        if: ${{ steps.ui.outputs.run != 'false' || steps.server.outputs.run != 'false' }}
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.99.1"
           targets: wasm32-unknown-unknown
 
       - name: Cache Cargo
+        if: ${{ steps.ui.outputs.run != 'false' || steps.server.outputs.run != 'false' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-interfaces-release-${{ hashFiles('apps/dioxus/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-interfaces-release-
+          key: ${{ runner.os }}-interfaces-release-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**', 'apps/dioxus/**') }}
+          # A changed lockfile, crate or interface rebuilds only what it changed.
+          restore-keys: |
+            ${{ runner.os }}-interfaces-release-${{ hashFiles('**/Cargo.lock') }}-
+            ${{ runner.os }}-interfaces-release-
+
+      - name: Keep the build of unchanged files
+        if: ${{ steps.ui.outputs.run != 'false' || steps.server.outputs.run != 'false' }}
+        run: bun scripts/qf.js ci sources restore
 
       - name: Install the browser
+        if: ${{ steps.ui.outputs.run != 'false' || steps.server.outputs.run != 'false' }}
         shell: bash
         run: |
           bun install --frozen-lockfile --no-progress
           bunx playwright install chromium
 
       - name: Build both interfaces as they are shipped and test them in the browser
+        if: ${{ steps.ui.outputs.run != 'false' }}
         run: bun scripts/qf.js test frontend release
 
       - name: Check the size of both builds
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ui.outputs.run != 'false' }}
         run: bun scripts/qf.js check bundles
 
       - name: Admin interface on a real server
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.server.outputs.run != 'false' }}
+        env:
+          # The build cache may hold an older interface, so only the browser tests of this run count as a build.
+          BUILT: ${{ steps.ui.outputs.run != 'false' }}
         run: |
-          cargo build --locked --bin quicfuscate
+          [ "$BUILT" = true ] || bun scripts/qf.js ui admin release
+          bun scripts/qf.js measure cargo build --locked --bin quicfuscate
           bun scripts/qf.js e2e server --build=target/ui/release/admin
+
+      - name: Record the files of this build for the cache
+        if: ${{ steps.ui.outputs.run != 'false' || steps.server.outputs.run != 'false' }}
+        run: bun scripts/qf.js ci sources save
 
       - name: Upload failure diagnostics
         if: failure()

@@ -13,6 +13,8 @@ const HELD = "QF_HEAVY_LOCK_HELD";
 /** Nobody waits longer than this. The caller then does other work or uses another machine. */
 const MAXIMUM_WAIT_MS = 10 * 60_000;
 export const MINIMUM_FREE_BYTES = 10_000_000_000;
+/** What checks that build nothing leave free, such as the type check and the tests of these tools. */
+export const SMALL_FREE_BYTES = 2 * 1024 ** 3;
 
 /**
  * Wait a limited time for the machine-wide lock. The kernel releases it when this process ends, even after a crash.

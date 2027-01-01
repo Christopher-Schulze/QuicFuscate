@@ -38,7 +38,7 @@ test("a finished command keeps its result when it filled the disk", async () => 
 test("ordinary children respect both the host and caller limits, measurement inherits neither", async () => {
   const { CI, CARGO_BUILD_JOBS, QF_HEAVY_LOCK_HELD } = process.env;
   const command = [process.execPath, "-e", "console.log(JSON.stringify([process.env.CARGO_BUILD_JOBS, process.env.RUST_TEST_THREADS]))"];
-  const options = { capture: true, env: { CARGO_BUILD_JOBS: "8", RUST_TEST_THREADS: "8" } };
+  const options = { capture: true, space: 1, env: { CARGO_BUILD_JOBS: "8", RUST_TEST_THREADS: "8" } };
   try {
     delete process.env.CI;
     // Only the limits are tested. Another project may hold the machine lock for minutes.

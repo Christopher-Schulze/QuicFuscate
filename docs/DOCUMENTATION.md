@@ -3490,14 +3490,14 @@ bun scripts/qf.js help
 
 The browser tests of the interfaces use a host or server of their own that records every call. Rules without a browser have Rust tests beside the code, `bun scripts/qf.js test interface`.
 
-The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client processes in private network namespaces. It needs Linux and root and leaves no state on the host.
+The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client processes in private network namespaces. It needs Linux and root and leaves no state on the host. Its programs have their own Cargo profile `tunnel`: all checks of a development build, lightly optimized, because the tests move a lot of data.
 
 ### Continuous Integration
 
 | Workflow | Trigger | Content |
 |---|---|---|
 | `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, library tests and affected integrations, and both interfaces with their browser tests, only when their inputs changed since the last green run |
-| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, browser tests of the release interfaces with their sizes, the admin interface on a real server, dependency and capture checks. Everything that needs macOS runs in one job, only before a release or with the input `macos` |
+| `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, browser tests of the release interfaces with their sizes, the admin interface on a real server, dependency and capture checks. On request, a job that a green run has already shown for the same inputs is left out, and so is what the push run of the same commit has shown. `-f lanes="windows"` runs single jobs, `-f tunnel="fec routes"` single tunnel tests. Before a release everything runs again with the programs as they ship. Everything that needs macOS runs in one job, only before a release or with the input `macos` |
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |
 | `release.yml` | tag `v*`, manual | version and dependency checks, server bundles for x86_64 and ARM64, signed desktop bundles for macOS, Linux and Windows |

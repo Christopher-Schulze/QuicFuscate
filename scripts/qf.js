@@ -15,7 +15,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/rust.js")).runRustTests(args),
   },
   lint: {
-    summary: "Check formatting and strict Clippy for the workspace, optionally with `all-features`",
+    summary: "Check formatting and strict Clippy for the workspace, optionally with `all-features`, or only `features`",
     run: async (args) => (await import("./tooling/rust.js")).runRustLint(args),
   },
   check: {
@@ -131,7 +131,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/tools.js")).runToolInstall(args),
   },
   "ci scope": {
-    summary: "Select the push lanes whose inputs changed since the last green run (GitHub Actions)",
+    summary: "Select the push lanes, or tell whether one lane of the full run has new inputs or the push lane was green (GitHub Actions)",
     run: async (args) => (await import("./tooling/ci-scope.js")).runCiScope(args),
   },
   "ci sources": {
@@ -164,8 +164,8 @@ async function runFastChecks(args) {
   await (await import("./tooling/source-rules.js")).runSourceCheck([], inventory);
   for (const name of ["docs", "register", "types"]) await COMMANDS[`check ${name}`].run([]);
   await (await import("./tooling/deps.js")).checkChangedDependencies();
-  const { runHeavy } = await import("./tooling/heavy.js");
-  await runHeavy([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..` });
+  const { runHeavy, SMALL_FREE_BYTES } = await import("./tooling/heavy.js");
+  await runHeavy([process.execPath, "test", "scripts/tooling"], { cwd: `${import.meta.dir}/..`, space: SMALL_FREE_BYTES });
 }
 
 function helpText() {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import { changedSince, lastGreenCommit, selectLanes } from "./ci-scope.js";
+import { changedSince, isProvenByPush, lastGreenCommit, lastGreenLane, selectFullLane, selectLanes } from "./ci-scope.js";
 import { gitPaths, REPO_ROOT } from "./repo.js";
 
 const both = { rust: true, frontend: true };
@@ -41,6 +41,11 @@ test("a lane runs when any module of its own commands changed", () => {
   expect(frontend).toContain("scripts/tooling/heavy.js");
   expect(rust.filter((path) => !selectLanes([path]).rust)).toEqual([]);
   expect(frontend.filter((path) => !selectLanes([path]).frontend)).toEqual([]);
+  const tunnel = modules([...shared, "scripts/tooling/netns.js", "scripts/tooling/rust.js", ...gitPaths(REPO_ROOT, ["ls-files", "scripts/tests/tunnel/*.js", "scripts/tests/install/*.js"])]);
+  expect(tunnel).toContain("scripts/tooling/capture-initial.js");
+  expect(tunnel.filter((path) => !selectFullLane("linux-tunnel", [path]))).toEqual([]);
+  expect(frontend.filter((path) => !selectFullLane("frontend", [path]))).toEqual([]);
+  expect(modules([...shared, "scripts/tooling/rust.js"]).filter((path) => !selectFullLane("windows", [path]))).toEqual([]);
 });
 
 test("every Cargo target selects Rust, wherever its source lives", () => {
@@ -96,6 +101,72 @@ test("a missing answer, a failed request and a bad commit ID all mean unknown", 
       else process.env[name] = saved[name];
     }
   }
+});
+
+/** Answers every request by the first matching part of its address. @param {Record<string, unknown>} answers */
+const github = (answers) => /** @type {typeof fetch} */ (/** @type {unknown} */ (async (/** @type {string} */ address) => {
+  const found = Object.entries(answers).find(([part]) => address.includes(part));
+  const answer = typeof found?.[1] === "function" ? found[1]() : found?.[1];
+  return answer ? Response.json(answer) : new Response("no", { status: 404 });
+}));
+
+/** @param {() => Promise<void>} run */
+async function withCredentials(run) {
+  const saved = { ...process.env };
+  Object.assign(process.env, { GITHUB_API_URL: "https://api.example", GITHUB_REPOSITORY: "a/b", GITHUB_TOKEN: "t" });
+  try {
+    await run();
+  } finally {
+    for (const name of ["GITHUB_API_URL", "GITHUB_REPOSITORY", "GITHUB_TOKEN"]) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+}
+
+test("a lane of the full run is compared with the last complete run that showed it green", () => withCredentials(async () => {
+  const [single, red, skipped, green] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
+  const run = (/** @type {number} */ id, /** @type {string} */ commit, title = "Full verification") => ({ id, head_sha: commit, display_title: title });
+  const jobs = (/** @type {Record<string, string>} */ conclusions) => ({ jobs: Object.entries(conclusions).map(([name, conclusion]) => ({ name, conclusion })) });
+  const request = github({
+    "full.yml/runs": { workflow_runs: [run(1, single, "Full verification: windows"), run(2, red), run(3, skipped), run(4, green)] },
+    "runs/1/jobs": jobs({ windows: "success", "full-tests": "success" }),
+    "runs/2/jobs": jobs({ windows: "failure", "full-tests": "success", frontend: "success" }),
+    // Only named tunnel tests ran here.
+    "runs/3/jobs": jobs({ windows: "success", "linux-tunnel": "success", "full-tests": "skipped" }),
+    "runs/4/jobs": jobs({ windows: "success", "linux-tunnel": "success", "full-tests": "success" }),
+  });
+  expect(await lastGreenLane("windows", request)).toBe(green);
+  expect(await lastGreenLane("frontend", request)).toBe(red);
+  expect(await lastGreenLane("admin-server", request)).toBe(red);
+  expect(lastGreenLane("unknown", request)).rejects.toThrow("unknown lane");
+  expect(await lastGreenLane("windows", github({}))).toBeNull();
+}));
+
+test("the push run proves only its own green commit, and a running one is waited for", () => withCredentials(async () => {
+  const commit = "a".repeat(40);
+  const answers = [{ status: "queued" }, { status: "in_progress" }, { status: "completed", conclusion: "success" }];
+  const running = github({ "ci.yml/runs": () => ({ workflow_runs: [{ head_sha: commit, ...answers.shift() }] }) });
+  expect(await isProvenByPush(commit, running, 1)).toBe(true);
+  expect(answers).toEqual([]);
+  for (const [state, attempts] of /** @type {[Record<string, string>, number][]} */ ([[{ status: "completed", conclusion: "failure" }, 1], [{ status: "completed", conclusion: "cancelled" }, 1], [{ status: "in_progress" }, 2], [{ status: "completed", conclusion: "success", head_sha: "b".repeat(40) }, 1]])) {
+    expect(await isProvenByPush(commit, github({ "ci.yml/runs": { workflow_runs: [{ head_sha: commit, ...state }] } }), 1, attempts)).toBe(false);
+  }
+  expect(await isProvenByPush(commit, github({ "ci.yml/runs": { workflow_runs: [] } }), 1)).toBe(false);
+  expect(await isProvenByPush(commit, github({}), 1)).toBe(false);
+}));
+
+test("a lane of the full run starts for each of its inputs and for nothing else", () => {
+  const all = ["frontend", "admin-server", "linux-tunnel", "windows"];
+  const product = ["admin-server", "linux-tunnel", "windows"];
+  const lanes = (/** @type {string} */ path) => all.filter((lane) => selectFullLane(lane, [path]));
+  for (const path of ["src/core.rs", "crates/qf-fec/src/lib.rs", "Cargo.lock"]) expect([path, lanes(path)]).toEqual([path, product]);
+  for (const path of [".github/workflows/full.yml", "scripts/qf.js", "scripts/tooling/ci-scope.js", "crates/qf-ui-contracts/src/lib.rs"]) expect([path, lanes(path)]).toEqual([path, all]);
+  for (const path of ["docs/DOCUMENTATION.md", "README.md", "scripts/tests/rust/rt-interface.rs", ".github/workflows/release.yml", "scripts/tooling/docs-truth.js", "benches/fec_pipeline.rs"]) expect([path, lanes(path)]).toEqual([path, []]);
+  for (const path of ["scripts/tests/tunnel/base.test.js", "scripts/tests/install/installer.test.js", "scripts/install/install-server-linux.sh", "scripts/tooling/netns.js", "scripts/tooling/circuit.js"]) expect([path, lanes(path)]).toEqual([path, ["linux-tunnel"]]);
+  expect(lanes("apps/dioxus/admin/src/main.rs")).toEqual(["frontend", "admin-server"]);
+  for (const lane of all) expect(selectFullLane(lane, null)).toBe(true);
+  expect(() => selectFullLane("gone", [])).toThrow("unknown lane");
 });
 
 test("compares with a commit the shallow checkout does not have yet", () => {
