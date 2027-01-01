@@ -371,6 +371,11 @@ export class Node {
     return this.probe("dns", { host });
   }
 
+  /** Ask a DNS server `count` times with a pause before each question and return the answer times in ms, sorted. @param {string} host @param {{ count: number, pauseMs: number }} options @returns {Promise<number[]>} */
+  dnsTimes(host, options) {
+    return this.probe("dnsTimes", { host, ...options }, 120_000);
+  }
+
   /** Echo requests through the tunnel, one every 100 ms. @param {string} host @param {number} [count] @param {string[]} [options] */
   async ping(host, count = 5, options = [], interval = 0.1) {
     // After the last request ping waits only two round trips. More requests give every counted one half a second to be answered.
@@ -798,6 +803,26 @@ const PROBES = {
       udpClient(host, 53, done).then((socket) => socket.send(query)).catch(() => done(null));
     });
     return answer?.readUInt16BE() === 0x5146 ? parseDnsAnswer(answer) : null;
+  },
+
+  /** @param {{ host: string, count: number, pauseMs: number }} options */
+  async dnsTimes({ host, count, pauseMs }) {
+    /** @type {((id: number) => void) | null} */
+    let answered = null;
+    const socket = await udpClient(host, 53, (data) => answered?.(data.readUInt16BE()));
+    const times = [];
+    for (let id = 0; id < count; id++) {
+      await Bun.sleep(pauseMs);
+      const started = performance.now();
+      const answer = new Promise((done, fail) => {
+        answered = (received) => { if (received === id) done(null); };
+        setTimeout(() => fail(new Error(`no answer to DNS question ${id}`)), 2000);
+      });
+      socket.send(dnsQuery(id));
+      await answer;
+      times.push(performance.now() - started);
+    }
+    return times.sort((left, right) => left - right);
   },
 
   /** @param {{ url: string }} options */

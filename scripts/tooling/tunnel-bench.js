@@ -284,6 +284,22 @@ async function idle() {
   }
 }
 
+/** How long the DNS of a tunnel takes while nothing else happens, next to a ping over the same way. */
+async function dns() {
+  await withNetwork(async (net) => {
+    const { server, client } = await net.standard();
+    const resolver = `${TUNNEL.v4}.1`;
+    const vpn = await net.startServer(server, { args: ["--vpn-dns", resolver] });
+    await server.serve([resolver], "192.0.2.53");
+    await net.connect(vpn, client);
+    const own = await server.dnsTimes(resolver, { count: 100, pauseMs: 20 });
+    const times = await client.dnsTimes(resolver, { count: 200, pauseMs: 100 });
+    const ping = await client.ping(resolver, 200, [], 0.1);
+    const of = (/** @type {number[]} */ values) => `median ${values[values.length >> 1].toFixed(2)} ms, p99 ${values[Math.ceil(values.length * 0.99) - 1].toFixed(2)} ms`;
+    console.log(`DNS through the tunnel: ${of(times)}; the resolver alone: ${of(own)}; ping: median ${ping.medianMs} ms, p99 ${ping.p99Ms} ms`);
+  });
+}
+
 /** Uploads of a growing number of clients at once. The volume stays the same, so only the number of connections differs. */
 async function clients() {
   const ticks = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
@@ -315,7 +331,7 @@ async function clients() {
 }
 
 /** Measurements that compare no arms. @type {Record<string, () => Promise<void>>} */
-const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), "profile-engine-upload": () => profile("upload", true), hops, idle, clients, engine, "engine-soak": soak };
+const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), "profile-engine-upload": () => profile("upload", true), hops, idle, dns, clients, engine, "engine-soak": soak };
 
 /** @param {string[]} args */
 export async function runTunnelBenchmark(args) {
