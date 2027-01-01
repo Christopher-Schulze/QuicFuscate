@@ -183,11 +183,11 @@ async function hops() {
 
 /**
  * A server and the engine of the desktop application with an open tunnel.
- * @param {import("./netns.js").Network} net @param {Record<string, string>} [env] of the engine
+ * @param {import("./netns.js").Network} net @param {Record<string, string>} [env] of the engine @param {Record<string, string>} [serverEnv]
  */
-async function engineTunnel(net, env = {}) {
+async function engineTunnel(net, env = {}, serverEnv = {}) {
   const { server, client } = await net.standard();
-  const vpn = await net.startServer(server);
+  const vpn = await net.startServer(server, { env: serverEnv });
   const connection = { process: client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...env }) };
   net.products.push({ node: client, role: "engine", ...connection });
   const needs = [connection.process];
@@ -196,30 +196,46 @@ async function engineTunnel(net, env = {}) {
   return { server, client, vpn, connection };
 }
 
-/** CPU time of the engine inside of the desktop application, in both directions. */
+/** Seconds since the start that all cores of this machine together had nothing to do. @param {number} ticks */
+const idleSeconds = (ticks) => Number(readFileSync("/proc/stat", "utf8").split(/\s+/, 5)[4]) / ticks;
+
+/**
+ * The engine inside of the desktop application next to the command-line client, in both directions: speed, CPU time of
+ * both ends, time without any work and TCP segments that were sent twice.
+ */
 async function engine() {
   const ticks = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
-  const arms = COMPARISONS.ring;
-  /** @type {Record<string, { mbits: number, cpu: number }[]>} */
+  /** @type {Record<string, (net: import("./netns.js").Network) => ReturnType<typeof engineTunnel>>} */
+  const arms = {
+    ...Object.fromEntries(Object.entries(COMPARISONS.ring).map(([name, { env }]) => [`engine, ${name}`, (net) => engineTunnel(net, env)])),
+    "engine, server without packet limit": (net) => engineTunnel(net, {}, { QUICFUSCATE_RATE_LIMIT_PPS: "1000000" }),
+    "command line": (net) => net.tunnel(),
+  };
+  const columns = ["Mbit/s", "client s/GB", "server s/GB", "idle s/GB", "sent twice"];
+  /** @type {Record<string, number[][]>} */
   const results = Object.fromEntries(["download", "upload"].flatMap((direction) => Object.keys(arms).map((arm) => [`${direction}, ${arm}`, []])));
   for (let run = 0; run < RUNS; run++) {
     for (const arm of orderOf(Object.keys(arms), run)) await withNetwork(async (net) => {
-      const { server, client, connection: { process: probe } } = await engineTunnel(net, arms[arm].env);
+      const { server, client, vpn, connection } = await arms[arm](net);
       const [gateway, address] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
       await Promise.all([client.serve([address]), server.serve([gateway])]);
-      const used = () => cpuSeconds(readFileSync(`/proc/${probe.child.pid}/stat`, "utf8"), ticks);
       for (const [name, sender, target] of /** @type {const} */ ([["download", server, address], ["upload", client, gateway]])) {
+        const repeated = async () => {
+          const [names, values] = (await sender.run(["grep", "^Tcp:", "/proc/net/snmp"])).output.trim().split("\n").map((line) => line.split(" "));
+          return Number(values[names.indexOf("RetransSegs")]);
+        };
+        const counters = async () => [...[connection, vpn].map(({ process }) => cpuSeconds(readFileSync(`/proc/${process.child.pid}/stat`, "utf8"), ticks)), idleSeconds(ticks)];
         await sender.tcp(target, TRANSFER_BYTES, 120_000);
-        const before = used();
+        const [twice, before] = [await repeated(), await counters()];
         let seconds = 0;
         for (let index = 0; index < TRANSFERS; index++) seconds += (await sender.tcp(target, TRANSFER_BYTES, 120_000)).seconds;
-        const gigabytes = (TRANSFERS * TRANSFER_BYTES) / 1e9;
-        results[`${name}, ${arm}`].push({ mbits: (gigabytes * 8000) / seconds, cpu: (used() - before) / gigabytes });
+        const [after, gigabytes] = [await counters(), (TRANSFERS * TRANSFER_BYTES) / 1e9];
+        results[`${name}, ${arm}`].push([(gigabytes * 8000) / seconds, ...after.map((value, index) => (value - before[index]) / gigabytes), (await repeated()) - twice]);
       }
     });
   }
   for (const [name, samples] of Object.entries(results)) {
-    console.log(`${name}: ${median(samples.map(({ mbits }) => mbits)).toFixed(0)} Mbit/s, engine ${median(samples.map(({ cpu }) => cpu)).toFixed(1)} s/GB; ${samples.map(({ mbits, cpu }) => `${mbits.toFixed(0)}/${cpu.toFixed(1)}`).join(" ")}`);
+    console.log(`${name}: ${columns.map((column, index) => `${column} ${median(samples.map((sample) => sample[index])).toFixed(1)}`).join(", ")}; Mbit/s ${samples.map(([mbits]) => mbits.toFixed(0)).join(" ")}`);
   }
 }
 
