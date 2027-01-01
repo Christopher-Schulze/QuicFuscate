@@ -46,7 +46,7 @@ test("a server that disappears gives the host back while the application keeps r
   vpn.process.killTree();
   // The server says nothing for the time of the heartbeat, 30 seconds.
   await waitFor("the end of the connection", async () => engine.output.includes("stays"), { timeout: 40_000, needs: [engine] });
-  expect(engine.output).toContain("lost Timeout, state Running");
+  expect(engine.output).toContain("lost Timeout, state Running, message the server no longer answers");
   expect(engine.child.exitCode).toBeNull();
   expect(await host()).toEqual(before);
   expect(await client.succeeds(["ip", "link", "show", "dev", DEVICE])).toBe(false);

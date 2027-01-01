@@ -5,7 +5,7 @@ use qf_ui_contracts::desktop::{
     LogsResponse, ParsedQKey, PersistedCircuit, PersistedState, PersistedTunnel,
 };
 use quicfuscate::engine::qkey;
-use quicfuscate::engine::{DisconnectReason, EngineConfig, EngineState, QuicFuscateEngine};
+use quicfuscate::engine::{EngineConfig, EngineState, QuicFuscateEngine};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1299,9 +1299,7 @@ fn watch_connection(app: tauri::AppHandle) -> std::io::Result<()> {
 /// Whether the engine waits for somebody to clean up after its connection. A running connect or disconnect does that itself.
 fn has_lost_connection(state: &AppState) -> bool {
     state.engine.try_lock().is_ok_and(|engine| {
-        engine.as_ref().is_some_and(|engine| {
-            engine.state() == EngineState::Connected && engine.pending_connection_loss().is_some()
-        })
+        engine.as_ref().is_some_and(|engine| engine.pending_connection_loss().is_some())
     })
 }
 
@@ -1311,12 +1309,10 @@ fn service_engine_health(state: &AppState) -> Result<(), String> {
         let mut engine = state.engine.lock().map_err(|error| error.to_string())?;
         match engine.as_mut() {
             Some(engine) => {
-                let loss = engine.pending_connection_loss();
+                let loss = engine.connection_loss_message();
                 let serviced = engine.service_connection_health().map(|_| ());
                 // A promoted standby circuit has already replaced the lost one.
-                if let (Some(DisconnectReason::DataPlane(lost)), false) =
-                    (loss, engine.is_connected())
-                {
+                if let (Some(lost), false) = (loss, engine.is_connected()) {
                     fault = Some(format!("Connection lost: {lost}"));
                 }
                 serviced

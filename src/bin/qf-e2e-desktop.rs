@@ -277,8 +277,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(250));
         if let Some(reason) = engine.pending_connection_loss() {
+            let message = engine.connection_loss_message().unwrap_or_default();
             engine.service_connection_health()?;
-            println!("lost {reason:?}, state {:?}", engine.state());
+            println!("lost {reason:?}, state {:?}, message {message}", engine.state());
+            if engine.pending_connection_loss().is_some() {
+                return Err("the loss is still pending after it was serviced".into());
+            }
             break;
         }
     }

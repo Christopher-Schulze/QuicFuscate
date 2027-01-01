@@ -318,7 +318,9 @@ impl ClientDataPlane {
             let Some(started_at) = started_at else {
                 continue;
             };
+            // A closed connection is not established either, but it has its own cause.
             if !self.hops[index].conn.is_established()
+                && !self.hops[index].conn.is_closed()
                 && self.hops[index].protocol_clock().elapsed_since(*started_at)
                     >= std::time::Duration::from_millis(topology.hops[index].connect_timeout_ms)
             {

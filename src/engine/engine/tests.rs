@@ -716,6 +716,25 @@ fn test_handle_connection_loss_no_op_when_not_connected() {
     assert_eq!(engine.state(), EngineState::Created);
 }
 
+#[test]
+fn a_loss_is_pending_until_it_was_serviced() {
+    let mut config = EngineConfig::default();
+    config.engine.mode = EngineMode::Client;
+    let mut engine = QuicFuscateEngine::new(config.clone()).expect("engine");
+    let runtime = ClientRuntime::new(config).expect("runtime");
+    runtime.lose_for_test(DisconnectReason::Timeout);
+    engine.client_runtime = Some(runtime);
+    assert_eq!(engine.pending_connection_loss(), None, "nothing was connected");
+
+    engine.state = EngineState::Connected;
+    assert_eq!(engine.state(), EngineState::Running, "a lost connection is no connection");
+    assert_eq!(engine.pending_connection_loss(), Some(DisconnectReason::Timeout));
+    assert_eq!(engine.connection_loss_message().as_deref(), Some("the server no longer answers"));
+    assert!(engine.service_connection_health().expect("service"));
+    assert_eq!(engine.pending_connection_loss(), None);
+    assert!(!engine.service_connection_health().expect("service"), "nothing is left to do");
+}
+
 fn outer_hop_test_config(mode: qf_engine_types::StealthMode) -> EngineConfig {
     let mut config = EngineConfig::default();
     config.engine.mode = EngineMode::Client;

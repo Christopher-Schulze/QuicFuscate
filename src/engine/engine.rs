@@ -1036,10 +1036,30 @@ impl QuicFuscateEngine {
     /// Detected loss of the active connection that
     /// [`Self::service_connection_health`] has not handled yet.
     pub fn pending_connection_loss(&self) -> Option<DisconnectReason> {
+        // The runtime keeps its reason until the next connection. `state()` already hides the lost one.
+        if self.state != EngineState::Connected {
+            return None;
+        }
         let runtime = self.client_runtime.as_ref()?;
         runtime
             .connection_loss_reason()
             .or_else(|| runtime.data_plane_fault().map(DisconnectReason::DataPlane))
+    }
+
+    /// The cause of [`Self::pending_connection_loss`] for the person in front of the application.
+    pub fn connection_loss_message(&self) -> Option<String> {
+        Some(match self.pending_connection_loss()? {
+            DisconnectReason::RemoteClosed => {
+                let cause = self.client_runtime.as_ref().and_then(ClientRuntime::close_cause);
+                cause.unwrap_or_else(|| "the server closed the connection".to_string())
+            }
+            DisconnectReason::Timeout | DisconnectReason::IdleTimeout => {
+                "the server no longer answers".to_string()
+            }
+            DisconnectReason::DataPlane(fault) => fault.to_string(),
+            DisconnectReason::Error(error) => error,
+            DisconnectReason::Requested => "it was ended on request".to_string(),
+        })
     }
 
     /// Service a watchdog loss and promote a healthy prebuilt circuit before disconnecting.

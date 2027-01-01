@@ -1377,6 +1377,16 @@ impl ClientRuntime {
         self.loss_reason.lock().clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn lose_for_test(&self, reason: DisconnectReason) {
+        *self.loss_reason.lock() = Some(reason);
+    }
+
+    /// Why the connection was closed, as its peer or the transport put it.
+    pub fn close_cause(&self) -> Option<String> {
+        self.connection.as_ref()?.shared().lock().close_cause()
+    }
+
     /// Return the first terminal data-plane fault for the active session.
     pub fn data_plane_fault(&self) -> Option<DataPlaneFault> {
         self.data_plane_fault.lock().clone()
