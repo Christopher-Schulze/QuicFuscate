@@ -2273,7 +2273,7 @@ cc_algorithm = "bbr3"
 
 Any other value is rejected. A change through the engine applies to the next connection.
 
-A paced sender pauses after each burst. A burst holds what the rate carries in one millisecond, because the timers of the event loop have that resolution. It has at least 3 packets. `bbr2` and `bbr3` send at most 64 KiB at once, `cubic` and `reno` at most 10 packets. If a timer fires late, the sender makes up for at most one burst.
+A paced sender pauses after each burst. A burst holds what the rate carries in one millisecond, because the timers of the event loop have that resolution. It has at least 3 packets. `bbr2` and `bbr3` send at most 64 KiB at once, `cubic` and `reno` at most 10 packets. If a timer fires late while data waits, the sender makes up for the whole delay, at most 10 ms. After a pause without data it makes up for at most one burst.
 
 Packets of the tunnel that wait for the congestion window stand in a fair queue (FQ-CoDel, RFC 8290). Every connection inside the tunnel has a queue of its own, and one that sends little goes first, so a download does not delay a call. If packets of a connection wait longer than 5 ms for 100 ms, its sender gets a congestion mark (ECN), or loses a packet if it does not support marks. A full queue drops from its longest connection. The counters are `quicfuscate_tunnel_queue_marked_total` and `quicfuscate_tunnel_queue_dropped_total`. On a 50 Mbit/s link with a 20 ms round trip, round trips stay below 40 ms during a transfer.
 

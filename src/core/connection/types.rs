@@ -121,20 +121,27 @@ pub(crate) struct OutboundPacer {
     pub(crate) next_release: Option<Instant>,
     /// The release that the last burst waited for.
     pub(crate) released: Option<Instant>,
+    /// Data has been waiting since the last release was set.
+    pub(crate) is_awaited: bool,
     pub(crate) burst_bytes: usize,
     pub(crate) burst_last_at: Option<Instant>,
 }
 
 impl OutboundPacer {
+    /// Lateness that waiting data makes up for. Event loops look after a connection every 5 ms.
+    const LATE_WAKEUP_MAX: Duration = Duration::from_millis(10);
+
     pub(crate) fn next_release(&self) -> Option<Instant> {
         self.next_release
     }
 
-    pub(crate) fn is_blocked(&mut self, now: Instant) -> bool {
+    pub(crate) fn is_blocked(&mut self, now: Instant, has_data: bool) -> bool {
+        self.is_awaited &= has_data;
         let Some(release) = self.next_release else {
             return false;
         };
         if now < release {
+            self.is_awaited = has_data;
             return true;
         }
         self.released = self.next_release.take();
@@ -175,10 +182,11 @@ impl OutboundPacer {
         let denominator = rate_bytes_per_second as u128;
         let delay_nanos = numerator.div_ceil(denominator).max(1).min(u64::MAX as u128) as u64;
         let delay = Duration::from_nanos(delay_nanos);
-        // A late wakeup must not lower the rate. At most one burst is made up for, so a pause
-        // earns nothing.
+        // A late wakeup must not lower the rate: the congestion controller would take what is left
+        // for the bandwidth of the path and never leave it. A pause without data earns one burst.
+        let lateness = if self.is_awaited { delay.max(Self::LATE_WAKEUP_MAX) } else { delay };
         let start = self.released.take().map_or(now, |released| {
-            now.checked_sub(delay).map_or(released, |earliest| released.max(earliest)).min(now)
+            now.checked_sub(lateness).map_or(released, |earliest| released.max(earliest)).min(now)
         });
         self.next_release = Some(start + delay);
     }
@@ -186,6 +194,7 @@ impl OutboundPacer {
     pub(crate) fn reset(&mut self) {
         self.next_release = None;
         self.released = None;
+        self.is_awaited = false;
         self.burst_bytes = 0;
         self.burst_last_at = None;
     }

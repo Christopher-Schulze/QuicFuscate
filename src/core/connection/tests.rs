@@ -1314,11 +1314,11 @@ fn outbound_pacer_releases_one_quantum_at_estimated_rate() {
 
     pacer.record_send(now, 1500, 4500, 3_000_000);
     pacer.record_send(now, 1500, 4500, 3_000_000);
-    assert!(!pacer.is_blocked(now));
+    assert!(!pacer.is_blocked(now, false));
 
     pacer.record_send(now, 1500, 4500, 3_000_000);
-    assert!(pacer.is_blocked(now + Duration::from_micros(1499)));
-    assert!(!pacer.is_blocked(now + Duration::from_micros(1500)));
+    assert!(pacer.is_blocked(now + Duration::from_micros(1499), false));
+    assert!(!pacer.is_blocked(now + Duration::from_micros(1500), false));
 }
 
 #[test]
@@ -1331,7 +1331,7 @@ fn outbound_pacer_keeps_its_rate_although_timers_are_late() {
     let mut sent = 0usize;
     for tick in 0..1_000u32 {
         let now = start + Duration::from_micros(u64::from(tick) * 1_000 + 400);
-        while !pacer.is_blocked(now) {
+        while !pacer.is_blocked(now, true) {
             pacer.record_send(now, 1_250, BURST, RATE);
             sent += 1_250;
         }
@@ -1342,11 +1342,48 @@ fn outbound_pacer_keeps_its_rate_although_timers_are_late() {
     // A second without data allows one burst more, not a second's worth.
     let later = start + Duration::from_secs(2);
     let mut burst = 0usize;
-    while !pacer.is_blocked(later) {
+    while !pacer.is_blocked(later, false) {
         pacer.record_send(later, 1_250, BURST, RATE);
         burst += 1_250;
     }
     assert!((BURST..=2 * BURST).contains(&burst), "{burst} bytes at once");
+}
+
+/// The loop of a server looks after waiting data every 5 ms. With bursts of three packets two of
+/// them per visit were all that got out, and the model took that for the bandwidth of the path.
+#[test]
+fn waiting_data_keeps_its_rate_although_the_loop_comes_rarely() {
+    const RATE: u64 = 20_000_000;
+    const PACKET: usize = 1_472;
+    let start = Instant::now();
+    let mut pacer = OutboundPacer::default();
+    let mut sent = 0usize;
+    let mut most = 0usize;
+    for visit in 0..200u32 {
+        let now = start + Duration::from_millis(5) * visit;
+        let before = sent;
+        while !pacer.is_blocked(now, true) {
+            pacer.record_send(now, PACKET, 3 * PACKET, RATE);
+            sent += PACKET;
+        }
+        most = most.max(sent - before);
+    }
+    let share = sent as f64 / RATE as f64;
+    assert!((0.98..=1.02).contains(&share), "sent {share:.2} of the rate");
+    assert!(most <= RATE as usize / 190, "{most} bytes at once");
+
+    // The data ran out and a second passes: one burst more, as if nothing had waited before.
+    let later = start + Duration::from_secs(2);
+    assert!(!pacer.is_blocked(later, false));
+    let mut burst = 0usize;
+    loop {
+        pacer.record_send(later, PACKET, 3 * PACKET, RATE);
+        burst += PACKET;
+        if pacer.is_blocked(later, true) {
+            break;
+        }
+    }
+    assert!(burst <= 6 * PACKET, "{burst} bytes at once");
 }
 
 #[test]
@@ -1445,7 +1482,7 @@ fn outbound_pacer_reset_removes_release_and_partial_burst() {
 
     pacer.reset();
 
-    assert!(!pacer.is_blocked(now));
+    assert!(!pacer.is_blocked(now, false));
     assert_eq!(pacer.burst_bytes, 0);
     assert!(pacer.burst_last_at.is_none());
     assert!(pacer.next_release.is_none());

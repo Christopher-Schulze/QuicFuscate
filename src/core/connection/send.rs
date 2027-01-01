@@ -619,10 +619,11 @@ impl QuicFuscateConnection {
         // PTO and read as loss (measured ~30% on the test host). The train size is
         // bounded by the drain budget, not the pacer; sends are still
         // recorded so the pacer debt shapes the inter-train gap.
+        let has_data = self.queued_datagrams() > 0 || !self.outgoing_fec_packets.is_empty();
         if established
             && !path_control_pending
             && !self.burst_draining.get()
-            && self.outbound_pacer.is_blocked(now)
+            && self.outbound_pacer.is_blocked(now, has_data)
         {
             self.send_yield_counts[1].set(self.send_yield_counts[1].get() + 1);
             log::trace!("connection.send: outbound_pacer blocked dgram_queue={} out_fec={} bytes_in_flight={} cwnd={}",

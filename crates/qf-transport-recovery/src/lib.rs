@@ -6,7 +6,6 @@
 //! implementations (Reno, BBR3) while owning PTO state, loss tracking, and the
 //! compatibility memory-pool constructor.
 
-use core::cmp::min;
 use core::time::Duration;
 use smallvec::SmallVec;
 use std::collections::BTreeSet;
@@ -836,9 +835,9 @@ impl Recovery {
         now + pto.checked_mul(backoff).unwrap_or(pto)
     }
 
-    /// Returns the send quantum (max burst size) in bytes.
+    /// Returns the send quantum (max burst size) in bytes. The congestion controller knows the rate.
     pub fn send_quantum(&self) -> usize {
-        min(self.cwnd, 3 * self.mss)
+        self.cc.send_quantum()
     }
 
     /// Returns true if `sz` additional bytes fit within the congestion window.

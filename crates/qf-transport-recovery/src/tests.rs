@@ -816,6 +816,41 @@ fn a_wrong_loss_makes_the_sender_more_patient_up_to_the_ack_delay() {
     assert!(patience_for_a_late_packet(&mut rec, 200, at) < Duration::from_millis(2));
 }
 
+/// Three packets at once, whatever the rate, left the rest to timers that come every few
+/// milliseconds.
+#[test]
+fn a_burst_grows_with_the_rate_of_the_path() {
+    let mut rec = Recovery::new(400_000, 1200);
+    assert!(rec.send_quantum() >= 3 * 1200);
+    let t0 = Instant::now();
+    for round in 0..20 {
+        let sent_at = t0 + Duration::from_millis(10) * round as u32;
+        for packet in 0..200 {
+            let pn = round * 200 + packet;
+            rec.on_packet_sent_in_space(
+                PacketSpace::Application,
+                pn,
+                1200,
+                true,
+                true,
+                None,
+                sent_at,
+            );
+        }
+        rec.on_ack_received(
+            PacketSpace::Application,
+            &[(round * 200, (round + 1) * 200)],
+            Duration::ZERO,
+            true,
+            true,
+            sent_at + Duration::from_millis(10),
+        );
+    }
+    let rate = rec.get_pacing_rate().expect("a pacing rate");
+    assert!(rate > 12_000_000, "{rate}");
+    assert!(rec.send_quantum() >= 12_000, "{} bytes at once", rec.send_quantum());
+}
+
 #[test]
 fn a_real_loss_changes_no_patience_and_a_wrong_one_counts_once() {
     let mut rec = Recovery::new(120_000, 1200);
