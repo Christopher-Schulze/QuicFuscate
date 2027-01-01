@@ -27,7 +27,7 @@ test("a three-hop circuit carries traffic, hides both ends and fails closed", ()
   const owned = client.start([executable(), "client", "--remote", `${LINKS[0].v4}.2:${PORT}`, "--config", config], tokens);
   net.products.push({ node: client, role: "client", process: owned });
   await net.tunnelReady(client, [`${TUNNEL.v4}.2/24`, `${TUNNEL.v6}:2/64`], [EXIT.v4, EXIT.v6], [owned, ...servers.map((server) => server.process)], 60_000);
-  expect(owned.output).toContain("Circuit client connected from canonical engine configuration");
+  await waitFor("the report of the client", () => owned.output.includes("Circuit client connected from canonical engine configuration"), { needs: [owned] });
 
   await exit.serve([EXIT.v4, EXIT.v6], "192.0.2.53");
   await internet.serve([`${INTERNET.v4}.1`]);

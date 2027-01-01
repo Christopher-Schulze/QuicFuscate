@@ -511,6 +511,11 @@ export class Network {
     for (const command of [plan.create, ...plan.leftUp]) await left.run(command);
     for (const command of plan.rightUp) await right.run(command);
     right.device = plan.right;
+    // A virtual wire hands a packet to the queue of the CPU that sends. A sender that moves to another CPU would overtake
+    // itself, which no cable does, so one CPU takes what arrives.
+    for (const [node, device] of /** @type {[Node, string][]} */ ([[left, plan.left], [right, plan.right]])) {
+      await node.run(["sh", "-c", `echo 1 > /sys/class/net/${device}/queues/rx-0/rps_cpus`]);
+    }
     return [plan.left, plan.right];
   }
 
