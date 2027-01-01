@@ -10,8 +10,10 @@ fn recovery_counters_and_pto_progression() {
     assert_eq!(rec.bytes_in_flight, 0);
     assert_eq!(rec.pto_count, 0);
 
-    // mss should clamp to >= 1, making send_quantum min(cwnd, 3 * mss) == 3.
-    assert_eq!(rec.send_quantum(), 3);
+    // A burst holds what the rate carries in a millisecond, at least three packets and at most the
+    // window. The packet size of 0 counts as 1.
+    let rate = rec.get_pacing_rate().expect("a pacing rate");
+    assert_eq!(rec.send_quantum() as u64, (rate / 1_000).clamp(3, 1200));
 
     rec.set_batch_size(0);
     assert_eq!(rec.get_batch_size(), 1);

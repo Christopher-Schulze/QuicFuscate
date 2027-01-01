@@ -2,13 +2,13 @@
 // descriptor, on Windows a thread waits for the driver. Both ways carry the same traffic here.
 import { expect, test } from "bun:test";
 import { executable, parseMetrics, waitFor } from "../../tooling/product.js";
-import { TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 const [SERVER, CLIENT] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
 /** Name that the engine gives its device. */
 const DEVICE = "quicfuse0";
 /** @type {Record<string, Record<string, string>>} */
-const WAYS = { "with a descriptor": {}, "without io_uring": { QUICFUSCATE_IO_URING: "0" }, "with a reader thread": { QF_E2E_WITHOUT_DESCRIPTOR: "1" } };
+const WAYS = { "with a descriptor": {}, "without io_uring": { QUICFUSCATE_IO_URING: "0" }, "with one request per received packet": { QUICFUSCATE_IO_URING_RECV_MULTISHOT: "0" }, "with a reader thread": { QF_E2E_WITHOUT_DESCRIPTOR: "1" } };
 
 test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => withNetwork(async (net) => {
   const { server, client } = await net.standard();
@@ -36,6 +36,7 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   };
   const [up, down] = [await transfer(client, SERVER), await transfer(server, CLIENT)];
   console.log(`30 MB up in ${up.seconds.toFixed(2)} s, down in ${down.seconds.toFixed(2)} s`);
+  const devices = await Promise.all([client.capture(DEVICE, "udp port 17000"), server.capture(TUN, "udp port 17000")]);
   // Traffic of the other direction makes the second loop of the engine send at the same time.
   const [{ loss, corrupted, duplicates, reordered }] = await Promise.all([client.udp(SERVER, { count: 3000, rate: 3000 }), server.tcp(CLIENT, 5_000_000, 60_000)]);
   expect((await vpn.metrics()).get("quicfuscate_rate_limited_total")).toBe(0);
@@ -44,6 +45,14 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   const lost = ["lost", "falsely_lost"].map((name) => counters.get(`quicfuscate_quic_packets_${name}_total`));
   console.log(`packets that the server called lost: ${lost[0]}, of them wrongly: ${lost[1]}`);
   await Bun.sleep(300);
+  const [atClient, atServer] = await Promise.all(devices.map((device) => device.stop()));
+  if (reordered > 0) {
+    for (const [place, packets, port] of /** @type {const} */ ([["enters the client", atClient, "destinationPort"], ["leaves at the server", atServer, "destinationPort"], ["enters the server", atServer, "sourcePort"], ["leaves at the client", atClient, "sourcePort"]])) {
+      const order = packets.filter((packet) => packet[port] === 17000).map(({ payload, time }) => ({ sequence: payload.readUInt32BE(8), time }));
+      const late = order.flatMap(({ sequence }, at) => (at > 0 && sequence < order[at - 1].sequence ? [order.slice(Math.max(0, at - 6), at + 4).map((packet) => `${packet.sequence}@${(packet.time % 100).toFixed(6)}`).join(" ")] : []));
+      console.log(`${place}: ${order.length} packets, late ones: ${late.join(" | ") || "none"}`);
+    }
+  }
   console.log(`missed wakeups of the engine: ${/missed (\d+)(?![^]*missed)/.exec(engine.output)?.[1] ?? 0}`);
   console.log(`overtaken packets: engine ${/overtaken (\d+)(?![^]*overtaken)/.exec(engine.output)?.[1] ?? 0}, server ${counters.get("quicfuscate_io_uring_overtaken_total")}`);
   expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);

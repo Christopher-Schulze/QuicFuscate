@@ -899,6 +899,7 @@ impl UringBatchSender {
         {
             let cq = self.ring.completion();
             overflow = cq.overflow();
+            let mut newest = 0;
             for cqe in cq {
                 let idx = match checked_slot_index(cqe.user_data(), queued) {
                     Ok(idx) => idx,
@@ -907,6 +908,11 @@ impl UringBatchSender {
                         continue;
                     }
                 };
+                // The kernel put this one aside and sent later ones first.
+                if idx < newest {
+                    crate::telemetry::IO_URING_OVERTAKEN.inc();
+                }
+                newest = newest.max(idx);
                 if self.send_seen[idx] {
                     completion_error = Some(format!("duplicate SendMsg CQE for slot {idx}"));
                     continue;
