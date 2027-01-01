@@ -52,7 +52,8 @@ pub struct Connection {
     pub(super) config: Config,
     pub(super) version_negotiation: super::version::VersionNegotiationState,
     pub(super) stats: Stats,
-    pub(super) dgram_recv_queue: DatagramQueue,
+    /// Received DATAGRAMs with the number of their packet, in the order of these numbers.
+    pub(super) dgram_recv_queue: VecDeque<(u64, Vec<u8>)>,
     pub(super) dgram_send_queue: DatagramSendQueue,
     /// FEC frames at the head of `dgram_send_queue`.
     /// The link loses enough that packets with bulk data only are protected as well.
@@ -320,8 +321,6 @@ impl Connection {
         Ok(())
     }
 }
-
-type DatagramQueue = VecDeque<Vec<u8>>;
 
 /// One queued outgoing DATAGRAM plus its FEC protection class (TODO-1011).
 /// `Bulk` payloads skip connection-level FEC framing entirely; the inner

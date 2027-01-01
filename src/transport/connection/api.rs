@@ -374,14 +374,19 @@ impl Connection {
         Ok(payload_len)
     }
 
-    /// Enqueues an inbound DATAGRAM only when the queue and zero-copy block contract permit it.
-    pub(crate) fn enqueue_received_datagram(&mut self, data: Cow<'_, [u8]>) {
+    /// Enqueues an inbound DATAGRAM of packet `number` unless the queue is full.
+    ///
+    /// The network, the kernel and the sender's own disguise change the order of packets. What
+    /// waits here together leaves in the order of sending, so TCP in the tunnel sees no gap.
+    pub(crate) fn enqueue_received_datagram(&mut self, number: u64, data: Cow<'_, [u8]>) {
         if self.is_dgram_recv_queue_full() {
             return;
         }
         let mut entry = Self::take_dgram_freelist(&mut self.dgram_recv_freelist);
         entry.extend_from_slice(data.as_ref());
-        self.dgram_recv_queue.push_back(entry);
+        let later = self.dgram_recv_queue.iter().rev().take_while(|(other, _)| *other > number);
+        let place = self.dgram_recv_queue.len() - later.count();
+        self.dgram_recv_queue.insert(place, (number, entry));
     }
 
     /// Pops the front received DATAGRAM as an owned queue entry so callers can
@@ -389,7 +394,7 @@ impl Connection {
     /// its allocation is reused (freelist) or recycled (pooled block).
     #[inline(always)]
     pub(crate) fn dgram_recv_take(&mut self) -> Option<Vec<u8>> {
-        self.dgram_recv_queue.pop_front()
+        self.dgram_recv_queue.pop_front().map(|(_, datagram)| datagram)
     }
 
     /// Returns an entry from `dgram_recv_take` for reuse.
@@ -404,7 +409,7 @@ impl Connection {
         if self.dgram_recv_queue.is_empty() {
             return Err(crate::error::ConnectionError::Done);
         }
-        let dgram = self.dgram_recv_queue.pop_front().ok_or(crate::error::ConnectionError::Done)?;
+        let dgram = self.dgram_recv_take().ok_or(crate::error::ConnectionError::Done)?;
         let len = std::cmp::min(buf.len(), dgram.len());
         buf[..len].copy_from_slice(&dgram[..len]);
         Self::return_dgram_freelist(&mut self.dgram_recv_freelist, dgram);
@@ -546,7 +551,7 @@ impl Connection {
         if self.dgram_recv_queue.is_empty() {
             return Err(crate::error::ConnectionError::Done);
         }
-        if let Some(v) = self.dgram_recv_queue.pop_front() {
+        if let Some(v) = self.dgram_recv_take() {
             Ok(v)
         } else {
             Err(crate::error::ConnectionError::Done)

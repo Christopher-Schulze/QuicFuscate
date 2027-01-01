@@ -832,7 +832,7 @@ fn zero_copy_dgram_byte_equivalence_for_accepted_payload() {
     assert_eq!(c.dgram_send_queue_byte_size(), payload.len());
     assert_eq!(c.dgram_send_queue.front().unwrap().data.as_slice(), payload.as_slice());
 
-    c.enqueue_received_datagram(std::borrow::Cow::Borrowed(&payload));
+    c.enqueue_received_datagram(1, std::borrow::Cow::Borrowed(&payload));
     let mut received = vec![0u8; payload.len()];
     assert_eq!(c.dgram_recv(&mut received).unwrap(), payload.len());
     assert_eq!(received, payload);
@@ -1369,6 +1369,23 @@ fn masque_wire_datagram(flow_id: u64, payload: &[u8]) -> Vec<u8> {
     dgram
 }
 
+/// A kernel may hand packets over in another order, and a stealthy sender swaps neighbors.
+#[test]
+fn waiting_datagrams_leave_in_the_order_of_their_packets() {
+    let mut conn = make_conn();
+    conn.enable_datagrams(16, 16);
+    // Packet 7 carries two of them.
+    for (number, content) in [(5, b"a"), (8, b"e"), (6, b"b"), (7, b"c"), (7, b"d"), (9, b"f")] {
+        conn.enqueue_received_datagram(number, std::borrow::Cow::Borrowed(content));
+    }
+    let taken: Vec<u8> = std::iter::from_fn(|| conn.dgram_recv_take()).flatten().collect();
+    assert_eq!(taken, b"abcdef");
+
+    // What has left cannot be overtaken any more.
+    conn.enqueue_received_datagram(3, std::borrow::Cow::Borrowed(b"late"));
+    assert_eq!(conn.dgram_recv_take().as_deref(), Some(b"late".as_slice()));
+}
+
 #[test]
 fn masque_recv_take_dispatches_fifo_payload_with_writable_headroom() {
     let mut conn = make_conn();
@@ -1379,8 +1396,8 @@ fn masque_recv_take_dispatches_fifo_payload_with_writable_headroom() {
 
     let first = masque_wire_datagram(7, b"alpha");
     let second = masque_wire_datagram(9, b"beta-longer-payload");
-    conn.enqueue_received_datagram(std::borrow::Cow::Borrowed(&first));
-    conn.enqueue_received_datagram(std::borrow::Cow::Borrowed(&second));
+    conn.enqueue_received_datagram(2, std::borrow::Cow::Borrowed(&first));
+    conn.enqueue_received_datagram(3, std::borrow::Cow::Borrowed(&second));
 
     let (flow_id, offset, payload_len) =
         h3.try_recv_masque_datagram(&mut conn).expect("first datagram");
@@ -1415,13 +1432,13 @@ fn masque_recv_take_drops_malformed_and_oversized_entries() {
         crate::transport::h3::Connection::with_transport(&mut conn, &h3cfg).expect("h3 conn");
 
     // Truncated flow-id varint (0x40 opens a two-byte varint, one byte given).
-    conn.enqueue_received_datagram(std::borrow::Cow::Borrowed(&[0x40]));
+    conn.enqueue_received_datagram(4, std::borrow::Cow::Borrowed(&[0x40]));
     assert!(h3.try_recv_masque_datagram(&mut conn).is_none());
     assert_eq!(conn.dgram_recv_queue_len(), 0, "malformed entry must be consumed");
 
     // Entry beyond the transport payload ceiling is dropped, never dispatched.
     let oversized = masque_wire_datagram(0, &vec![0x55; conn.max_recv_udp_payload_size() + 1]);
-    conn.enqueue_received_datagram(std::borrow::Cow::Borrowed(&oversized));
+    conn.enqueue_received_datagram(5, std::borrow::Cow::Borrowed(&oversized));
     assert!(h3.try_recv_masque_datagram(&mut conn).is_none());
     assert_eq!(conn.dgram_recv_queue_len(), 0);
 }

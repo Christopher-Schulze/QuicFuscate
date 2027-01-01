@@ -1,6 +1,8 @@
 use super::*;
 
 const ASSIGNMENT_CLOSE_SEND_TIMEOUT: Duration = Duration::from_millis(500);
+/// Most packets of one wave whose contents wait for each other. The tunnel ingress holds 256.
+const DELIVERY_PACKETS: u64 = 64;
 
 fn masque_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1268,16 +1270,28 @@ impl IoDriver {
                 }
             }
 
-            if let Err(error) = self
-                .poll_http3_to_ingress(conn, ingress)
-                .and_then(|()| self.drain_ingress_to_tun(tun, ingress))
-            {
-                flush_batch(batch_bytes, batch_packets);
-                return Err(error);
+            if batch_packets.is_multiple_of(DELIVERY_PACKETS) {
+                if let Err(error) = self.deliver_received(conn, tun, ingress) {
+                    flush_batch(batch_bytes, batch_packets);
+                    return Err(error);
+                }
             }
         }
         flush_batch(batch_bytes, batch_packets);
+        self.deliver_received(conn, tun, ingress)?;
         self.finish_downlink(tun)
+    }
+
+    /// Hand on what the packets since the last time carried. Once per wave, so that packets which
+    /// arrived in another order leave in the one of the sender.
+    fn deliver_received(
+        &self,
+        conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
+        tun: &Arc<TunInterface>,
+        ingress: &ClientTunnelIngress,
+    ) -> Result<(), EngineError> {
+        self.poll_http3_to_ingress(conn, ingress)?;
+        self.drain_ingress_to_tun(tun, ingress)
     }
 
     /// Try to initialise io_uring recv batch on the socket fd.
@@ -1509,15 +1523,15 @@ impl IoDriver {
                     log::info!("client conn.recv ok bytes={}", len);
                 }
             }
-            if let Err(error) = self
-                .poll_http3_to_ingress(conn, ingress)
-                .and_then(|()| self.drain_ingress_to_tun(tun, ingress))
-            {
-                flush_batch(batch_bytes, batch_packets);
-                return Err(error);
+            if batch_packets.is_multiple_of(DELIVERY_PACKETS) {
+                if let Err(error) = self.deliver_received(conn, tun, ingress) {
+                    flush_batch(batch_bytes, batch_packets);
+                    return Err(error);
+                }
             }
         }
         flush_batch(batch_bytes, batch_packets);
+        self.deliver_received(conn, tun, ingress)?;
         self.finish_downlink(tun)
     }
 }

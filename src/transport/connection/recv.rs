@@ -598,7 +598,7 @@ impl Connection {
                         Frame::Datagram { data } => {
                             ack_eliciting = true;
                             self.stats.dgram_recv += 1;
-                            self.enqueue_received_datagram(data);
+                            self.enqueue_received_datagram(hdr_native.pkt_num, data);
                         }
                         Frame::FecSource { tag } => self.received_fec_tag = Some(tag),
                         Frame::Fec { data } => {

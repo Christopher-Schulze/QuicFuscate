@@ -289,8 +289,6 @@ pub static IO_URING_FALLBACKS: Counter = Counter::new();
 pub static TUN_MISSED_WAKEUPS: Counter = Counter::new();
 /// Packets that left although an earlier one of their batch was refused, so that its retry comes late.
 pub static IO_URING_OVERTAKEN: Counter = Counter::new();
-/// Received packets that the kernel reported before an earlier one, put back in order.
-pub static IO_URING_REPORTED_EARLY: Counter = Counter::new();
 /// Whether io_uring SQPOLL mode is active (0 = standard mode, 1 = SQPOLL active).
 pub static IO_URING_SQPOLL_ACTIVE: AtomicU64 = AtomicU64::new(0);
 /// Total packets sent via io_uring zero-copy SendMsgZc path.

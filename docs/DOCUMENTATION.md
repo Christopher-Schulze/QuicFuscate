@@ -2398,7 +2398,7 @@ io_uring is compiled in by default and works only on Linux. If the kernel refuse
 - An operation has 250 ms to complete. A timeout or ring failure is a data-plane fault, because a replay could send packets twice.
 - Payload memory belongs to the sender until the kernel is finished. If that cannot be proven at shutdown, the memory is leaked on purpose.
 
-Metrics start with `quicfuscate_io_uring_`, for example `quicfuscate_io_uring_fallbacks_total`. `quicfuscate_io_uring_overtaken_total` counts packets that left although the kernel had refused an earlier one of the same batch, which is then sent late. `quicfuscate_io_uring_reported_early_total` counts received packets that the kernel reported before an earlier one. The multishot receiver puts them back in order.
+Metrics start with `quicfuscate_io_uring_`, for example `quicfuscate_io_uring_fallbacks_total`. `quicfuscate_io_uring_overtaken_total` counts packets that left although the kernel had refused an earlier one of the same batch, which is then sent late. The kernel may hand over received packets in another order. What one wave carried leaves in the order of the QUIC packet numbers.
 
 ### Transport Observer Hooks
 
