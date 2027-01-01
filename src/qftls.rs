@@ -845,7 +845,7 @@ impl RustlsProvider {
     pub fn client_hello_len_for_persona(profile: &TlsProfile) -> Result<usize, ConnectionError> {
         let mut profile = profile.clone();
         profile.timing_jitter = None;
-        let mut provider = Self::new(false, false, PROTOCOL_VERSION, &[])?;
+        let mut provider = Self(rustls_provider::make_hello_only()?);
         QuicTlsProvider::configure(&mut provider, &profile)?;
         let (_offset, frame) =
             QuicTlsProvider::next_crypto_frame(&mut provider, Level::Initial, usize::MAX)?

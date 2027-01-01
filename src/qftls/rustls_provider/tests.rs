@@ -515,15 +515,17 @@ mod ca_scope_tests {
         let fixture = CaFixture::new("missing-and-invalid");
         let missing = fixture.directory.join("missing.crt");
         let missing_path = missing.to_str().expect("UTF-8 fixture path");
-        let missing_error = RustlsProviderImpl::build_client_root_store(Some(missing_path))
-            .expect_err("missing CA file must fail closed");
+        let missing_error =
+            RustlsProviderImpl::build_client_root_store(&ClientTrust::from(Some(missing_path)))
+                .expect_err("missing CA file must fail closed");
         assert!(missing_error.to_string().contains(missing_path));
 
         let invalid = fixture.directory.join("invalid.crt");
         std::fs::write(&invalid, b"not a certificate").expect("write invalid CA fixture");
         let invalid_path = invalid.to_str().expect("UTF-8 fixture path");
-        let invalid_error = RustlsProviderImpl::build_client_root_store(Some(invalid_path))
-            .expect_err("invalid PEM must fail closed");
+        let invalid_error =
+            RustlsProviderImpl::build_client_root_store(&ClientTrust::from(Some(invalid_path)))
+                .expect_err("invalid PEM must fail closed");
         let invalid_message = invalid_error.to_string();
         assert!(invalid_message.contains(invalid_path));
         assert!(!invalid_message.contains("not a certificate"));
@@ -572,9 +574,11 @@ mod ca_scope_tests {
         let second_path = second.path().to_str().expect("UTF-8 fixture path");
 
         let first_roots =
-            RustlsProviderImpl::build_client_root_store(Some(first_path)).expect("first CA");
+            RustlsProviderImpl::build_client_root_store(&ClientTrust::from(Some(first_path)))
+                .expect("first CA");
         let second_roots =
-            RustlsProviderImpl::build_client_root_store(Some(second_path)).expect("second CA");
+            RustlsProviderImpl::build_client_root_store(&ClientTrust::from(Some(second_path)))
+                .expect("second CA");
         let first_subject =
             first_roots.roots.last().expect("first custom root").subject.as_ref().to_vec();
         let second_subject =
@@ -591,9 +595,9 @@ mod ca_scope_tests {
             RustlsProviderImpl::new_with_ca(false, false, PROTOCOL_VERSION, &[], Some(first_path))
                 .expect("repeated same-path client provider");
 
-        assert_eq!(first_provider.client_ca_path.as_deref(), Some(first_path));
-        assert_eq!(second_provider.client_ca_path.as_deref(), Some(second_path));
-        assert_eq!(repeated_provider.client_ca_path.as_deref(), Some(first_path));
+        assert_eq!(first_provider.client_trust, ClientTrust::from(Some(first_path)));
+        assert_eq!(second_provider.client_trust, ClientTrust::from(Some(second_path)));
+        assert_eq!(repeated_provider.client_trust, ClientTrust::from(Some(first_path)));
     }
 }
 

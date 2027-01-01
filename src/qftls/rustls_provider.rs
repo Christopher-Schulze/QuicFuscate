@@ -93,6 +93,35 @@ pub(super) fn take_standard_packet_operations() -> Vec<StandardPacketOperation> 
     STANDARD_PACKET_OPERATIONS.with(|operations| std::mem::take(&mut *operations.borrow_mut()))
 }
 
+/// The certificate authorities that a client believes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientTrust {
+    /// Those of the system.
+    System,
+    /// Those of the system and of this PEM file.
+    SystemAndFile(String),
+    /// The ones built into the program. Only for a ClientHello that never meets a server: reading
+    /// the store of the system costs up to 240 ms of CPU.
+    BuiltIn,
+}
+
+impl From<Option<&str>> for ClientTrust {
+    fn from(ca_path: Option<&str>) -> Self {
+        ca_path.map_or(Self::System, |path| Self::SystemAndFile(path.to_owned()))
+    }
+}
+
+impl ClientTrust {
+    /// Name of the store in error messages.
+    fn label(&self) -> &str {
+        match self {
+            Self::System => "native",
+            Self::SystemAndFile(path) => path,
+            Self::BuiltIn => "built-in",
+        }
+    }
+}
+
 enum PendingKeyChange {
     Handshake(QuicTlsHandshakeKeys),
     OneRtt(QuicTlsOneRttKeys),
@@ -415,8 +444,8 @@ pub struct RustlsProviderImpl {
     /// Whether the client verifies the server certificate.
     #[cfg(debug_assertions)]
     pub verify_peer: bool,
-    /// Client-scoped CA bundle path copied from the owning transport config.
-    pub client_ca_path: Option<String>,
+    /// Which certificate authorities this client believes.
+    client_trust: ClientTrust,
     /// DNS-sourced ECHConfigList for this client connection (shared outer hop
     /// only). `None` on every other connection - the ClientHello then carries
     /// no ECH extension at all.
@@ -615,7 +644,7 @@ impl RustlsProviderImpl {
         verify_peer: bool,
         version: u32,
         version_information_parameter: &[u8],
-        client_ca_path: Option<&str>,
+        client_trust: impl Into<ClientTrust>,
         environment: &crate::env_utils::EnvSnapshot,
         clock: &crate::time_source::ProtocolClock,
         max_udp_payload_size: usize,
@@ -653,7 +682,7 @@ impl RustlsProviderImpl {
             connection_ids,
             version_information_parameter,
         )?;
-        let client_ca_path = client_ca_path.map(str::to_owned);
+        let client_trust = client_trust.into();
         let connection = if is_server {
             Self::create_server_connection(quic_version, transport_params.clone(), early_data)?
         } else {
@@ -661,7 +690,7 @@ impl RustlsProviderImpl {
                 verify_peer,
                 quic_version,
                 transport_params.clone(),
-                client_ca_path.as_deref(),
+                &client_trust,
                 environment,
                 ech_config_list,
                 early_data,
@@ -683,7 +712,7 @@ impl RustlsProviderImpl {
             environment: Arc::new(environment.clone()),
             #[cfg(debug_assertions)]
             verify_peer,
-            client_ca_path,
+            client_trust,
             ech_config_list: ech_config_list.map(|bytes| bytes.to_vec()),
             handshake_complete: false,
             write_level: super::Level::Initial,
@@ -921,7 +950,14 @@ impl RustlsProviderImpl {
 
     /// Build the client root certificate store: native/webpki roots plus any CA
     /// supplied by the owning transport configuration.
-    fn build_client_root_store(ca_path: Option<&str>) -> Result<RootCertStore, ConnectionError> {
+    fn build_client_root_store(trust: &ClientTrust) -> Result<RootCertStore, ConnectionError> {
+        let ca_path = match trust {
+            ClientTrust::BuiltIn => {
+                return Ok(RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() });
+            }
+            ClientTrust::System => None,
+            ClientTrust::SystemAndFile(path) => Some(path),
+        };
         let native = NATIVE_ROOTS.get(crate::time_source::now_instant(), load_native_certs)?;
         let mut roots = RootCertStore::clone(&native);
         // Load the client-scoped CA bundle if configured.
@@ -954,7 +990,7 @@ impl RustlsProviderImpl {
         verify_peer: bool,
         quic_version: rustls::quic::Version,
         transport_params: Vec<u8>,
-        ca_path: Option<&str>,
+        trust: &ClientTrust,
         environment: &crate::env_utils::EnvSnapshot,
         ech_config_list: Option<&[u8]>,
         early_data: bool,
@@ -963,7 +999,7 @@ impl RustlsProviderImpl {
         let _ = verify_peer;
         #[cfg(not(debug_assertions))]
         let _ = environment;
-        let roots = Self::build_client_root_store(ca_path)?;
+        let roots = Self::build_client_root_store(trust)?;
 
         let builder =
             ClientConfig::builder_with_provider(Arc::new(crypto_provider_without_chacha()));
@@ -991,16 +1027,9 @@ impl RustlsProviderImpl {
             {
                 unreachable!("allow_invalid is always false in release builds")
             }
-        } else if ca_path.is_none() {
-            builder
-                .with_webpki_verifier(standard_verified_verifier(&roots, "native")?)
-                .with_client_cert_resolver(no_client_certificate())
         } else {
             builder
-                .with_webpki_verifier(standard_verified_verifier(
-                    &roots,
-                    ca_path.unwrap_or_default(),
-                )?)
+                .with_webpki_verifier(standard_verified_verifier(&roots, trust.label())?)
                 .with_client_cert_resolver(no_client_certificate())
         };
 
@@ -1283,7 +1312,7 @@ impl RustlsProviderImpl {
         // Build a fresh ClientConfig with ALPN and early data settings based on profile.
         // Use the same client-scoped root store so the configured CA remains effective
         // after a profile or SNI rebuild.
-        let roots = Self::build_client_root_store(self.client_ca_path.as_deref())?;
+        let roots = Self::build_client_root_store(&self.client_trust)?;
         let builder =
             ClientConfig::builder_with_provider(Arc::new(crypto_provider_for_profile(profile)?));
         let builder = if profile.enable_ech {
@@ -1317,15 +1346,11 @@ impl RustlsProviderImpl {
             {
                 unreachable!("allow_invalid is always false in release builds")
             }
-        } else if self.client_ca_path.is_none() {
-            builder
-                .with_webpki_verifier(standard_verified_verifier(&roots, "native")?)
-                .with_client_cert_resolver(no_client_certificate())
         } else {
             builder
                 .with_webpki_verifier(standard_verified_verifier(
                     &roots,
-                    self.client_ca_path.as_deref().unwrap_or_default(),
+                    self.client_trust.label(),
                 )?)
                 .with_client_cert_resolver(no_client_certificate())
         };
@@ -1804,6 +1829,23 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
     fn supports_ch_override(&self) -> bool {
         false
     }
+}
+
+/// A client that only shows its ClientHello.
+pub(super) fn make_hello_only() -> Result<RustlsProviderImpl, ConnectionError> {
+    RustlsProviderImpl::new_with_ca_with_snapshot_and_clock_and_max_udp_payload(
+        false,
+        false,
+        crate::transport::PROTOCOL_VERSION,
+        &[],
+        ClientTrust::BuiltIn,
+        &crate::env_utils::EnvSnapshot::capture(),
+        &crate::time_source::ProtocolClock::default(),
+        DEFAULT_MAX_UDP_PAYLOAD_SIZE,
+        &qf_stealth::transport_params::HandshakeConnectionIds::client(&[]),
+        None,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
