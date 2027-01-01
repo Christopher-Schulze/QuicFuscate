@@ -361,7 +361,7 @@ export class Node {
     return this.probe("tcp", { host, bytes }, timeout);
   }
 
-  /** Send datagrams at a fixed rate and count the ones that come back unchanged. @param {string} host @param {{ count: number, rate?: number, size?: number }} options @returns {Promise<{ sent: number, received: number, corrupted: number, duplicates: number, reordered: number, loss: number, seconds: number }>} */
+  /** Send datagrams at a fixed rate and count the ones that come back unchanged. @param {string} host @param {{ count: number, rate?: number, size?: number, sizes?: number }} options `sizes` lengths in turn, each 32 bytes more than the last, show the order on an encrypted wire @returns {Promise<{ sent: number, received: number, corrupted: number, duplicates: number, reordered: number, loss: number, seconds: number }>} */
   udp(host, options) {
     return this.probe("udp", { host, rate: 500, size: 300, ...options }, 60_000);
   }
@@ -754,8 +754,9 @@ const PROBES = {
     return { peer, seconds: (performance.now() - started) / 1000 };
   },
 
-  /** @param {{ host: string, count: number, rate: number, size: number }} options */
-  async udp({ host, count, rate, size }) {
+  /** @param {{ host: string, count: number, rate: number, size: number, sizes?: number }} options */
+  async udp({ host, count, rate, size, sizes = 1 }) {
+    const content = (/** @type {number} */ sequence) => datagram(sequence, size + (sequence % sizes) * 32);
     /** @type {Set<number>} */
     const seen = new Set();
     let [corrupted, duplicates, reordered] = [0, 0, 0];
@@ -766,7 +767,7 @@ const PROBES = {
     const socket = await udpClient(host, SERVICE_PORT, (data) => {
       last = performance.now();
       const sequence = data.length < 4 ? count : data.readUInt32BE();
-      if (sequence >= count || !data.equals(datagram(sequence, size))) corrupted++;
+      if (sequence >= count || !data.equals(content(sequence))) corrupted++;
       else if (seen.has(sequence)) duplicates++;
       else {
         seen.add(sequence);
@@ -778,7 +779,7 @@ const PROBES = {
       const due = Math.min(count, Math.floor(((performance.now() - started) * rate) / 1000) + 1);
       // Nothing came back for a while, so what is missing counts as lost.
       if (sent - answered >= UDP_WINDOW && performance.now() - last > 100) [answered, last] = [sent, performance.now()];
-      while (sent < Math.min(due, answered + UDP_WINDOW) && socket.send(datagram(sent, size))) sent++;
+      while (sent < Math.min(due, answered + UDP_WINDOW) && socket.send(content(sent))) sent++;
     }
     // Late repairs may still deliver something. One quiet second ends the measurement.
     const finished = performance.now();
