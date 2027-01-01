@@ -1,3 +1,4 @@
+use super::receive_order::ReceiveOrder;
 use super::*;
 
 // Receive path: UringRecvBatch
@@ -754,6 +755,7 @@ pub struct UringRecvMultishot {
     /// the drain and published with a single tail advance. In pooled mode the
     /// address is the freshly allocated replacement block.
     refill: Vec<(u16, *mut u8)>,
+    order: ReceiveOrder<RecvCompletion>,
     #[cfg(test)]
     zero_length_completions: usize,
 }
@@ -878,6 +880,7 @@ impl UringRecvMultishot {
             rearm_pending: false,
             ring_starved_total: 0,
             refill: Vec::with_capacity(d),
+            order: ReceiveOrder::new(entries),
             #[cfg(test)]
             zero_length_completions: 0,
         };
@@ -960,6 +963,7 @@ impl UringRecvMultishot {
             (*entry).bid = bid;
         }
         self.local_tail = self.local_tail.wrapping_add(1);
+        self.order.offer(bid);
     }
 
     /// Publish staged entries to the kernel with release ordering.
@@ -1079,18 +1083,18 @@ impl UringRecvMultishot {
                     } else if errno != 11 && errno != 104 && errno != 111 {
                         log::trace!("io_uring RecvMulti CQE error: errno={errno}");
                     }
-                    continue;
                 }
-                if result == 0 {
-                    // Zero-length datagram. The kernel may or may not attach a
+                if result <= 0 {
+                    // Zero-length datagram or error. The kernel may or may not attach a
                     // buffer id (kernel-version dependent): recycle the bid
                     // when one was consumed, count the receive either way.
                     #[cfg(test)]
-                    {
+                    if result == 0 {
                         self.zero_length_completions += 1;
                     }
                     if let Some(bid) = io_uring::cqueue::buffer_select(cqe.flags()) {
                         if bid < self.ring_entries {
+                            self.order.report(bid, None, &mut completions);
                             // SAFETY: backing for bid is unchanged.
                             let addr = unsafe {
                                 Self::buffer_addr(&self.bufs, &self.blocks, self.buf_size, bid)
@@ -1138,16 +1142,14 @@ impl UringRecvMultishot {
                         self.blocks[idx] = Some(replacement);
                         self.refill.push((bid, addr));
                     }
-                    completions.push(RecvCompletion {
-                        data: Vec::new(),
-                        block: Some(block),
-                        len,
-                        addr: None,
-                    });
+                    let received =
+                        RecvCompletion { data: Vec::new(), block: Some(block), len, addr: None };
+                    self.order.report(bid, Some(received), &mut completions);
                 } else {
                     let start = bid as usize * self.buf_size;
                     let data = self.bufs[start..start + len].to_vec();
-                    completions.push(RecvCompletion { data, block: None, len, addr: None });
+                    let received = RecvCompletion { data, block: None, len, addr: None };
+                    self.order.report(bid, Some(received), &mut completions);
                     // SAFETY: contiguous backing for bid is unchanged.
                     let addr =
                         unsafe { Self::buffer_addr(&self.bufs, &self.blocks, self.buf_size, bid) };
@@ -1156,6 +1158,12 @@ impl UringRecvMultishot {
                     }
                 }
             }
+        }
+
+        // Before the refill gives the buffers new places.
+        let early = self.order.settle(&mut completions);
+        if early > 0 {
+            crate::telemetry::IO_URING_REPORTED_EARLY.inc_by(early as u64);
         }
 
         // Publish every staged refill with a single tail advance.
@@ -1211,7 +1219,8 @@ impl Drop for UringRecvMultishot {
             self.ring_map = std::ptr::null_mut();
         }
         if let Some(pool) = self.memory_pool.as_ref() {
-            for block in self.blocks.drain(..).flatten() {
+            let held = self.order.take_held().filter_map(|received| received.block);
+            for block in self.blocks.drain(..).flatten().chain(held) {
                 pool.free(block);
             }
         }

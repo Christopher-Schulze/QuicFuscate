@@ -1259,6 +1259,7 @@ impl Drop for UringBatchSender {
 
 mod worker;
 pub use worker::{FlatReply, FlatToReply, UringBatchWorker};
+mod receive_order;
 mod recv;
 pub use recv::{RecvCompletion, UringRecvBatch, UringRecvMultishot};
 

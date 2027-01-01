@@ -59,6 +59,7 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
     }
   }
   console.log(`missed wakeups of the engine: ${/missed (\d+)(?![^]*missed)/.exec(engine.output)?.[1] ?? 0}`);
+  console.log(`receives reported too early and put back: ${/early (\d+)(?![^]*early \d)/.exec(engine.output)?.[1] ?? 0}`);
   console.log(`overtaken packets: engine ${/overtaken (\d+)(?![^]*overtaken)/.exec(engine.output)?.[1] ?? 0}, server ${counters.get("quicfuscate_io_uring_overtaken_total")}`);
   expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);
 
