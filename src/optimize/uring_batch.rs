@@ -941,6 +941,10 @@ impl UringBatchSender {
                 queued,
             ));
         }
+        if let Some(refused) = self.send_success.iter().position(|sent| !sent) {
+            let overtaken = self.send_success[refused..].iter().filter(|sent| **sent).count();
+            crate::telemetry::IO_URING_OVERTAKEN.inc_by(overtaken as u64);
+        }
         let dispositions = BatchSendResult::from_chunk(
             self.send_seen
                 .iter()

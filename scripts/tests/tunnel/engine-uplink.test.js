@@ -1,7 +1,7 @@
 // The engine of the desktop application takes packets from every kind of device. On Linux and macOS the event loop watches a
 // descriptor, on Windows a thread waits for the driver. Both ways carry the same traffic here.
 import { expect, test } from "bun:test";
-import { executable, waitFor } from "../../tooling/product.js";
+import { executable, parseMetrics, waitFor } from "../../tooling/product.js";
 import { TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 const [SERVER, CLIENT] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
@@ -32,6 +32,10 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   // Traffic of the other direction makes the second loop of the engine send at the same time.
   const [{ loss, corrupted, duplicates, reordered }] = await Promise.all([client.udp(SERVER, { count: 3000, rate: 3000 }), server.tcp(CLIENT, 5_000_000, 60_000)]);
   expect((await vpn.metrics()).get("quicfuscate_rate_limited_total")).toBe(0);
+  // Tells whether the kernel refused packets in the middle of a batch, which would explain a changed order.
+  const counters = parseMetrics(await server.probe("http", { url: "http://127.0.0.1:9898/telemetry" }));
+  await Bun.sleep(300);
+  console.log(`overtaken packets: engine ${/overtaken (\d+)(?![^]*overtaken)/.exec(engine.output)?.[1] ?? 0}, server ${counters.get("quicfuscate_io_uring_overtaken_total")}`);
   expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);
 
   // A packet that the tunnel cannot carry is answered, and everything goes on.

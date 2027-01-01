@@ -281,6 +281,8 @@ pub static IO_URING_SUBMIT_CALLS: Counter = Counter::new();
 pub static IO_URING_SUBMIT_PACKETS: Counter = Counter::new();
 /// io_uring send failures that fell back to sendmmsg.
 pub static IO_URING_FALLBACKS: Counter = Counter::new();
+/// Packets that left although an earlier one of their batch was refused, so that its retry comes late.
+pub static IO_URING_OVERTAKEN: Counter = Counter::new();
 /// Whether io_uring SQPOLL mode is active (0 = standard mode, 1 = SQPOLL active).
 pub static IO_URING_SQPOLL_ACTIVE: AtomicU64 = AtomicU64::new(0);
 /// Total packets sent via io_uring zero-copy SendMsgZc path.
