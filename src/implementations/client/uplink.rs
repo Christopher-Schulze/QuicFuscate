@@ -324,8 +324,11 @@ mod tests {
         assert_eq!(take(&mut uplink, 2).await, [0, 1]);
         ring.is_broken.store(true, Ordering::Release);
         ring.filled.notify_all();
-        tokio::time::timeout(Duration::from_secs(5), uplink.readable()).await.expect("a wakeup");
         for _ in 0..2 {
+            // The second time the end of the thread wakes the loop.
+            tokio::time::timeout(Duration::from_secs(5), uplink.readable())
+                .await
+                .expect("a wakeup");
             let error = uplink.try_next().err().map(|error| error.kind());
             assert_eq!(error, Some(io::ErrorKind::BrokenPipe));
         }
