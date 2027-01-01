@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpuText, measure, runMeasured, treeMemory } from "./measure.js";
+import { cpuText, measure, runMeasured, samplePause, treeMemory } from "./measure.js";
 
 const js = (/** @type {string} */ code) => [process.execPath, "-e", code];
 /** Runs the code one process further down and ends like it. A signal has no exit code and counts as a failure. */
@@ -38,6 +38,11 @@ test.skipIf(process.platform === "win32")("a killed command and a killed grandch
 test("a missing CPU time is reported as missing and never as zero", () => {
   expect(cpuText(null)).toBe("no CPU time");
   expect(cpuText({ userSeconds: 1.25, systemSeconds: 0.5 })).toBe("1.8 CPU s (1.3 user, 0.5 system)");
+});
+
+test("a long measurement hardly costs anything itself", () => {
+  expect([samplePause(1, 40), samplePause(9, 40)]).toEqual([500, 500]);
+  expect([samplePause(10, 2), samplePause(10, 20), samplePause(10, 400)]).toEqual([500, 2_000, 5_000]);
 });
 
 test("a failing command fails and an idle one costs almost nothing", async () => {

@@ -3487,7 +3487,7 @@ bun scripts/qf.js help
 - Criterion stores each run separately under `target/bench-results/<name>/run-*`. Other tooling output uses `scripts/out/`.
 - Tests of the tooling itself: `bun test scripts/tooling`.
 
-`bun scripts/qf.js measure <command>` runs any command and reports CPU time, elapsed time and the peak memory of its whole process tree. `QF_MEASURE=1` does the same for every `qf.js` command, as in the workflows. Memory is the sum of the resident memory, sampled twice per second. The line names the processor, because hosted runners differ a lot in speed.
+`bun scripts/qf.js measure <command>` runs any command and reports CPU time, elapsed time and the peak memory of its whole process tree. `QF_MEASURE=1` does the same for every `qf.js` command, as in the workflows. Memory is the sum of the resident memory. It is sampled twice per second for the first five seconds, then so rarely that sampling costs at most one percent of a core. The line names the processor, because hosted runners differ a lot in speed.
 
 The browser tests of the interfaces use a host or server of their own that records every call. Rules without a browser have Rust tests beside the code, `bun scripts/qf.js test interface`.
 

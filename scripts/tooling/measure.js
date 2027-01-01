@@ -3,6 +3,11 @@ import { cpus } from "node:os";
 import { CheckFailure, UsageError } from "./errors.js";
 
 const SAMPLE_MS = 500;
+/** A short command gets all its samples. After this many a sample may cost one percent of the time at most. */
+const DENSE_SAMPLES = 10;
+
+/** Pause until the next sample. Listing all processes takes up to 40 ms of CPU time on macOS. @param {number} samples so far @param {number} cost of the last one in ms */
+export const samplePause = (samples, cost) => samples < DENSE_SAMPLES ? SAMPLE_MS : Math.min(Math.max(SAMPLE_MS, cost * 100), 5_000);
 
 /** @typedef {{ pid: number, parent: number, bytes: number }} ProcessRow */
 
@@ -39,11 +44,17 @@ export async function measure(command, options = {}) {
   const child = Bun.spawn(command, { ...options, stdio: ["inherit", "inherit", "inherit"] });
   const members = new Set([child.pid]);
   let peakBytes = 0;
-  const sample = () => { peakBytes = Math.max(peakBytes, treeMemory(processTable(), members)); };
+  let samples = 0;
+  /** @type {ReturnType<typeof setTimeout>} */
+  let timer;
+  const sample = () => {
+    const begin = performance.now();
+    peakBytes = Math.max(peakBytes, treeMemory(processTable(), members));
+    timer = setTimeout(sample, samplePause(samples += 1, performance.now() - begin));
+  };
   sample();
-  const timer = setInterval(sample, SAMPLE_MS);
   await child.exited;
-  clearInterval(timer);
+  clearTimeout(timer);
   const time = child.resourceUsage()?.cpuTime;
   /** null when the system gave no answer */
   const cpu = time ? { userSeconds: Number(time.user) / 1e6, systemSeconds: Number(time.system) / 1e6 } : null;
@@ -60,7 +71,7 @@ export function cpuText(cpu) {
 export async function runMeasured(command, options) {
   if (command.length === 0) throw new UsageError("Usage: bun scripts/qf.js measure <command> [argument...]");
   const { exitCode, signal, cpu, elapsedSeconds, peakBytes } = await measure(command, options);
-  const memory = peakBytes > 0 ? `peak memory ${(peakBytes / 1048576).toFixed(0)} MiB of the process tree, sampled every ${SAMPLE_MS} ms` : "no memory sample";
+  const memory = peakBytes > 0 ? `peak memory ${(peakBytes / 1048576).toFixed(0)} MiB of the process tree` : "no memory sample";
   // Hosted runners differ by half in speed, so a value only compares with one of the same processor.
   console.error(`MEASURED: ${cpuText(cpu)}, ${elapsedSeconds.toFixed(1)} s elapsed, ${memory}, on ${cpus()[0]?.model ?? "an unknown processor"}`);
   if (exitCode !== 0 || signal) throw new CheckFailure([`${command.join(" ")} exited with ${signal ?? exitCode}`]);
