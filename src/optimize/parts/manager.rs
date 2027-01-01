@@ -55,6 +55,11 @@ impl OptimizationManager {
         self.memory_pool.free(block);
     }
 
+    /// Returns a block of which only the first `written` bytes were used, see [`MemoryPool::free_written`].
+    pub fn free_written_block(&self, block: AlignedBox<[u8]>, written: usize) {
+        self.memory_pool.free_written(block, written);
+    }
+
     /// Returns a shared reference to the underlying memory pool.
     pub fn memory_pool(&self) -> Arc<MemoryPool> {
         Arc::clone(&self.memory_pool)

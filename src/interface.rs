@@ -541,6 +541,7 @@ impl TunInterface {
     pub fn read_block(&self) -> io::Result<(PooledBlock, usize)> {
         let mut block = PooledBlock::new(Arc::clone(&self.pool));
         let len = validate_tun_read_len(self.dev.read(&mut block[..])?, block.len())?;
+        block.shorten(len);
         if TELEMETRY_ENABLED.load(Ordering::Relaxed) {
             crate::telemetry::BYTES_RECEIVED.inc_by(len as u64);
         }
@@ -1506,17 +1507,20 @@ mod linux_tun {
             }
         }
         fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+            const ORDINARY_PACKET: usize = 2048;
             if let Some(splitter) = self.splitter.as_ref() {
                 let mut splitter = splitter.lock();
                 if let Some(len) = splitter.take(buf) {
                     return Ok(len);
                 }
                 let mut header = [0u8; HEADER_LEN];
-                let overflow = splitter.overflow(buf.len());
-                // An ordinary packet lands in `buf` without a copy.
+                // An ordinary packet lands in `buf` without a copy. Of a joined one only the start does, so that the
+                // rest is not copied twice and `buf` stays empty behind the packet.
+                let room = usize::from(self.mtu()).max(ORDINARY_PACKET).min(buf.len());
+                let overflow = splitter.overflow(room);
                 let parts = [
                     libc::iovec { iov_base: header.as_mut_ptr().cast(), iov_len: HEADER_LEN },
-                    libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() },
+                    libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: room },
                     libc::iovec { iov_base: overflow.as_mut_ptr().cast(), iov_len: overflow.len() },
                 ];
                 loop {
@@ -1532,7 +1536,7 @@ mod linux_tun {
                     let len = (n as usize).checked_sub(HEADER_LEN).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::UnexpectedEof, "TUN frame without header")
                     })?;
-                    return splitter.accept(FrameHeader::decode(&header), buf, len);
+                    return splitter.accept(FrameHeader::decode(&header), buf, room, len);
                 }
             }
             // Read into the user-provided buffer using libc::read with EINTR retry.

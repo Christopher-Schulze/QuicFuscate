@@ -13,39 +13,24 @@ pub struct SharedFecBuffer {
 }
 
 struct SharedFecBufferInner {
-    buf: Option<AlignedBox<[u8]>>,
-    pool: Arc<MemoryPool>,
-}
-
-impl Drop for SharedFecBufferInner {
-    fn drop(&mut self) {
-        if let Some(buf) = self.buf.take() {
-            self.pool.free(buf);
-        }
-    }
+    buf: PooledBlock,
 }
 
 impl SharedFecBuffer {
-    fn new(buf: AlignedBox<[u8]>, pool: Arc<MemoryPool>) -> Self {
-        Self { inner: Arc::new(SharedFecBufferInner { buf: Some(buf), pool }) }
-    }
-
     /// Adopt the checked-out block of a `PooledBlock` as shared storage.
     ///
     /// Lets non-FEC owners (e.g. queued TUN downlink frames) retain the pool
-    /// block behind an `Arc` instead of copying it out. The guard's pool handle
-    /// is cloned once; the block is returned to that pool when the last
-    /// `SharedFecBuffer` clone drops. A guard whose block was already taken
+    /// block behind an `Arc` instead of copying it out. The block is returned to
+    /// its pool when the last `SharedFecBuffer` clone drops. A guard whose block was already taken
     /// yields an empty buffer (unreachable for blocks that were never taken).
     #[doc(hidden)]
-    pub fn from_pooled_block(mut block: PooledBlock) -> Self {
-        let buf = block.take_block();
-        Self { inner: Arc::new(SharedFecBufferInner { buf, pool: block.pool() }) }
+    pub fn from_pooled_block(buf: PooledBlock) -> Self {
+        Self { inner: Arc::new(SharedFecBufferInner { buf }) }
     }
 
     #[doc(hidden)]
     pub fn bytes(&self, len: usize) -> &[u8] {
-        self.inner.buf.as_deref().map_or(&[], |buf| &buf[..len.min(buf.len())])
+        &self.inner.buf[..len.min(self.inner.buf.len())]
     }
 
     #[cfg(any(test, feature = "rust-tests"))]
@@ -66,7 +51,7 @@ pub struct FecPacket {
     /// True for original source packets, false for repair/coded packets.
     pub is_systematic: bool,
     /// GF coefficient vector for repair packets (None for source packets).
-    pub coefficients: Option<AlignedBox<[u8]>>,
+    pub coefficients: Option<PooledBlock>,
     /// Number of valid bytes in the coefficients buffer.
     pub coeff_len: usize,
     /// Shared memory pool for buffer allocation and recycling.
@@ -75,15 +60,6 @@ pub struct FecPacket {
     pub seq: u64,
     /// Creation timestamp for latency tracking.
     pub timestamp: std::time::Instant,
-}
-
-impl Drop for FecPacket {
-    fn drop(&mut self) {
-        // Payload buffers recycle when the last SharedFecBuffer handle drops.
-        if let Some(coeffs) = self.coefficients.take() {
-            self.mem_pool.free(coeffs);
-        }
-    }
 }
 
 impl FecPacket {
@@ -105,6 +81,20 @@ impl FecPacket {
         coeff_len: usize,
         mem_pool: Arc<MemoryPool>,
     ) -> Self {
+        let guard = |block| PooledBlock::adopt(block, Arc::clone(&mem_pool));
+        let (data, coefficients) = (data.map(guard), coefficients.map(guard));
+        Self::from_guards(id, data, data_len, is_systematic, coefficients, coeff_len, mem_pool)
+    }
+
+    fn from_guards(
+        id: u64,
+        data: Option<PooledBlock>,
+        data_len: usize,
+        is_systematic: bool,
+        coefficients: Option<PooledBlock>,
+        coeff_len: usize,
+        mem_pool: Arc<MemoryPool>,
+    ) -> Self {
         let (data, data_len) = match data {
             Some(data) => {
                 let bounded_len = data_len.min(data.len());
@@ -113,9 +103,6 @@ impl FecPacket {
             None => (None, 0),
         };
         let (coefficients, coeff_len) = if is_systematic {
-            if let Some(coefficients) = coefficients {
-                mem_pool.free(coefficients);
-            }
             (None, 0)
         } else {
             match coefficients {
@@ -138,7 +125,7 @@ impl FecPacket {
             block_size = mem_pool.block_size()
         );
 
-        let data = data.map(|buf| SharedFecBuffer::new(buf, Arc::clone(&mem_pool)));
+        let data = data.map(SharedFecBuffer::from_pooled_block);
 
         Self {
             id,
@@ -220,27 +207,7 @@ impl FecPacket {
             return Err("systematic packet cannot carry coefficients".into());
         }
 
-        let mut data_raw = match data {
-            Some(mut block) => match block.take_block() {
-                Some(raw) => Some(raw),
-                None => return Err("FEC data guard was already transferred".into()),
-            },
-            None => None,
-        };
-        let coefficients_raw = match coefficients {
-            Some(mut block) => match block.take_block() {
-                Some(raw) => Some(raw),
-                None => {
-                    if let Some(raw) = data_raw.take() {
-                        mem_pool.free(raw);
-                    }
-                    return Err("FEC coefficient guard was already transferred".into());
-                }
-            },
-            None => None,
-        };
-
-        Ok(Self::new(id, data_raw, data_len, is_systematic, coefficients_raw, coeff_len, mem_pool))
+        Ok(Self::from_guards(id, data, data_len, is_systematic, coefficients, coeff_len, mem_pool))
     }
 
     /// Payload bytes for this packet (up to `data_len`).
@@ -267,8 +234,8 @@ impl FecPacket {
         if block.len() > mem_pool.block_size() {
             return Err("data block exceeds memory-pool block size".into());
         }
-        let mut dst = PooledBlock::new(Arc::clone(&mem_pool));
         let n = block.len();
+        let mut dst = PooledBlock::with_len(Arc::clone(&mem_pool), n);
         dst[..n].copy_from_slice(block);
         Self::from_pooled_blocks(id, Some(dst), n, true, None, 0, mem_pool)
             .map_err(|error| format!("data block rejected: {error}"))
@@ -308,8 +275,8 @@ impl Clone for FecPacket {
         let data_clone = self.data.clone();
 
         let (coeffs_clone, coeff_len) = if let Some(ref coeffs) = self.coefficients {
-            let mut buf = self.mem_pool.alloc();
-            let copy_len = self.coeff_len.min(buf.len()).min(coeffs.len());
+            let mut buf = PooledBlock::with_len(Arc::clone(&self.mem_pool), self.coeff_len);
+            let copy_len = buf.len().min(coeffs.len());
             buf[..copy_len].copy_from_slice(&coeffs[..copy_len]);
             (Some(buf), copy_len)
         } else {
@@ -402,14 +369,14 @@ impl Encoder {
         if len.max(self.capacity) > pool.block_size() {
             return None;
         }
-        let mut coefficients = PooledBlock::new(Arc::clone(pool));
+        let mut coefficients = PooledBlock::with_len(Arc::clone(pool), self.capacity);
         wire::write_repair_coefficients(&mut coefficients[..self.capacity], ordinal);
         // The newest source has the last position. A window that is not full yet
         // leaves the positions before its first source empty.
         let first = self.capacity - self.window.len();
         coefficients[..first].fill(0);
 
-        let mut symbol = PooledBlock::new(Arc::clone(pool));
+        let mut symbol = PooledBlock::with_len(Arc::clone(pool), len);
         symbol[..len].fill(0);
         for (source, &coefficient) in self.window.iter().zip(&coefficients[first..]) {
             let payload = source.payload_slice().unwrap_or_default();

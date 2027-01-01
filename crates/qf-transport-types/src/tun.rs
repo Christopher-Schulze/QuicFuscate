@@ -175,7 +175,8 @@ pub trait TunDevice: Send + Sync {
             ))
         }
     }
-    /// Reads one IP packet into `buf`.
+    /// Reads one IP packet into `buf` and returns its length. Everything behind it must be as it was, because only the
+    /// packet is erased afterwards.
     fn read(&self, buf: &mut [u8]) -> io::Result<usize>;
     /// Writes one complete IP packet from `buf`.
     fn write(&self, buf: &[u8]) -> io::Result<usize>;

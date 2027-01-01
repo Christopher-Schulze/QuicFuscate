@@ -125,7 +125,7 @@ impl Decoder {
             return None;
         }
         source_at(self.window, repair.id, oldest)?;
-        let mut data = PooledBlock::new(Arc::clone(&self.mem_pool));
+        let mut data = PooledBlock::with_len(Arc::clone(&self.mem_pool), payload.len());
         data[..payload.len()].copy_from_slice(payload);
         Some(Equation {
             anchor: repair.id,
@@ -166,7 +166,7 @@ impl Decoder {
             return false;
         }
         if let Some((source, coefficient)) = open {
-            let mut symbol = PooledBlock::new(Arc::clone(&self.mem_pool));
+            let mut symbol = PooledBlock::with_len(Arc::clone(&self.mem_pool), equation.len);
             symbol[..equation.len].fill(0);
             gf_tables::gf_mul_scalar_slice(
                 gf_tables::gf_inv8(coefficient),
@@ -275,7 +275,7 @@ impl Decoder {
             if row[..u].iter().enumerate().any(|(other, &cell)| other != column && cell != 0) {
                 continue;
             }
-            let mut symbol = PooledBlock::new(Arc::clone(&self.mem_pool));
+            let mut symbol = PooledBlock::with_len(Arc::clone(&self.mem_pool), symbol_len);
             symbol[..symbol_len].fill(0);
             for (equation, &factor) in self.equations.iter().zip(&row[u..]) {
                 gf_tables::gf_mul_scalar_slice(

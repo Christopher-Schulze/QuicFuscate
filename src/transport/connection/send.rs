@@ -113,6 +113,11 @@ impl Connection {
         ))
     }
 
+    /// The largest packet that [`Self::send_packet`] builds. More room changes nothing.
+    pub(crate) fn max_datagram_len(&self) -> usize {
+        self.dgram_send_max_size.max(MIN_CLIENT_INITIAL_LEN)
+    }
+
     /// Generates an outgoing packet. With `fec_source`, a 1-RTT packet that
     /// carries application data or control frames worth protecting is tagged
     /// with it and keeps room for its repair; [`SendInfo::fec`] tells whether
@@ -188,7 +193,7 @@ impl Connection {
         let packetization_mtu = available_probe_target.unwrap_or(pmtu).max(pmtu);
         let mtu_cap = out
             .len()
-            .min(self.dgram_send_max_size.max(MIN_CLIENT_INITIAL_LEN))
+            .min(self.max_datagram_len())
             .min(packetization_mtu.max(MIN_CLIENT_INITIAL_LEN));
         log::trace!("send_packet: out_len={} dgram_send_max_size={} pmtu={} packetization_mtu={} mtu_cap={} dgram_queue_len={} bytes_in_flight={} cwnd={}",
             out.len(), self.dgram_send_max_size, pmtu, packetization_mtu, mtu_cap, self.dgram_send_queue.len(), self.bytes_in_flight, self.cwnd);

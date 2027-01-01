@@ -232,7 +232,7 @@ fn quic_source_symbol(
     let protected = packet.get(1 + connection_id_len..)?;
     let packet_len = u16::try_from(1 + protected.len()).ok()?;
     let symbol_len = wire::SOURCE_LENGTH_LEN + usize::from(packet_len);
-    let mut block = PooledBlock::new(pool);
+    let mut block = PooledBlock::with_len(pool, symbol_len);
     let symbol = block.get_mut(..symbol_len)?;
     symbol[..wire::SOURCE_LENGTH_LEN].copy_from_slice(&packet_len.to_be_bytes());
     symbol[wire::SOURCE_LENGTH_LEN] = *first;
@@ -1040,7 +1040,8 @@ impl QuicFuscateConnection {
         self.recv_pooled_block_on_path(block, len, self.peer_addr, self.local_addr)
     }
 
-    /// Process a datagram in a pooled block on the network path where it arrived.
+    /// Process a datagram in a pooled block on the network path where it arrived. The block
+    /// holds nothing behind the datagram.
     pub fn recv_pooled_block_on_path(
         &mut self,
         mut block: AlignedBox<[u8]>,
@@ -1052,7 +1053,7 @@ impl QuicFuscateConnection {
             Some(data) => self.recv_on_path_mut(data, from, to),
             None => Err(Self::buffer_too_short()),
         };
-        self.optimization_manager.free_block(block);
+        self.optimization_manager.free_written_block(block, len);
         result
     }
 
@@ -1148,8 +1149,9 @@ impl QuicFuscateConnection {
             };
             let connection_id = *self.conn.source_id();
             let protected_start = 1 + connection_id.as_ref().len();
-            let mut block = PooledBlock::new(self.optimization_manager.memory_pool());
-            let Some(data) = block.get_mut(..protected_start + protected.len()) else {
+            let len = protected_start + protected.len();
+            let mut block = PooledBlock::with_len(self.optimization_manager.memory_pool(), len);
+            let Some(data) = block.get_mut(..len) else {
                 continue;
             };
             data[0] = *first;

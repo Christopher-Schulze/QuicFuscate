@@ -34,9 +34,9 @@ fn repair_packet(
     if window.max(payload.len()) > pool.block_size() {
         return Err(WireError::ResourceExhausted);
     }
-    let mut data = PooledBlock::new(Arc::clone(pool));
+    let mut data = PooledBlock::with_len(Arc::clone(pool), payload.len());
     data[..payload.len()].copy_from_slice(payload);
-    let mut coefficients = PooledBlock::new(Arc::clone(pool));
+    let mut coefficients = PooledBlock::with_len(Arc::clone(pool), window);
     write_repair_coefficients(&mut coefficients[..window], ordinal);
     // Positions before the first source of the epoch are empty.
     let covered = (meta.sequence - meta.cover_start() + 1) as usize;

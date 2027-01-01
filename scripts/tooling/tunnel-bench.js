@@ -106,10 +106,13 @@ async function measure(comparison) {
   console.log(`samples ${JSON.stringify(results)}`);
 }
 
-/** Where both processes spend their time during a transfer: functions, then system calls. @param {"download" | "upload"} direction */
-async function profile(direction) {
+/**
+ * Where both processes spend their time during a transfer: functions, then system calls.
+ * @param {"download" | "upload"} direction @param {boolean} [ofEngine] instead of the command-line client
+ */
+async function profile(direction, ofEngine = false) {
   await withNetwork(async (net) => {
-    const { server, client, vpn, connection } = await net.tunnel();
+    const { server, client, vpn, connection } = await (ofEngine ? engineTunnel(net) : net.tunnel());
     const [sender, target, receiver] = direction === "download" ? [server, client, `${TUNNEL.v4}.2`] : [client, server, `${TUNNEL.v4}.1`];
     await target.serve([receiver]);
     await sender.tcp(receiver, TRANSFER_BYTES, 120_000);
@@ -131,6 +134,9 @@ async function profile(direction) {
         const { stdout } = Bun.spawnSync(["perf", "report", "--stdio", "--percent-limit", "0.7", ...order, "-i", data]);
         console.log(`---- ${name} ${order[0]}\n${stdout.toString().split("\n").filter((line) => line.trim() && !line.startsWith("#")).slice(0, 60).join("\n")}`);
       }
+      // The largest functions with those that call them. Libraries without symbols show up as addresses.
+      const callers = Bun.spawnSync(["perf", "report", "--stdio", "--no-inline", "--percent-limit", "1.5", "--no-children", "-g", "caller,0.5,callee,function,percent", "--max-stack", "12", "-i", data]);
+      console.log(`---- ${name} callers\n${callers.stdout.toString().split("\n").filter((line) => line.trim() && !line.startsWith("#")).slice(0, 90).join("\n")}`);
       const calls = await during(["strace", "-f", "-c", "-p", pid]);
       console.log(`---- ${name} system calls for ${(2 * TRANSFER_BYTES) / 1e6} MB\n${calls.split("\n").filter((line) => /^\s*[\d%]/.test(line)).slice(0, 14).join("\n")}`);
     }
@@ -175,6 +181,21 @@ async function hops() {
   console.log(`added median per relay: ${medians.slice(1).map((value, index) => (value - medians[index]).toFixed(2)).join(" and ")} ms`);
 }
 
+/**
+ * A server and the engine of the desktop application with an open tunnel.
+ * @param {import("./netns.js").Network} net @param {Record<string, string>} [env] of the engine
+ */
+async function engineTunnel(net, env = {}) {
+  const { server, client } = await net.standard();
+  const vpn = await net.startServer(server);
+  const connection = { process: client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...env }) };
+  net.products.push({ node: client, role: "engine", ...connection });
+  const needs = [connection.process];
+  await waitFor("the engine", async () => connection.process.output.includes("connected bytes_sent="), { timeout: 30_000, needs });
+  await waitFor("the tunnel", () => server.reaches(`${TUNNEL.v4}.2`), { timeout: 10_000, needs });
+  return { server, client, vpn, connection };
+}
+
 /** CPU time of the engine inside of the desktop application, in both directions. */
 async function engine() {
   const ticks = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
@@ -183,13 +204,8 @@ async function engine() {
   const results = Object.fromEntries(["download", "upload"].flatMap((direction) => Object.keys(arms).map((arm) => [`${direction}, ${arm}`, []])));
   for (let run = 0; run < RUNS; run++) {
     for (const arm of orderOf(Object.keys(arms), run)) await withNetwork(async (net) => {
-      const { server, client } = await net.standard();
-      const vpn = await net.startServer(server);
-      const probe = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...arms[arm].env });
-      net.products.push({ node: client, role: "engine", process: probe });
+      const { server, client, connection: { process: probe } } = await engineTunnel(net, arms[arm].env);
       const [gateway, address] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
-      await waitFor("the engine", async () => probe.output.includes("connected bytes_sent="), { timeout: 30_000, needs: [probe] });
-      await waitFor("the tunnel", () => server.reaches(address), { timeout: 10_000, needs: [probe] });
       await Promise.all([client.serve([address]), server.serve([gateway])]);
       const used = () => cpuSeconds(readFileSync(`/proc/${probe.child.pid}/stat`, "utf8"), ticks);
       for (const [name, sender, target] of /** @type {const} */ ([["download", server, address], ["upload", client, gateway]])) {
@@ -253,7 +269,7 @@ async function clients() {
 }
 
 /** Measurements that compare no arms. @type {Record<string, () => Promise<void>>} */
-const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), hops, idle, clients, engine };
+const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), "profile-engine-upload": () => profile("upload", true), hops, idle, clients, engine };
 
 /** @param {string[]} args */
 export async function runTunnelBenchmark(args) {
@@ -262,10 +278,10 @@ export async function runTunnelBenchmark(args) {
   if (process.platform !== "linux" || process.getuid?.() !== 0) throw new CheckFailure(["UNAVAILABLE: tunnels need Linux and root for network namespaces"]);
   // Names of functions change no instruction. The profile needs them, and a second setting would build everything twice.
   const symbols = { CARGO_PROFILE_RELEASE_STRIP: "none", CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only" };
-  const extra = comparison === "engine" ? ["--features", "engine-probe"] : [];
+  const extra = comparison.includes("engine") ? ["--features", "engine-probe"] : [];
   const { executable } = await buildExecutable({ kind: "bin", name: "quicfuscate" }, { env: symbols, extra });
   // It lies beside the product, where the measurement looks for it.
-  if (comparison === "engine") await buildExecutable({ kind: "bin", name: "qf-e2e-desktop" }, { env: symbols, extra });
+  if (comparison.includes("engine")) await buildExecutable({ kind: "bin", name: "qf-e2e-desktop" }, { env: symbols, extra });
   await runHeavy([process.execPath, import.meta.path, comparison], { env: { QF_BINARY: executable }, benchmark: true });
 }
 

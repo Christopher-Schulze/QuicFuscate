@@ -828,7 +828,7 @@ Each pool reads these values once, when it is created. In these names `TLS` mean
 | `QUICFUSCATE_POOL_UTIL_LOW` | `30` | Use in percent that triggers shrinking, 1 to 89 |
 | `QUICFUSCATE_TLS_CACHE` | Value of `QUICFUSCATE_TLS_HIGH` | Blocks cached per thread. `0` disables the cache. |
 | `QUICFUSCATE_TLS_HIGH` / `QUICFUSCATE_TLS_LOW` | `48` / `24` | Cache limit under high and low use |
-| `QUICFUSCATE_POOL_ZEROIZE_ON_FREE` | `true` | Erase returned blocks. Turn it off only for benchmarks. |
+| `QUICFUSCATE_POOL_ZEROIZE_ON_FREE` | `true` | Erase what was written to a block when it returns. Turn it off only for benchmarks. |
 | `QUICFUSCATE_MADVISE_HUGEPAGE` | `true` | Huge page hint on Linux |
 | `QUICFUSCATE_NUMA_POLICY` | `local` | No effect today |
 | `QUICFUSCATE_POOL_DEBUG_SLACK` / `_GRACE` | `256` / `64` | Tolerance of a warning in debug builds |
@@ -3304,7 +3304,7 @@ Release rules:
 | Peer verification | Always on in release builds. Debug builds can disable it, and they log a warning. |
 | Client authentication | QKey token over the encrypted connection. Backoff, block and pending limits per source IP run before the registry lookup. A blocked client gets no hint about credential validity. |
 | 0-RTT | Off by default. A server that enables it must keep `[anti_replay].enabled = true`. TUN traffic never uses 0-RTT. |
-| Secrets in memory | QKey tokens and key material use zeroizing owners. Pool blocks are erased on free. Process and pool memory can be locked against swap. |
+| Secrets in memory | QKey tokens and key material use zeroizing owners. Pool blocks are empty again when they return: exactly the part that was written is erased. Process and pool memory can be locked against swap. |
 | Secrets on disk | QKey registry is an authenticated encrypted envelope when a key is configured. Missing, wrong or conflicting keys fail startup. Key files must not be group-writable or accessible to others. |
 | Privileges | The Linux server does privileged setup first, then drops to `quicfuscate:quicfuscate` and sets no-new-privileges. `--no-drop-privileges` is for debugging only. |
 | Configuration | Unknown keys and invalid values are rejected at every TOML boundary. Nothing is silently replaced by a default. |

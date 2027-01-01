@@ -909,7 +909,9 @@ impl QuicFuscateConnection {
             return Ok(());
         }
         let pool = self.optimization_manager.memory_pool();
-        let mut blocks: Vec<_> = (0..count).map(|_| PooledBlock::new(pool.clone())).collect();
+        let len = self.conn.max_datagram_len();
+        let mut blocks: Vec<_> =
+            (0..count).map(|_| PooledBlock::with_len(pool.clone(), len)).collect();
         let produced = {
             let mut refs: Vec<&mut [u8]> = blocks.iter_mut().map(|block| &mut block[..]).collect();
             let source_tag = self.next_source_tag();
@@ -943,7 +945,10 @@ impl QuicFuscateConnection {
         now: Instant,
         established: bool,
     ) -> Result<ProduceOutcome, crate::error::ConnectionError> {
-        let mut send_buffer = PooledBlock::new(self.optimization_manager.memory_pool());
+        let mut send_buffer = PooledBlock::with_len(
+            self.optimization_manager.memory_pool(),
+            self.conn.max_datagram_len(),
+        );
         let send_result = self.conn.send_packet(&mut send_buffer, self.next_source_tag());
         let (write, send_info) = match send_result {
             Ok(v) => v,
@@ -1223,7 +1228,7 @@ impl QuicFuscateConnection {
             // A packet that does not fit into a pool block leaves at once instead.
             let pool = self.optimization_manager.memory_pool();
             if self.burst_draining.get() && write <= pool.block_size() {
-                let mut send_buffer = PooledBlock::new(pool);
+                let mut send_buffer = PooledBlock::with_len(pool, write);
                 send_buffer[..write].copy_from_slice(&buf[..write]);
                 let send_pool = send_buffer.pool();
                 let mut fec_packet = FecPacket::from_pooled_blocks(

@@ -165,28 +165,31 @@ impl Splitter {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    /// Room for the part of a frame that does not fit into the packet buffer of the caller.
-    pub(crate) fn overflow(&mut self, packet_len: usize) -> &mut [u8] {
-        let start = packet_len.min(self.frame.len());
+    /// Room for the part of a frame behind its first `room` bytes.
+    pub(crate) fn overflow(&mut self, room: usize) -> &mut [u8] {
+        let start = room.min(self.frame.len());
         &mut self.frame[start..]
     }
 
-    /// Takes a frame of `len` bytes. It starts in `out` and continues in [`Self::overflow`].
-    /// Returns the length of the first packet, which is in `out` then.
+    /// Takes a frame of `len` bytes. Its first `room` bytes are in `out`, the others in [`Self::overflow`].
+    /// Returns the length of the first packet, which is in `out` then. Behind it `out` is as empty as before.
     pub(crate) fn accept(
         &mut self,
         header: FrameHeader,
         out: &mut [u8],
+        room: usize,
         len: usize,
     ) -> io::Result<usize> {
+        let head = len.min(room).min(out.len());
         if header.gso_type == GSO_NONE {
             let len = len.min(out.len());
+            // Only a packet from before the device got a smaller MTU is longer than the room.
+            out[head..len].copy_from_slice(&self.frame[head..len]);
             if header.flags & FLAG_NEEDS_CHECKSUM != 0 {
                 finish_checksum(header, &mut out[..len])?;
             }
             return Ok(len);
         }
-        let head = len.min(out.len());
         self.frame[..head].copy_from_slice(&out[..head]);
         let (ip_len, headers) = tcp_headers(&self.frame[..len])
             .ok_or_else(|| invalid("TUN offload frame is no plain TCP packet"))?;
@@ -197,7 +200,11 @@ impl Splitter {
         }
         (self.len, self.ip_len, self.headers) = (len, ip_len, headers);
         (self.segment_size, self.next, self.index) = (segment_size, headers, 0);
-        self.take(out).ok_or_else(|| invalid("TUN offload frame without payload"))
+        let first = self.take(out).ok_or_else(|| invalid("TUN offload frame without payload"))?;
+        if let Some(rest) = out.get_mut(first..head) {
+            rest.fill(0);
+        }
+        Ok(first)
     }
 
     /// Writes the next packet of the current frame to `out`.
@@ -245,7 +252,7 @@ pub(crate) fn for_each_packet(
 ) -> io::Result<()> {
     let mut splitter = Splitter::new();
     let mut packet = frame.to_vec();
-    let mut len = splitter.accept(header, &mut packet, frame.len())?;
+    let mut len = splitter.accept(header, &mut packet, frame.len(), frame.len())?;
     loop {
         deliver(&packet[..len])?;
         match splitter.take(&mut packet) {
@@ -547,15 +554,27 @@ mod tests {
     }
 
     fn split(header: FrameHeader, frame: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+        let packets = split_with_room(header, frame, ROOM)?;
+        // Less room for the start changes nothing, not even for a packet that is longer.
+        for room in [1, 100, 1400] {
+            assert_eq!(split_with_room(header, frame, room)?, packets, "room {room}");
+        }
+        Ok(packets)
+    }
+
+    /// Splits like the device does: every packet into its own empty buffer, which stays empty behind it.
+    fn split_with_room(header: FrameHeader, frame: &[u8], room: usize) -> io::Result<Vec<Vec<u8>>> {
         let mut splitter = Splitter::new();
         let mut out = vec![0u8; ROOM];
-        let head = frame.len().min(ROOM);
+        let head = frame.len().min(room);
         out[..head].copy_from_slice(&frame[..head]);
-        splitter.overflow(ROOM)[..frame.len() - head].copy_from_slice(&frame[head..]);
+        splitter.overflow(room)[..frame.len() - head].copy_from_slice(&frame[head..]);
         let mut packets = Vec::new();
-        let mut len = splitter.accept(header, &mut out, frame.len())?;
+        let mut len = splitter.accept(header, &mut out, room, frame.len())?;
         loop {
+            assert!(out[len..].iter().all(|&byte| byte == 0), "bytes behind packet {len}");
             packets.push(out[..len].to_vec());
+            out = vec![0u8; ROOM];
             match splitter.take(&mut out) {
                 Some(next) => len = next,
                 None => return Ok(packets),

@@ -1001,7 +1001,18 @@ impl MemoryPool {
     /// Callers own the return boundary and must use this method instead of dropping a pooled
     /// block directly.
     #[inline(always)]
-    pub fn free(&self, mut block: AlignedBox<[u8]>) {
+    pub fn free(&self, block: AlignedBox<[u8]>) {
+        let whole = block.len();
+        self.free_written(block, whole);
+    }
+
+    /// Like [`Self::free`] for a block of which only the first `written` bytes were used since [`Self::alloc`].
+    ///
+    /// Every block is empty when it leaves the pool, so erasing these bytes makes it empty again. A packet fills about
+    /// 1300 bytes of a block of up to 64 KiB, and erasing the rest each time cost more than encrypting the packet.
+    /// Debug builds check that the rest is empty.
+    #[inline]
+    pub fn free_written(&self, mut block: AlignedBox<[u8]>, written: usize) {
         let ptr = block.as_ptr();
         if block.len() != self.block_size {
             log::debug!(
@@ -1042,7 +1053,9 @@ impl MemoryPool {
         // process-global and blocks are reused across connections, so this
         // memset is the barrier against cross-connection stale-data leaks.
         if self.runtime.zeroize_on_free {
-            block.as_mut().fill(0);
+            let (used, rest) = block.split_at_mut(written.min(self.block_size));
+            used.fill(0);
+            debug_assert!(is_empty(rest), "a pool block was used behind its first {written} bytes");
         }
 
         if want_tls {
@@ -1281,14 +1294,24 @@ impl Drop for MemoryPool {
     }
 }
 
+/// Whether nothing was written. Compares in large steps, because debug builds ask this for every packet.
+fn is_empty(bytes: &[u8]) -> bool {
+    const NOTHING: [u8; 4096] = [0; 4096];
+    bytes.chunks(NOTHING.len()).all(|chunk| *chunk == NOTHING[..chunk.len()])
+}
+
 /// An owned pool block that returns itself through [`MemoryPool::free`] when dropped.
 ///
 /// Use this guard while a caller still controls a block and may return early, propagate an
 /// error, or unwind. Ownership can be transferred to an existing pool-aware wrapper through the
 /// crate-internal transfer methods without changing the block's allocation or pool identity.
+///
+/// It shows and erases its first [`len`](slice::len) bytes. A guard from [`Self::with_len`] is no longer than the packet
+/// that it is for, so nothing can be written behind it.
 #[must_use = "dropping a pooled block returns it to its originating MemoryPool"]
 pub struct PooledBlock {
     block: Option<AlignedBox<[u8]>>,
+    len: usize,
     pool: Arc<MemoryPool>,
 }
 
@@ -1296,7 +1319,25 @@ impl PooledBlock {
     /// Allocate a block whose drop path returns it to `pool`.
     pub fn new(pool: Arc<MemoryPool>) -> Self {
         let block = pool.alloc();
-        Self { block: Some(block), pool }
+        Self::adopt(block, pool)
+    }
+
+    /// Allocate a block for `len` bytes. It is shorter if the blocks of the pool are.
+    pub fn with_len(pool: Arc<MemoryPool>, len: usize) -> Self {
+        let mut block = Self::new(pool);
+        block.shorten(len);
+        block
+    }
+
+    /// Guard a block that was taken out of `pool` before, in full length.
+    #[doc(hidden)]
+    pub fn adopt(block: AlignedBox<[u8]>, pool: Arc<MemoryPool>) -> Self {
+        Self { len: block.len(), block: Some(block), pool }
+    }
+
+    /// Keep only the first `len` bytes. Nothing may have been written behind them.
+    pub fn shorten(&mut self, len: usize) {
+        self.len = self.len.min(len);
     }
 
     /// Return the originating pool for an ownership transfer inside the crate.
@@ -1333,20 +1374,20 @@ impl std::ops::Deref for PooledBlock {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.block.as_deref().unwrap_or(&[])
+        self.block.as_deref().map_or(&[], |block| &block[..self.len])
     }
 }
 
 impl std::ops::DerefMut for PooledBlock {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.block.as_deref_mut().unwrap_or(&mut [])
+        self.block.as_deref_mut().map_or(&mut [], |block| &mut block[..self.len])
     }
 }
 
 impl Drop for PooledBlock {
     fn drop(&mut self) {
         if let Some(block) = self.block.take() {
-            self.pool.free(block);
+            self.pool.free_written(block, self.len);
         }
     }
 }

@@ -410,6 +410,37 @@ fn zeroize_on_free_default_erases_block_contents() {
 }
 
 #[test]
+fn a_block_comes_back_empty_when_only_its_used_part_was_erased() {
+    let pool = std::sync::Arc::new(MemoryPool::new(1, 65_536));
+    let address = {
+        let mut block = PooledBlock::with_len(std::sync::Arc::clone(&pool), 1_300);
+        assert_eq!(block.len(), 1_300);
+        block.fill(0xA5);
+        block.as_ptr()
+    };
+    let mut read = PooledBlock::new(std::sync::Arc::clone(&pool));
+    assert_eq!(read.as_ptr(), address, "the test needs the same block again");
+    assert_eq!((read.len(), read.iter().any(|&byte| byte != 0)), (65_536, false));
+    // A device fills a part of the whole block and says how much.
+    read[..900].fill(0x5A);
+    read.shorten(900);
+    assert_eq!(read.len(), 900);
+    drop(read);
+    assert!(pool.alloc().iter().all(|&byte| byte == 0));
+    assert_eq!(PooledBlock::with_len(pool, 100_000).len(), 65_536);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "used behind its first 100 bytes")]
+fn a_wrong_claim_about_the_used_part_is_found() {
+    let pool = MemoryPool::new(1, 65_536);
+    let mut block = pool.alloc();
+    block[60_000] = 1;
+    pool.free_written(block, 100);
+}
+
+#[test]
 fn zeroize_on_free_disabled_skips_erase() {
     // QUICFUSCATE_POOL_ZEROIZE_ON_FREE=0: free() skips the memset, so the
     // recycled block still carries the previous pattern (bench mode).
