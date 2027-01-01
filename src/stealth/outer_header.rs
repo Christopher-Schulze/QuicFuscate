@@ -332,8 +332,9 @@ mod tests {
         }
     }
 
-    /// An IPv6 socket has no TTL of IPv4 and the other way round, so the system refuses the value.
+    /// Linux and macOS refuse the hop limit of IPv6 on an IPv4 socket. Windows takes it.
     #[test]
+    #[cfg(unix)]
     fn a_refused_value_is_reported() {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let outcome = apply_outer_header(&socket, OsProfile::Windows, true);
