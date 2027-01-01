@@ -2,15 +2,52 @@
 //!
 //! `fixtures/transport_params.toml` is the single source for the QUIC
 //! transport-parameter block emitted in Initial and for the flow-control
-//! values applied to the internal transport configuration. Loading happens
-//! once at first use; a corrupt fixture is a build-time bug and fails loudly.
+//! values applied to the internal transport configuration. It is loaded and
+//! checked once at first use. What passes can be sent without further checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use serde::Deserialize;
 
 use crate::profiles::BrowserProfile;
+
+/// Why a fixture or a parameter block is not usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportParamError {
+    /// The fixture file is no valid TOML or has fields of a wrong type.
+    Syntax(String),
+    /// The named entry of a fixture is missing, unknown, listed twice or outside its range.
+    Missing(String),
+    Unknown(String),
+    Repeated(String),
+    OutOfRange(String),
+    /// A parameter block ends inside a parameter.
+    Truncated,
+    /// A parameter block carries this identifier twice (RFC 9000, section 7.4).
+    Duplicate(u64),
+    /// The given parameter is not exactly one `version_information`.
+    NotVersionInformation,
+}
+
+impl std::fmt::Display for TransportParamError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Syntax(error) => write!(formatter, "unreadable fixture: {error}"),
+            Self::Missing(name) => write!(formatter, "fixture lacks '{name}'"),
+            Self::Unknown(name) => write!(formatter, "fixture has the unknown entry '{name}'"),
+            Self::Repeated(name) => write!(formatter, "fixture lists '{name}' twice"),
+            Self::OutOfRange(name) => write!(formatter, "fixture value '{name}' is out of range"),
+            Self::Truncated => write!(formatter, "transport parameters end too early"),
+            Self::Duplicate(id) => write!(formatter, "transport parameter {id:#x} appears twice"),
+            Self::NotVersionInformation => {
+                write!(formatter, "expected one version_information parameter")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TransportParamError {}
 
 /// Browser engine family a transport-parameter fixture describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +161,7 @@ struct FixtureEntry {
     #[serde(default)]
     initial_destination_connection_id_len: Option<[usize; 2]>,
     #[serde(default)]
-    initial_source_connection_id_len: Option<u64>,
+    initial_source_connection_id_len: Option<usize>,
     #[serde(flatten)]
     values: BTreeMap<String, toml::Value>,
     sends: Vec<String>,
@@ -144,7 +181,20 @@ struct FixtureEntry {
     extension_order: Vec<String>,
 }
 
-/// Parsed fixture for one engine family.
+/// One parameter that an engine sends, ready for the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SentParam {
+    SourceConnectionId,
+    VersionInformation,
+    /// The smaller one of this value and what the path carries.
+    MaxUdpPayload(u64),
+    Fixed {
+        id: u64,
+        value: Vec<u8>,
+    },
+}
+
+/// Parsed and checked fixture for one engine family.
 #[derive(Debug)]
 pub struct TransportParamFixture {
     provenance: String,
@@ -154,14 +204,14 @@ pub struct TransportParamFixture {
     randomize_order: bool,
     grease_tp: bool,
     grease_value_len_max: usize,
-    version_information: bool,
     reserved_version: ReservedVersion,
     initial_layout: crate::InitialLayout,
     initial_datagram_len: usize,
     source_id_len: Option<usize>,
     destination_id_len: Option<[usize; 2]>,
     values: BTreeMap<String, u64>,
-    google_connection_options: Option<Vec<u8>>,
+    flow_control: TransportParamValues,
+    sent: Vec<SentParam>,
     sends: Vec<String>,
     absent: Vec<String>,
     notes: Option<String>,
@@ -278,21 +328,7 @@ impl TransportParamFixture {
 
     /// Flow-control values shared by wire emission and internal config.
     pub fn flow_control(&self) -> TransportParamValues {
-        let get = |name: &str| -> u64 {
-            self.values
-                .get(name)
-                .copied()
-                .unwrap_or_else(|| panic!("transport fixture missing required value '{name}'"))
-        };
-        TransportParamValues {
-            initial_max_data: get("initial_max_data"),
-            initial_max_stream_data_bidi_local: get("initial_max_stream_data_bidi_local"),
-            initial_max_stream_data_bidi_remote: get("initial_max_stream_data_bidi_remote"),
-            initial_max_stream_data_uni: get("initial_max_stream_data_uni"),
-            initial_max_streams_bidi: get("initial_max_streams_bidi"),
-            initial_max_streams_uni: get("initial_max_streams_uni"),
-            max_idle_timeout_ms: get("max_idle_timeout"),
-        }
+        self.flow_control
     }
 }
 
@@ -361,77 +397,164 @@ pub fn read_varint(buf: &[u8]) -> Option<(u64, usize)> {
     Some((value, len))
 }
 
-/// Strips the parameter framing (`id` + `length`) from a fully encoded
-/// transport parameter, returning its value bytes.
-fn framed_param_value(encoded: &[u8]) -> Option<&[u8]> {
-    let (_id, id_len) = read_varint(encoded)?;
-    let (len, len_len) = read_varint(&encoded[id_len..])?;
-    let start = id_len + len_len;
-    if encoded.len() != start + len as usize {
-        return None;
+/// The value of a fully framed `version_information` parameter.
+fn version_information_value(framed: &[u8]) -> Result<Vec<u8>, TransportParamError> {
+    match decode_transport_params(framed)?.as_slice() {
+        // The chosen version and a list of whole ones.
+        [(0x11, value)] if !value.is_empty() && value.len().is_multiple_of(4) => Ok(value.clone()),
+        _ => Err(TransportParamError::NotVersionInformation),
     }
-    Some(&encoded[start..])
 }
 
-/// Loads the fixture table for an engine family. The fixture is embedded at
-/// compile time; a parse failure indicates repository corruption.
+/// The fixture of an engine family. It is part of the program, and a test checks it.
 pub fn transport_param_fixture(family: EngineFamily) -> &'static TransportParamFixture {
-    static PARSED: OnceLock<BTreeMap<u8, TransportParamFixture>> = OnceLock::new();
-
-    let parsed = PARSED.get_or_init(|| {
-        let raw: FixtureFile = toml::from_str(include_str!("../fixtures/transport_params.toml"))
-            .expect("embedded transport_params.toml must parse");
-        let mut map = BTreeMap::new();
-        map.insert(0u8, convert_entry(raw.chrome));
-        map.insert(1u8, convert_entry(raw.firefox));
-        map.insert(2u8, convert_entry(raw.safari));
-        map
+    static PARSED: OnceLock<[TransportParamFixture; 3]> = OnceLock::new();
+    let [chrome, firefox, safari] = PARSED.get_or_init(|| {
+        parse_fixtures(include_str!("../fixtures/transport_params.toml"))
+            .expect("the embedded transport_params.toml must be valid")
     });
-
-    let key = match family {
-        EngineFamily::Chromium => 0u8,
-        EngineFamily::Firefox => 1u8,
-        EngineFamily::WebKit => 2u8,
-    };
-    &parsed[&key]
+    match family {
+        EngineFamily::Chromium => chrome,
+        EngineFamily::Firefox => firefox,
+        EngineFamily::WebKit => safari,
+    }
 }
 
-fn parse_hex_list(raw: &[String]) -> Vec<u16> {
-    raw.iter()
-        .map(|item| {
-            u16::from_str_radix(item.trim_start_matches("0x"), 16)
-                .unwrap_or_else(|_| panic!("fixture hex value '{item}' must parse"))
-        })
-        .collect()
+fn parse_fixtures(text: &str) -> Result<[TransportParamFixture; 3], TransportParamError> {
+    let file: FixtureFile =
+        toml::from_str(text).map_err(|error| TransportParamError::Syntax(error.to_string()))?;
+    Ok([convert_entry(file.chrome)?, convert_entry(file.firefox)?, convert_entry(file.safari)?])
 }
 
-fn convert_entry(entry: FixtureEntry) -> TransportParamFixture {
-    let cipher_suites = parse_hex_list(&entry.cipher_suites);
-    let supported_groups = parse_hex_list(&entry.supported_groups);
-    let key_share_groups = parse_hex_list(&entry.key_share_groups);
-    let signature_algorithms = parse_hex_list(&entry.signature_algorithms);
-    let extension_order = if entry.extension_order.is_empty() {
-        None
-    } else {
-        Some(parse_hex_list(&entry.extension_order))
+fn parse_hex_list(raw: &[String]) -> Result<Vec<u16>, TransportParamError> {
+    let parse = |item: &String| {
+        item.strip_prefix("0x")
+            .and_then(|digits| u16::from_str_radix(digits, 16).ok())
+            .ok_or_else(|| TransportParamError::OutOfRange(item.clone()))
     };
-    let mut values = BTreeMap::new();
-    let mut google_connection_options = None;
-    for (name, raw) in entry.values {
-        match name.as_str() {
-            "google_connection_options" => {
-                if let toml::Value::String(text) = raw {
-                    google_connection_options = Some(text.into_bytes());
-                }
-            }
-            _ => {
-                if let toml::Value::Integer(number) = raw {
-                    values.insert(name, number as u64);
-                }
-            }
+    raw.iter().map(parse).collect()
+}
+
+/// Smallest and largest legal value of a numeric parameter (RFC 9000, section 18.2).
+fn legal_range(name: &str) -> std::ops::RangeInclusive<u64> {
+    const VARINT_MAX: u64 = (1 << 62) - 1;
+    match name {
+        "max_udp_payload_size" => 1200..=65_527,
+        "initial_max_streams_bidi" | "initial_max_streams_uni" => 0..=1 << 60,
+        "ack_delay_exponent" => 0..=20,
+        "max_ack_delay" => 0..=(1 << 14) - 1,
+        "active_connection_id_limit" => 2..=VARINT_MAX,
+        _ => 0..=VARINT_MAX,
+    }
+}
+
+fn parse_value(name: &str, raw: &toml::Value) -> Result<u64, TransportParamError> {
+    raw.as_integer()
+        .and_then(|number| u64::try_from(number).ok())
+        .filter(|number| legal_range(name).contains(number))
+        .ok_or_else(|| TransportParamError::OutOfRange(name.to_string()))
+}
+
+/// Resolve one name of `sends`. Everything that the wire needs must be there.
+fn sent_param(
+    name: &str,
+    values: &BTreeMap<String, u64>,
+    google_connection_options: Option<&[u8]>,
+) -> Result<SentParam, TransportParamError> {
+    let id = tp_wire_id(name).ok_or_else(|| TransportParamError::Unknown(name.to_string()))?;
+    let missing = || TransportParamError::Missing(name.to_string());
+    Ok(match name {
+        "initial_source_connection_id" => SentParam::SourceConnectionId,
+        "version_information" => SentParam::VersionInformation,
+        "max_udp_payload_size" => SentParam::MaxUdpPayload(*values.get(name).ok_or_else(missing)?),
+        "grease_quic_bit" | "reset_stream_at" | "disable_active_migration" => {
+            SentParam::Fixed { id, value: Vec::new() }
+        }
+        "google_connection_options" => {
+            SentParam::Fixed { id, value: google_connection_options.ok_or_else(missing)?.to_vec() }
+        }
+        _ => {
+            let mut value = Vec::new();
+            put_varint(&mut value, *values.get(name).ok_or_else(missing)?);
+            SentParam::Fixed { id, value }
+        }
+    })
+}
+
+/// Lengths that a fixture may set beside the parameters.
+fn check_lengths(entry: &FixtureEntry) -> Result<(), TransportParamError> {
+    /// More would not look like any browser and could push the block out of the first packets.
+    const GREASE_VALUE_MAX: usize = 64;
+    let own = entry.initial_source_connection_id_len;
+    let invented = entry.initial_destination_connection_id_len;
+    for (name, is_legal) in [
+        ("grease_value_len_max", entry.grease_value_len_max <= GREASE_VALUE_MAX),
+        (
+            "initial_datagram_len",
+            entry.initial_datagram_len == 0 || (1200..=1500).contains(&entry.initial_datagram_len),
+        ),
+        ("initial_source_connection_id_len", own.is_none_or(|len| len <= 20)),
+        // RFC 9000, section 7.2: at least eight bytes that nobody can guess.
+        (
+            "initial_destination_connection_id_len",
+            invented.is_none_or(|[shortest, longest]| {
+                8 <= shortest && shortest <= longest && longest <= 20
+            }),
+        ),
+    ] {
+        if !is_legal {
+            return Err(TransportParamError::OutOfRange(name.to_string()));
         }
     }
-    TransportParamFixture {
+    if own.is_some() != invented.is_some() {
+        return Err(TransportParamError::Missing("initial connection ID lengths".to_string()));
+    }
+    Ok(())
+}
+
+fn convert_entry(entry: FixtureEntry) -> Result<TransportParamFixture, TransportParamError> {
+    check_lengths(&entry)?;
+    let mut values = BTreeMap::new();
+    let mut google_connection_options = None;
+    for (name, raw) in &entry.values {
+        if tp_wire_id(name).is_none() {
+            return Err(TransportParamError::Unknown(name.clone()));
+        }
+        if name == "google_connection_options" {
+            let text = raw.as_str().ok_or_else(|| TransportParamError::OutOfRange(name.clone()))?;
+            google_connection_options = Some(text.as_bytes());
+        } else {
+            values.insert(name.clone(), parse_value(name, raw)?);
+        }
+    }
+    let mut named = BTreeSet::new();
+    for name in entry.sends.iter().chain(&entry.absent) {
+        if !named.insert(name) {
+            return Err(TransportParamError::Repeated(name.clone()));
+        }
+    }
+    let sent = entry
+        .sends
+        .iter()
+        .map(|name| sent_param(name, &values, google_connection_options))
+        .collect::<Result<Vec<_>, _>>()?;
+    if entry.version_information != sent.contains(&SentParam::VersionInformation) {
+        return Err(TransportParamError::Missing("version_information".to_string()));
+    }
+    let value = |name: &str| {
+        values.get(name).copied().ok_or_else(|| TransportParamError::Missing(name.to_string()))
+    };
+    let flow_control = TransportParamValues {
+        initial_max_data: value("initial_max_data")?,
+        initial_max_stream_data_bidi_local: value("initial_max_stream_data_bidi_local")?,
+        initial_max_stream_data_bidi_remote: value("initial_max_stream_data_bidi_remote")?,
+        initial_max_stream_data_uni: value("initial_max_stream_data_uni")?,
+        initial_max_streams_bidi: value("initial_max_streams_bidi")?,
+        initial_max_streams_uni: value("initial_max_streams_uni")?,
+        max_idle_timeout_ms: value("max_idle_timeout")?,
+    };
+    let extension_order = parse_hex_list(&entry.extension_order)?;
+    Ok(TransportParamFixture {
         provenance: entry.provenance,
         captured_at: entry.captured_at,
         browser_version: entry.browser_version,
@@ -439,24 +562,24 @@ fn convert_entry(entry: FixtureEntry) -> TransportParamFixture {
         randomize_order: entry.randomize_order,
         grease_tp: entry.grease_tp,
         grease_value_len_max: entry.grease_value_len_max,
-        version_information: entry.version_information,
         reserved_version: entry.reserved_version,
         initial_layout: entry.initial_layout,
         initial_datagram_len: entry.initial_datagram_len,
-        source_id_len: entry.initial_source_connection_id_len.map(|len| len as usize),
+        source_id_len: entry.initial_source_connection_id_len,
         destination_id_len: entry.initial_destination_connection_id_len,
         values,
-        google_connection_options,
+        flow_control,
+        sent,
         sends: entry.sends,
         absent: entry.absent,
         notes: entry.notes,
-        cipher_suites,
-        supported_groups,
-        key_share_groups,
+        cipher_suites: parse_hex_list(&entry.cipher_suites)?,
+        supported_groups: parse_hex_list(&entry.supported_groups)?,
+        key_share_groups: parse_hex_list(&entry.key_share_groups)?,
         alpn: entry.alpn,
-        signature_algorithms,
-        extension_order,
-    }
+        signature_algorithms: parse_hex_list(&entry.signature_algorithms)?,
+        extension_order: (!extension_order.is_empty()).then_some(extension_order),
+    })
 }
 
 /// Move the reserved version of a `version_information` value, which starts with the chosen version, to where the browser
@@ -493,77 +616,41 @@ fn place_reserved_version(
 /// * `random` supplies per-connection entropy for GREASE and ordering.
 ///
 /// Returns the wire-format parameter block (without the outer extension
-/// framing).
+/// framing), or an error if `version_information` is not exactly that parameter.
 pub fn encode_transport_params(
     family: EngineFamily,
     path_max_udp_payload: u64,
     connection_ids: &HandshakeConnectionIds,
     version_information: &[u8],
     random: &mut dyn rand::RngCore,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, TransportParamError> {
     let fixture = transport_param_fixture(family);
-    let mut entries: Vec<(u64, Vec<u8>)> = Vec::with_capacity(fixture.sends.len() + 3);
+    let mut entries: Vec<(u64, Vec<u8>)> = Vec::with_capacity(fixture.sent.len() + 3);
     let mut initial_source_emitted = false;
 
-    let mut version_information_value =
-        if fixture.version_information && !version_information.is_empty() {
-            Some(
-                framed_param_value(version_information)
-                    .expect("version_information parameter must be fully framed")
-                    .to_vec(),
-            )
-        } else {
-            None
-        };
-
-    if let (Some(value), HandshakeConnectionIds::Client { .. }) =
-        (&mut version_information_value, connection_ids)
-    {
+    let mut versions = match version_information {
+        [] => None,
+        framed => Some(version_information_value(framed)?),
+    };
+    if let (Some(value), HandshakeConnectionIds::Client { .. }) = (&mut versions, connection_ids) {
         place_reserved_version(value, fixture.reserved_version, random);
     }
 
-    for name in &fixture.sends {
-        match name.as_str() {
-            "initial_source_connection_id" => {
+    for param in &fixture.sent {
+        match param {
+            SentParam::SourceConnectionId => {
                 entries.push((0x0f, connection_ids.initial_source().to_vec()));
                 initial_source_emitted = true;
             }
-            "version_information" => {
-                if let Some(value) = &version_information_value {
-                    entries.push((0x11, value.clone()));
-                }
+            SentParam::VersionInformation => {
+                entries.extend(versions.take().map(|value| (0x11, value)));
             }
-            "grease_quic_bit" | "reset_stream_at" | "disable_active_migration" => {
-                let id = tp_wire_id(name).expect("known empty parameter");
-                entries.push((id, Vec::new()));
+            SentParam::MaxUdpPayload(limit) => {
+                let mut value = Vec::new();
+                put_varint(&mut value, (*limit).min(path_max_udp_payload));
+                entries.push((0x03, value));
             }
-            "google_connection_options" => {
-                let value = fixture
-                    .google_connection_options
-                    .clone()
-                    .expect("fixture lists google_connection_options in sends but has no value");
-                entries.push((0x3128, value));
-            }
-            "max_udp_payload_size" => {
-                let fixture_cap = fixture.values["max_udp_payload_size"];
-                let advertised = fixture_cap.min(path_max_udp_payload);
-                let mut encoded = Vec::new();
-                put_varint(&mut encoded, advertised);
-                entries.push((0x03, encoded));
-            }
-            other => {
-                let id = tp_wire_id(other).unwrap_or_else(|| {
-                    panic!("fixture sends unknown transport parameter '{other}'")
-                });
-                let value = fixture
-                    .values
-                    .get(other)
-                    .copied()
-                    .unwrap_or_else(|| panic!("fixture sends '{other}' but has no value"));
-                let mut encoded = Vec::new();
-                put_varint(&mut encoded, value);
-                entries.push((id, encoded));
-            }
+            SentParam::Fixed { id, value } => entries.push((*id, value.clone())),
         }
     }
 
@@ -607,25 +694,33 @@ pub fn encode_transport_params(
     for (id, value) in entries {
         put_param(&mut out, id, &value);
     }
-    out
+    Ok(out)
 }
 
 /// Decodes a wire-format transport-parameter block into `(id, value)` pairs
-/// in wire order. Used by tests to compare emitted blocks against fixtures.
-pub fn decode_transport_params(encoded: &[u8]) -> Vec<(u64, Vec<u8>)> {
-    let mut out = Vec::new();
+/// in wire order.
+pub fn decode_transport_params(encoded: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, TransportParamError> {
+    fn take_varint(rest: &mut &[u8]) -> Result<u64, TransportParamError> {
+        let (value, len) = read_varint(rest).ok_or(TransportParamError::Truncated)?;
+        *rest = &rest[len..];
+        Ok(value)
+    }
+    let mut out: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut rest = encoded;
     while !rest.is_empty() {
-        let (id, id_len) = read_varint(rest).expect("transport parameter id must decode");
-        let (len, len_len) =
-            read_varint(&rest[id_len..]).expect("transport parameter length must decode");
-        let value_start = id_len + len_len;
-        let value_end = value_start + len as usize;
-        assert!(value_end <= rest.len(), "transport parameter value exceeds block");
-        out.push((id, rest[value_start..value_end].to_vec()));
-        rest = &rest[value_end..];
+        let id = take_varint(&mut rest)?;
+        let len = take_varint(&mut rest)?;
+        let (value, after) = usize::try_from(len)
+            .ok()
+            .and_then(|len| rest.split_at_checked(len))
+            .ok_or(TransportParamError::Truncated)?;
+        if out.iter().any(|(other, _)| *other == id) {
+            return Err(TransportParamError::Duplicate(id));
+        }
+        out.push((id, value.to_vec()));
+        rest = after;
     }
-    out
+    Ok(out)
 }
 
 /// Applies the fixture flow-control values to a fingerprint profile. Called
@@ -646,6 +741,124 @@ pub fn apply_to_fingerprint(profile: &mut crate::fingerprint_profile::Fingerprin
 mod tests {
     use super::*;
     use crate::profiles::OsProfile;
+
+    /// The real file with one change that must be refused.
+    fn refused(from: &str, to: &str) -> TransportParamError {
+        let text = include_str!("../fixtures/transport_params.toml");
+        assert!(text.contains(from), "{from}");
+        parse_fixtures(&text.replacen(from, to, 1)).expect_err(to)
+    }
+
+    #[test]
+    fn a_broken_fixture_is_refused_with_its_reason() {
+        use TransportParamError::{Missing, OutOfRange, Repeated, Syntax, Unknown};
+        let data = "initial_max_data = 15728640";
+        let named = |error: fn(String) -> TransportParamError, name: &str| error(name.to_string());
+        for (from, to, reason) in [
+            (data, "initial_max_data = -1", named(OutOfRange, "initial_max_data")),
+            (data, "initial_max_data = 4611686018427387904", named(OutOfRange, "initial_max_data")),
+            (data, "initial_max_data = \"much\"", named(OutOfRange, "initial_max_data")),
+            (data, "", named(Missing, "initial_max_data")),
+            (data, "initial_max_date = 1", named(Unknown, "initial_max_date")),
+            ("max_datagram_frame_size = 65536", "", named(Missing, "max_datagram_frame_size")),
+            (
+                "google_connection_options = \"ORIG\"",
+                "",
+                named(Missing, "google_connection_options"),
+            ),
+            (
+                "max_udp_payload_size = 1472",
+                "max_udp_payload_size = 1199",
+                named(OutOfRange, "max_udp_payload_size"),
+            ),
+            (
+                "active_connection_id_limit = 8",
+                "active_connection_id_limit = 1",
+                named(OutOfRange, "active_connection_id_limit"),
+            ),
+            (
+                "  \"initial_max_data\",",
+                "  \"initial_max_dada\",",
+                named(Unknown, "initial_max_dada"),
+            ),
+            (
+                "  \"initial_max_data\",",
+                "  \"max_idle_timeout\",",
+                named(Repeated, "max_idle_timeout"),
+            ),
+            (
+                "  \"preferred_address\",",
+                "  \"initial_max_data\",",
+                named(Repeated, "initial_max_data"),
+            ),
+            (
+                "version_information = true",
+                "version_information = false",
+                named(Missing, "version_information"),
+            ),
+            (
+                "grease_value_len_max = 15",
+                "grease_value_len_max = 65",
+                named(OutOfRange, "grease_value_len_max"),
+            ),
+            (
+                "initial_datagram_len = 1250",
+                "initial_datagram_len = 1199",
+                named(OutOfRange, "initial_datagram_len"),
+            ),
+            (
+                "connection_id_len = [8, 8]",
+                "connection_id_len = [7, 8]",
+                named(OutOfRange, "initial_destination_connection_id_len"),
+            ),
+            (
+                "connection_id_len = [8, 20]",
+                "connection_id_len = [20, 8]",
+                named(OutOfRange, "initial_destination_connection_id_len"),
+            ),
+            (
+                "initial_source_connection_id_len = 0",
+                "",
+                named(Missing, "initial connection ID lengths"),
+            ),
+            ("\"0x1301\"", "\"1301\"", named(OutOfRange, "1301")),
+            ("\"0x1301\"", "\"0x11301\"", named(OutOfRange, "0x11301")),
+        ] {
+            assert_eq!(refused(from, to), reason, "{to}");
+        }
+        assert!(matches!(
+            refused("grease_value_len_max = 15", "grease_value_len_max = -1"),
+            Syntax(_)
+        ));
+        assert!(matches!(refused("[chrome]", "[chrom]"), Syntax(_)));
+    }
+
+    #[test]
+    fn a_broken_parameter_block_is_an_error() {
+        use TransportParamError::{Duplicate, NotVersionInformation, Truncated};
+        assert_eq!(decode_transport_params(&[]), Ok(Vec::new()));
+        assert_eq!(decode_transport_params(&[4, 1, 7, 5, 0]), Ok(vec![(4, vec![7]), (5, vec![])]));
+        // An identifier, a length and a value that end too early, and a length beyond any memory.
+        let endless = [&[4][..], &[0xff; 8]].concat();
+        for block in [&[0x40][..], &[4], &[4, 0x40], &[4, 2, 7], &endless] {
+            assert_eq!(decode_transport_params(block), Err(Truncated), "{block:?}");
+        }
+        assert_eq!(decode_transport_params(&[4, 0, 4, 1, 7]), Err(Duplicate(4)));
+
+        let client = HandshakeConnectionIds::client(&[7; 8]);
+        let encode = |versions: &[u8]| {
+            let family = EngineFamily::Chromium;
+            encode_transport_params(family, 1350, &client, versions, &mut rand::rng())
+        };
+        assert!(encode(&[0x11, 4, 0, 0, 0, 1]).is_ok());
+        // Another parameter, two of them, nothing chosen and half a version.
+        for versions in
+            [&[0x12, 4, 0, 0, 0, 1][..], &[4, 0, 0x11, 4, 0, 0, 0, 1], &[0x11, 0], &[0x11, 2, 0, 1]]
+        {
+            assert_eq!(encode(versions), Err(NotVersionInformation), "{versions:?}");
+        }
+        assert_eq!(encode(&[0x11, 4, 0]), Err(Truncated));
+    }
 
     #[test]
     fn fixtures_parse_and_carry_provenance() {
@@ -707,8 +920,9 @@ mod tests {
                 &HandshakeConnectionIds::client(&scid),
                 &version_information,
                 &mut rng,
-            );
-            let decoded = decode_transport_params(&encoded);
+            )
+            .expect("parameters");
+            let decoded = decode_transport_params(&encoded).expect("parameters");
             let decoded_ids: std::collections::BTreeSet<u64> =
                 decoded.iter().map(|(id, _)| *id).collect();
 
@@ -736,9 +950,13 @@ mod tests {
         let [v1, v2, reserved] = [[0, 0, 0, 1], [0x6b, 0x33, 0x43, 0xcf], [0x1a, 0x2a, 0x3a, 0x4a]];
         let framed = [&[0x11, 16][..], &[v2, v2, v1, reserved].concat()].concat();
         let list = |family, ids: &HandshakeConnectionIds| {
-            let block = encode_transport_params(family, 1350, ids, &framed, &mut rand::rng());
-            let (_, value) =
-                decode_transport_params(&block).into_iter().find(|(id, _)| *id == 0x11).unwrap();
+            let block = encode_transport_params(family, 1350, ids, &framed, &mut rand::rng())
+                .expect("parameters");
+            let (_, value) = decode_transport_params(&block)
+                .expect("parameters")
+                .into_iter()
+                .find(|(id, _)| *id == 0x11)
+                .unwrap();
             value.as_chunks::<4>().0.to_vec()
         };
         let client = HandshakeConnectionIds::client(&[7; 8]);
@@ -783,8 +1001,9 @@ mod tests {
                     &client,
                     &[],
                     &mut rand::rng(),
-                );
-                let parameters = decode_transport_params(&block);
+                )
+                .expect("parameters");
+                let parameters = decode_transport_params(&block).expect("parameters");
                 let (_, value) = parameters.iter().find(|(id, _)| tp_name_is_unknown(*id)).unwrap();
                 value.len()
             })
@@ -803,28 +1022,34 @@ mod tests {
     fn engines_produce_distinct_parameter_sets() {
         let mut rng = rand::rng();
         let scid = [1u8; 8];
-        let chrome: std::collections::BTreeSet<u64> =
-            decode_transport_params(&encode_transport_params(
+        let chrome: std::collections::BTreeSet<u64> = decode_transport_params(
+            &encode_transport_params(
                 EngineFamily::Chromium,
                 1350,
                 &HandshakeConnectionIds::client(&scid),
                 &[],
                 &mut rng,
-            ))
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        let firefox: std::collections::BTreeSet<u64> =
-            decode_transport_params(&encode_transport_params(
+            )
+            .expect("parameters"),
+        )
+        .expect("parameters")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+        let firefox: std::collections::BTreeSet<u64> = decode_transport_params(
+            &encode_transport_params(
                 EngineFamily::Firefox,
                 1350,
                 &HandshakeConnectionIds::client(&scid),
                 &[],
                 &mut rng,
-            ))
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+            )
+            .expect("parameters"),
+        )
+        .expect("parameters")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
         assert_ne!(chrome, firefox);
     }
 
@@ -834,8 +1059,9 @@ mod tests {
         let ids =
             HandshakeConnectionIds::server(b"server-scid", b"original-dcid", Some(b"retry-scid"));
         for family in [EngineFamily::Chromium, EngineFamily::Firefox, EngineFamily::WebKit] {
-            let encoded = encode_transport_params(family, 1350, &ids, &[], &mut rng);
-            let decoded = decode_transport_params(&encoded);
+            let encoded =
+                encode_transport_params(family, 1350, &ids, &[], &mut rng).expect("parameters");
+            let decoded = decode_transport_params(&encoded).expect("parameters");
             for (id, expected) in [
                 (0x0f, b"server-scid".as_slice()),
                 (0x00, b"original-dcid".as_slice()),
@@ -863,8 +1089,9 @@ mod tests {
             &HandshakeConnectionIds::client(&[7u8; 8]),
             &framed,
             &mut rng,
-        );
-        let decoded = decode_transport_params(&encoded);
+        )
+        .expect("parameters");
+        let decoded = decode_transport_params(&encoded).expect("parameters");
         let vi = decoded.iter().find(|(id, _)| *id == 0x11).expect("version_information present");
         assert_eq!(vi.1, framed[2..].to_vec());
     }

@@ -1000,10 +1000,12 @@ fn complete_live_version_handshake(
 
     let client_parameters = qf_stealth::transport_params::decode_transport_params(
         &client.tls_provider.as_ref().unwrap().get_quic_transport_params(),
-    );
+    )
+    .expect("parameters");
     let server_parameters = qf_stealth::transport_params::decode_transport_params(
         &server.tls_provider.as_ref().unwrap().get_quic_transport_params(),
-    );
+    )
+    .expect("parameters");
     let values = |parameters: &[(u64, Vec<u8>)], id: u64| -> Vec<Vec<u8>> {
         parameters
             .iter()

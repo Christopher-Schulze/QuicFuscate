@@ -1221,13 +1221,14 @@ impl RustlsProviderImpl {
         if !(1200..=65_527).contains(&max_udp_payload_size) {
             return Err(ConnectionError::InvalidState);
         }
-        Ok(qf_stealth::transport_params::encode_transport_params(
+        qf_stealth::transport_params::encode_transport_params(
             family,
             max_udp_payload_size as u64,
             connection_ids,
             version_information_parameter,
             &mut rand::rng(),
-        ))
+        )
+        .map_err(|error| ConnectionError::TlsError(error.to_string()))
     }
 
     /// Rebuilds the transport-parameter block from the negotiated persona's

@@ -49,7 +49,7 @@ fn fixture_transport_params_cap_udp_payload_at_path_budget() {
         TEST_VERSION_INFORMATION,
     )
     .expect("custom UDP payload size must produce valid transport parameters");
-    let decoded = decode_transport_params(&params);
+    let decoded = decode_transport_params(&params).expect("parameters");
     let udp =
         decoded.iter().find(|(id, _)| *id == 0x03).map(|(_, value)| decode_varint_value(value));
     // min(fixture cap 1472, path budget 1413)
@@ -103,7 +103,7 @@ fn chromium_transport_params_match_capture_fixture() {
         TEST_VERSION_INFORMATION,
     )
     .expect("chromium fixture params");
-    let decoded = decode_transport_params(&params);
+    let decoded = decode_transport_params(&params).expect("parameters");
     let ids: Vec<u64> = decoded.iter().map(|(id, _)| *id).collect();
 
     // Every numeric fixture parameter in `sends` is present with the
@@ -144,7 +144,7 @@ fn firefox_transport_params_match_neqo_fixture_order_and_values() {
         TEST_VERSION_INFORMATION,
     )
     .expect("firefox fixture params");
-    let decoded = decode_transport_params(&params);
+    let decoded = decode_transport_params(&params).expect("parameters");
     // neqo order is fixed: ids must appear exactly in fixture `sends` order.
     let expected_ids: Vec<u64> =
         fixture.sends().iter().filter_map(|name| name_to_id(name)).collect();
@@ -180,6 +180,7 @@ fn personas_do_not_share_parameter_structure() {
         )
         .expect("chromium"),
     )
+    .expect("parameters")
     .into_iter()
     .map(|(id, _)| id)
     .collect();
@@ -192,6 +193,7 @@ fn personas_do_not_share_parameter_structure() {
         )
         .expect("firefox"),
     )
+    .expect("parameters")
     .into_iter()
     .map(|(id, _)| id)
     .collect();
@@ -217,6 +219,7 @@ fn grease_values_differ_per_connection() {
     .expect("second");
     let grease = |encoded: &[u8]| -> Vec<(u64, Vec<u8>)> {
         decode_transport_params(encoded)
+            .expect("parameters")
             .into_iter()
             .filter(|(id, _)| id % 31 == 27 && !matches!(*id, 0x2ab2 | 0xff02_de1a))
             .collect()
@@ -252,7 +255,10 @@ fn apply_profile_rebuilds_transport_params_from_persona_fixture() {
     provider.apply_profile_to_config(&profile).expect("apply persona");
 
     let decoded: std::collections::BTreeMap<u64, Vec<u8>> =
-        decode_transport_params(&provider.transport_params).into_iter().collect();
+        decode_transport_params(&provider.transport_params)
+            .expect("parameters")
+            .into_iter()
+            .collect();
     let fixture = transport_param_fixture(EngineFamily::Firefox);
     let initial_max_data = decode_varint_value(&decoded[&0x04]);
     assert_eq!(initial_max_data, fixture.values()["initial_max_data"]);

@@ -70,7 +70,7 @@ absent = [
   "reset_stream_at",
   "preferred_address",
 ]
-notes = "Chrome also sends ECH, ALPS and GREASE TLS extensions; rustls cannot emit those. supported_groups advertises X25519MLKEM768 which rustls cannot mint - mintable subset is applied at the provider."
+notes = "Chrome also sends ALPS and GREASE TLS extensions, which rustls cannot emit."
 
 # ClientHello side of the same capture. Chrome orders the extensions anew for
 # every connection; this is the first one.
@@ -136,7 +136,7 @@ absent = [
   "grease_quic_bit",
   "google_connection_options",
 ]
-notes = "The browser lists a reserved version first, then v2 and v1, and starts with v1. It always sends the ECH extension, real or not. rustls cannot offer X25519MLKEM768 or the ffdhe groups; the provider applies the subset that it can."
+notes = "The browser lists a reserved version first, then v2 and v1, and starts with v1. It always sends the ECH extension, real or not. rustls cannot offer the ffdhe groups; the provider applies the subset that it can."
 
 # Every run orders the extensions anew, only the last two stay. This is the first one.
 cipher_suites = ["0x1301", "0x1303", "0x1302"]
