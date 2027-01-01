@@ -11,6 +11,7 @@ use tokio::net::UdpSocket;
 
 use crate::implementations::client::circuit_runtime::ClientDataPlane;
 use crate::implementations::client::uplink::{packet_too_big_response, TunUplink, WAVE_PACKETS};
+use crate::implementations::service_shutdown::ServiceShutdown;
 use crate::interface::{TunInterface, TunWriteBatch};
 use crate::time_source::ProtocolClock;
 use qf_engine_types::{DataPlaneFault, EngineError};
@@ -352,7 +353,7 @@ pub fn evaluate_hotpath_perf_smoke(
 pub struct IoDriver {
     config: IoDriverConfig,
     clock: ProtocolClock,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<ServiceShutdown>,
     stats: Arc<IoDriverStats>,
     #[cfg(target_os = "linux")]
     hotpath_adapter: Arc<dyn IoHotpathAdapter>,
@@ -560,9 +561,9 @@ mod tests {
     #[test]
     fn test_io_driver_shutdown() {
         let driver = IoDriver::new(IoDriverConfig::default());
-        assert!(!driver.shutdown.load(Ordering::Relaxed));
+        assert!(!driver.shutdown.is_requested());
         driver.shutdown();
-        assert!(driver.shutdown.load(Ordering::Relaxed));
+        assert!(driver.shutdown.is_requested());
     }
 
     #[tokio::test]

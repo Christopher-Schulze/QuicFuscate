@@ -655,7 +655,7 @@ impl AdminHandler for DefaultAdminHandler {
 pub struct AdminServer {
     socket_path: std::path::PathBuf,
     handler: Arc<dyn AdminHandler>,
-    shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+    shutdown: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
     bound_socket: parking_lot::Mutex<Option<AdminSocketIdentity>>,
 }
 
@@ -674,7 +674,7 @@ impl AdminServer {
     /// Get shutdown signal.
     pub fn shutdown_signal(
         &self,
-    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
+    ) -> Arc<crate::implementations::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 

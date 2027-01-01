@@ -119,7 +119,7 @@ async fn handle_global_metrics_connection(mut socket: TcpStream) {
 pub struct MetricsServer {
     pub(super) addr: std::net::SocketAddr,
     pub(super) metrics: Arc<Metrics>,
-    pub(super) shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+    pub(super) shutdown: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
 }
 
 impl MetricsServer {
@@ -135,7 +135,7 @@ impl MetricsServer {
     /// Get shutdown signal.
     pub fn shutdown_signal(
         &self,
-    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
+    ) -> Arc<crate::implementations::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 
@@ -189,7 +189,7 @@ impl MetricsServer {
 #[cfg(any(test, feature = "rust-tests"))]
 pub struct GlobalMetricsServer {
     pub(super) addr: std::net::SocketAddr,
-    pub(super) shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+    pub(super) shutdown: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
 }
 
 #[cfg(any(test, feature = "rust-tests"))]
@@ -202,7 +202,7 @@ impl GlobalMetricsServer {
     /// Get shutdown signal.
     pub fn shutdown_signal(
         &self,
-    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
+    ) -> Arc<crate::implementations::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 

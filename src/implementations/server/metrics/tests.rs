@@ -8,8 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 async fn metrics_server_serves_next_request_while_first_reader_is_silent() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let shutdown =
-        Arc::new(crate::implementations::server::service_shutdown::ServiceShutdown::default());
+    let shutdown = Arc::new(crate::implementations::service_shutdown::ServiceShutdown::default());
     let server =
         MetricsServer { addr, metrics: Arc::new(Metrics::new()), shutdown: shutdown.clone() };
     let server_task = tokio::spawn(async move { server.run_listener(listener).await });
@@ -33,8 +32,7 @@ async fn metrics_server_serves_next_request_while_first_reader_is_silent() {
 async fn global_metrics_server_uses_the_same_bounded_connection_contract() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let shutdown =
-        Arc::new(crate::implementations::server::service_shutdown::ServiceShutdown::default());
+    let shutdown = Arc::new(crate::implementations::service_shutdown::ServiceShutdown::default());
     let server = GlobalMetricsServer { addr, shutdown: shutdown.clone() };
     let server_task = tokio::spawn(async move { server.run_listener(listener).await });
 

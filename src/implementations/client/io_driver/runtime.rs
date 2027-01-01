@@ -45,7 +45,7 @@ impl IoDriver {
         Self {
             config,
             clock: clock.clone(),
-            shutdown: Arc::new(AtomicBool::new(false)),
+            shutdown: Arc::default(),
             stats: Arc::new(IoDriverStats::default()),
             #[cfg(target_os = "linux")]
             hotpath_adapter,
@@ -83,13 +83,13 @@ impl IoDriver {
     }
 
     /// Get shutdown signal.
-    pub fn shutdown_signal(&self) -> Arc<AtomicBool> {
+    pub fn shutdown_signal(&self) -> Arc<ServiceShutdown> {
         self.shutdown.clone()
     }
 
-    /// Request shutdown.
+    /// Request shutdown. Every loop that waits ends at once.
     pub fn shutdown(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.shutdown.request();
         #[cfg(all(target_os = "linux", feature = "io_uring"))]
         if let Some(worker) = self.uring_worker.as_ref() {
             worker.request_shutdown();
@@ -173,7 +173,8 @@ impl IoDriver {
     /// Compute the next inbound poll timeout, capping it by the connection's
     /// earliest send deadline (pacing/stealth release or recovery/PTO timer).
     fn recv_timeout(&self, conn: &Arc<parking_lot::Mutex<ClientDataPlane>>) -> Duration {
-        let base = Duration::from_millis(200);
+        // Every deadline of the connection and a shutdown wake the loop by themselves.
+        let base = Duration::from_secs(1);
         let deadline = { conn.lock().next_send_deadline() };
         if let Some(deadline) = deadline {
             let remaining = deadline.saturating_duration_since(self.clock.now());
@@ -643,9 +644,14 @@ impl IoDriver {
     ) -> Result<(), EngineError> {
         let mut recv_buf = vec![0u8; 65_535];
         let mut send_buf = vec![0u8; 65_535];
-        while !self.shutdown.load(Ordering::Relaxed) {
+        while !self.shutdown.is_requested() {
             let timeout = self.recv_timeout(&conn);
-            match tokio::time::timeout(timeout, socket.recv(&mut recv_buf)).await {
+            let received = tokio::select! {
+                biased;
+                () = self.shutdown.requested() => break,
+                received = tokio::time::timeout(timeout, socket.recv(&mut recv_buf)) => received,
+            };
+            match received {
                 Err(_) => {}
                 Ok(Err(error)) if !crate::transport::is_socket_gone(&error) => {}
                 Ok(Err(error)) => {
@@ -701,7 +707,7 @@ impl IoDriver {
             match sent {
                 Ok(Ok(())) => return Ok(()),
                 Ok(Err(EngineError::Backpressure)) => {
-                    if self.shutdown.load(Ordering::Relaxed) {
+                    if self.shutdown.is_requested() {
                         return Ok(());
                     }
                     // A full QUIC DATAGRAM queue can only drain when the
@@ -763,7 +769,8 @@ impl IoDriver {
         tunnel_stream_id: u64,
         mtu_ceiling: u16,
     ) -> Result<(), EngineError> {
-        /// Keeps the shutdown flag responsive.
+        /// Until the device is asked without an announcement, because one is lost now and then, see
+        /// `next_unannounced`. A longer wait would hold back a packet for just as long.
         const LONGEST_WAIT: Duration = Duration::from_millis(250);
         const COMPONENT: &str = "client outbound TUN reader";
         let mut uplink =
@@ -773,7 +780,7 @@ impl IoDriver {
         let mut staging = UplinkStaging::new(self.normalized_batch_size());
         let mut refused_mtu = None;
         let mut was_quiet = false;
-        while !self.shutdown.load(Ordering::Relaxed) {
+        while !self.shutdown.is_requested() {
             let mut taken = 0;
             while taken < WAVE_PACKETS {
                 let next = match std::mem::take(&mut was_quiet) {
@@ -815,6 +822,7 @@ impl IoDriver {
                 .clamp(Duration::from_millis(1), LONGEST_WAIT);
             tokio::select! {
                 biased;
+                () = self.shutdown.requested() => break,
                 () = uplink.readable() => {}
                 () = tokio::time::sleep(wait) => was_quiet = true,
             }
@@ -1040,13 +1048,16 @@ impl IoDriver {
         let mut spans: Vec<(usize, usize)> = Vec::with_capacity(batch_cap * 4);
         let mut handshake_signaled = false;
 
-        while !self.shutdown.load(Ordering::Relaxed) {
+        while !self.shutdown.is_requested() {
             let timeout = self.recv_timeout(&conn);
-            let recv = tokio::time::timeout(
-                timeout,
-                Self::recv_wire_datagram(&socket, &mut recv_flat[..RECV_SLOT]),
-            )
-            .await;
+            let recv = tokio::select! {
+                biased;
+                () = self.shutdown.requested() => break,
+                recv = tokio::time::timeout(
+                    timeout,
+                    Self::recv_wire_datagram(&socket, &mut recv_flat[..RECV_SLOT]),
+                ) => recv,
+            };
             match recv {
                 Err(_) => {}
                 Ok(Err(e)) => {
@@ -1123,11 +1134,15 @@ impl IoDriver {
         let mut send_buf = vec![0u8; 65535];
         let mut handshake_signaled = false;
 
-        while !self.shutdown.load(Ordering::Relaxed) {
+        while !self.shutdown.is_requested() {
             // Wait for CQ notification via eventfd, capped by the connection's
             // earliest send deadline so recovery/PTO timers are not overslept.
             let timeout = self.recv_timeout(&conn);
-            let readable = tokio::time::timeout(timeout, event.readable()).await;
+            let readable = tokio::select! {
+                biased;
+                () = self.shutdown.requested() => break,
+                readable = tokio::time::timeout(timeout, event.readable()) => readable,
+            };
 
             match readable {
                 Ok(Ok(mut guard)) => {

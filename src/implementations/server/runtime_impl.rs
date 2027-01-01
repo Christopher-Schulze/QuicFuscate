@@ -1214,21 +1214,21 @@ impl ServerRuntime {
 
     pub fn register_admin_shutdown(
         &mut self,
-        signal: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+        signal: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
     ) {
         self.live_mut().service_signals.admin = Some(signal);
     }
 
     pub fn register_admin_web_shutdown(
         &mut self,
-        signal: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+        signal: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
     ) {
         self.live_mut().service_signals.admin_web = Some(signal);
     }
 
     pub fn register_metrics_shutdown(
         &mut self,
-        signal: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+        signal: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
     ) {
         self.live_mut().service_signals.metrics = Some(signal);
     }

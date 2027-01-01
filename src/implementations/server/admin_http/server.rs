@@ -1054,7 +1054,7 @@ pub struct AdminHttpServer {
     auth: Option<Arc<RwLock<AdminAuth>>>,
     auth_path: Option<PathBuf>,
     handler: Arc<dyn AdminHttpHandler>,
-    shutdown: Arc<crate::implementations::server::service_shutdown::ServiceShutdown>,
+    shutdown: Arc<crate::implementations::service_shutdown::ServiceShutdown>,
     sessions: Arc<Mutex<SessionStore>>,
     rate_limiter: Arc<Mutex<LoginRateLimiter>>,
     conn_semaphore: Arc<tokio::sync::Semaphore>,
@@ -1250,7 +1250,7 @@ impl AdminHttpServer {
 
     pub fn shutdown_signal(
         &self,
-    ) -> Arc<crate::implementations::server::service_shutdown::ServiceShutdown> {
+    ) -> Arc<crate::implementations::service_shutdown::ServiceShutdown> {
         self.shutdown.clone()
     }
 

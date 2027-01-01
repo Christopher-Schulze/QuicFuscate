@@ -105,12 +105,9 @@ pub struct StandaloneReloadOutcome {
 
 #[derive(Default)]
 pub(super) struct StandaloneServiceSignals {
-    pub(super) admin:
-        Option<Arc<crate::implementations::server::service_shutdown::ServiceShutdown>>,
-    pub(super) admin_web:
-        Option<Arc<crate::implementations::server::service_shutdown::ServiceShutdown>>,
-    pub(super) metrics:
-        Option<Arc<crate::implementations::server::service_shutdown::ServiceShutdown>>,
+    pub(super) admin: Option<Arc<crate::implementations::service_shutdown::ServiceShutdown>>,
+    pub(super) admin_web: Option<Arc<crate::implementations::service_shutdown::ServiceShutdown>>,
+    pub(super) metrics: Option<Arc<crate::implementations::service_shutdown::ServiceShutdown>>,
 }
 
 fn write_tun_control_packet(

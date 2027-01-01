@@ -1,5 +1,5 @@
 use super::*;
-use crate::implementations::server::service_shutdown::ServiceShutdown;
+use crate::implementations::service_shutdown::ServiceShutdown;
 
 #[test]
 fn test_server_runtime_new() {

@@ -1,8 +1,8 @@
-//! Tells the admin, metrics and web listeners of a server to stop.
+//! Tells the listeners of a server and the loops of a client to stop.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A shutdown flag that also wakes the task that waits for it, so no listener has to poll.
+/// A shutdown flag that also wakes the task that waits for it, so nobody has to poll.
 #[derive(Default)]
 pub struct ServiceShutdown {
     requested: AtomicBool,
