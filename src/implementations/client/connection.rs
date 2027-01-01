@@ -281,8 +281,11 @@ impl ClientConnection {
             hop.qkey_hidden_id,
             crate::transport::rand::rand_bytes,
         );
-        let stealth_config =
+        let mut stealth_config =
             Self::apply_hop_stealth_policy(base_stealth_config, &hop.policy, index)?;
+        if hop.ech_config_list.is_some() && config.stealth.uses_utls() {
+            prefer_ech_persona(&mut stealth_config, &hop.sni);
+        }
         let fec_config = Self::build_hop_fec_config(config, &hop.policy, index, hop_count)?;
         Self::build_core_connection(
             config,
@@ -676,6 +679,38 @@ impl ClientConnection {
             .to_runtime_config()
             .map_err(|error| EngineError::Config(format!("Optimization config error: {error}")))
     }
+}
+
+fn sends_ech(browser: crate::stealth::BrowserProfile, os: crate::stealth::OsProfile) -> bool {
+    let fingerprint = crate::stealth::FingerprintProfile::new(browser, os);
+    qf_stealth::profile_from_fingerprint(&fingerprint).enable_ech
+}
+
+/// Dial a hop that offers an ECH key with a persona that uses it. Firefox and Safari personas would show the name of the
+/// hop to every observer.
+///
+/// A rotating persona gives way to one of the same pool. A fixed one is the choice of the operator and stays, with a
+/// warning.
+fn prefer_ech_persona(stealth: &mut crate::stealth::StealthConfig, hop_name: &str) {
+    if sends_ech(stealth.initial_browser, stealth.initial_os) {
+        log::info!("ECH hides the name '{hop_name}'");
+        return;
+    }
+    let mut pool = stealth.rotation_profile_slots();
+    pool.retain(|&(browser, os)| sends_ech(browser, os));
+    if pool.is_empty() {
+        log::warn!(
+            "ECH is not used and the name '{hop_name}' is visible: a {:?} persona never sends ECH. Use chrome or edge",
+            stealth.initial_browser
+        );
+        return;
+    }
+    let (browser, os) = pool[rand::random_range(0..pool.len())];
+    log::info!(
+        "ECH hides the name '{hop_name}': {browser:?}/{os:?} replaces {:?}, which never sends ECH",
+        stealth.initial_browser
+    );
+    (stealth.initial_browser, stealth.initial_os) = (browser, os);
 }
 
 /// Determine the SNI for a connection.
@@ -1154,6 +1189,55 @@ mod tests {
         )
         .expect("hop projection");
         assert!(!hop.enable_http3_masquerading);
+    }
+
+    #[test]
+    fn a_rotating_persona_gives_way_to_ech_and_a_fixed_one_stays() {
+        use crate::stealth::{BrowserProfile as Browser, OsProfile as Os};
+        use qf_stealth::RotationMode;
+        let fixed = ClientConnection::build_stealth_config(&EngineConfig::default()).unwrap();
+        let start = |browser, os| {
+            let mut stealth = fixed.clone();
+            stealth.enable_fingerprint_rotation = true;
+            (stealth.initial_browser, stealth.initial_os) = (browser, os);
+            stealth
+        };
+        let persona =
+            |stealth: &crate::stealth::StealthConfig| (stealth.initial_browser, stealth.initial_os);
+
+        let mut slots = start(Browser::Firefox, Os::MacOS);
+        slots.fingerprint_rotation_mode = RotationMode::Slots;
+        slots.fingerprint_rotation_profiles = vec![
+            (Browser::Firefox, Os::MacOS),
+            (Browser::Edge, Os::Windows),
+            (Browser::Safari, Os::IOS),
+        ];
+        let before = slots.clone();
+        prefer_ech_persona(&mut slots, "hop");
+        assert_eq!(persona(&slots), (Browser::Edge, Os::Windows));
+        (slots.initial_browser, slots.initial_os) = persona(&before);
+        assert_eq!(slots, before, "nothing but the persona changes");
+
+        let mut all = start(Browser::Safari, Os::IOS);
+        all.fingerprint_rotation_mode = RotationMode::All;
+        for _ in 0..50 {
+            (all.initial_browser, all.initial_os) = (Browser::Safari, Os::IOS);
+            prefer_ech_persona(&mut all, "hop");
+            assert!(matches!(all.initial_browser, Browser::Chrome | Browser::Edge));
+        }
+
+        // No other choice: no rotation, no capable slot, or already capable.
+        let mut alone = fixed.clone();
+        alone.enable_fingerprint_rotation = false;
+        (alone.initial_browser, alone.initial_os) = (Browser::Firefox, Os::Linux);
+        let mut incapable = before.clone();
+        incapable.fingerprint_rotation_profiles.remove(1);
+        let capable = start(Browser::Chrome, Os::Linux);
+        for unchanged in [alone, incapable, capable] {
+            let mut stealth = unchanged.clone();
+            prefer_ech_persona(&mut stealth, "hop");
+            assert_eq!(stealth, unchanged);
+        }
     }
 
     #[test]

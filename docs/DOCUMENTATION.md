@@ -1823,7 +1823,7 @@ Conditions, all required:
 1. The CLI client, the engine or the desktop app connects with a `[circuit]` or with `connection.outer_hop = "masque"`.
 2. DoH works. The client asks for the `HTTPS` record of the entry hop, up to 3 times with 250 ms between tries.
 3. The record contains an `ech` parameter.
-4. The persona allows ECH. Only Chrome and Edge do. Firefox and Safari personas send no ECH.
+4. The persona allows ECH. Only Chrome and Edge do. If `[fingerprint_rotation]` is on and the hop offers a key, the dial takes a persona of the same pool that allows it. A fixed Firefox or Safari persona stays and sends no ECH, and the log warns that the name is visible.
 
 The HTTPS record is read as RFC 9460 demands. Only records of the hop name count, or of a name that it is an alias for (CNAME and AliasMode, up to three further questions). The record with the lowest priority wins, those without HTTP/3 come last, and records with an unknown mandatory parameter are skipped. A response that breaks a rule anywhere supplies nothing.
 
@@ -1836,7 +1836,7 @@ The key exchange uses `crates/qf-hpke`, a pure Rust HPKE provider: X25519, P-256
 Known limits (TODO-1081):
 
 - A running connection keeps its key. A standby circuit gets its own.
-- The log line "ECH offered" appears before the persona check, so it does not prove that ECH was used.
+- "ECH offered" in the log means that a key was found. "ECH hides the name" means that the dial uses it. Neither says that the hop accepted it.
 - The QuicFuscate server does not terminate ECH.
 
 ## Probe Relay
