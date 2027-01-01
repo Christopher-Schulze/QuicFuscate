@@ -14,9 +14,9 @@
 //! - TTL values follow the long-standing p0f/OS defaults (Windows 128,
 //!   macOS/iOS/Linux/Android 64). These are stable, well-documented values.
 //! - DF follows QUIC client reality, not the generic OS default: Chromium-
-//!   family QUIC stacks enable PMTUD and emit DF=1 on IPv4; Apple's iOS
-//!   stack does not set DF on UDP datagrams and iOS browsers do not run a
-//!   native QUIC client, so the iOS persona keeps DF=0.
+//!   family QUIC stacks enable PMTUD and emit DF=1 on IPv4. The iOS persona
+//!   keeps DF=0, the default of Apple for UDP. No capture of Safari shows yet
+//!   whether its library sets the flag.
 //! - IPv4 ID is not socket-controllable. Linux counts it up by one per packet
 //!   of a connected socket, also with DF (`outer-header.test.js`). That is what
 //!   a browser on Linux or Android shows too; other personas may differ there,
@@ -79,19 +79,40 @@ pub fn outer_header_for_fingerprint(profile: OsFingerprintProfile) -> OsOuterHea
     }
 }
 
+/// What became of one header field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldOutcome {
+    /// The socket took the value.
+    Applied,
+    /// The persona asks for nothing, or the IP version has no such field.
+    NotRequested,
+    /// The system refused the value and keeps its own.
+    Refused,
+}
+
+impl FieldOutcome {
+    fn of(accepted: bool) -> Self {
+        if accepted {
+            Self::Applied
+        } else {
+            Self::Refused
+        }
+    }
+}
+
 /// Result of applying the outer header policy to one socket.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OuterHeaderOutcome {
-    /// TTL/hop-limit sockopt succeeded.
-    pub ttl_applied: bool,
-    /// DF sockopt succeeded (or was intentionally skipped on IPv6).
-    pub df_applied: bool,
+    /// IPv4 TTL or IPv6 hop limit.
+    pub ttl: FieldOutcome,
+    /// IPv4 Don't-Fragment flag.
+    pub df: FieldOutcome,
 }
 
 impl OuterHeaderOutcome {
-    /// Every requested option landed on the socket.
-    pub fn fully_applied(self) -> bool {
-        self.ttl_applied && self.df_applied
+    /// The system refused nothing that the persona asked for.
+    pub fn is_complete(self) -> bool {
+        self.ttl != FieldOutcome::Refused && self.df != FieldOutcome::Refused
     }
 }
 
@@ -100,26 +121,20 @@ impl OuterHeaderOutcome {
 /// Works on both `std::net::UdpSocket` and `tokio::net::UdpSocket` (both
 /// expose `AsRawFd`). `ipv6` selects hop-limit-only shaping — IPv6 has no DF
 /// flag and no ID field, per spec. Platforms that reject a sockopt leave the
-/// OS default and report `false`; callers log once and keep the connection.
+/// OS default and report it as refused; callers log once and keep the connection.
 pub fn apply_outer_header<S: AsRawFd>(socket: &S, os: OsProfile, ipv6: bool) -> OuterHeaderOutcome {
     let policy = outer_header_for(os);
     #[cfg(unix)]
     let fd = socket.as_raw_fd();
     #[cfg(windows)]
     let fd = socket.as_raw_socket();
-    let ttl_applied = match policy.ttl {
-        Some(ttl) => set_hop_limit(fd, ttl, ipv6),
-        None => true, // Nothing requested — treat as applied for logging purposes.
-    };
-    let df_applied = if ipv6 {
-        true // IPv6 has no DF; hop limit already covered above.
-    } else {
-        match policy.df {
-            Some(df) => set_ipv4_df(fd, df),
-            None => true,
-        }
-    };
-    OuterHeaderOutcome { ttl_applied, df_applied }
+    let ttl = policy.ttl.map(|ttl| FieldOutcome::of(set_hop_limit(fd, ttl, ipv6)));
+    // IPv6 has no such flag.
+    let df = policy.df.filter(|_| !ipv6).map(|df| FieldOutcome::of(set_ipv4_df(fd, df)));
+    OuterHeaderOutcome {
+        ttl: ttl.unwrap_or(FieldOutcome::NotRequested),
+        df: df.unwrap_or(FieldOutcome::NotRequested),
+    }
 }
 
 /// Applies the policy and emits one process-wide `warn!` when a sockopt is
@@ -127,12 +142,12 @@ pub fn apply_outer_header<S: AsRawFd>(socket: &S, os: OsProfile, ipv6: bool) -> 
 /// shaping — the OS default is the safe fallback).
 pub fn apply_outer_header_logged<S: AsRawFd>(socket: &S, os: OsProfile, ipv6: bool) {
     let outcome = apply_outer_header(socket, os, ipv6);
-    if outcome.fully_applied() {
+    if outcome.is_complete() {
         return;
     }
     let detail = format!(
-        "outer IP/UDP header shaping unsupported by this platform (os={:?} ipv6={} ttl_applied={} df_applied={}); keeping OS defaults",
-        os, ipv6, outcome.ttl_applied, outcome.df_applied
+        "outer IP/UDP header shaping unsupported by this platform (os={:?} ipv6={} ttl={:?} df={:?}); keeping OS defaults",
+        os, ipv6, outcome.ttl, outcome.df
     );
     if !OUTER_HEADER_WARNED.swap(true, Ordering::Relaxed) {
         log::warn!("{}", detail);
@@ -303,13 +318,30 @@ mod tests {
                     continue;
                 };
                 let ipv6 = address.starts_with('[');
-                assert!(apply_outer_header(&socket, os, ipv6).fully_applied(), "{os:?} {address}");
+                let df = if ipv6 { FieldOutcome::NotRequested } else { FieldOutcome::Applied };
+                assert_eq!(
+                    apply_outer_header(&socket, os, ipv6),
+                    OuterHeaderOutcome { ttl: FieldOutcome::Applied, df },
+                    "{os:?} {address}"
+                );
                 let (hops, df) = kernel_values(&socket);
                 assert_eq!(Some(hops), wanted.ttl.map(u32::from), "{os:?} {address}");
                 let wanted_df = wanted.df.filter(|_| !ipv6).map(expected_df);
                 assert_eq!(df, wanted_df, "{os:?} {address}");
             }
         }
+    }
+
+    /// An IPv6 socket has no TTL of IPv4 and the other way round, so the system refuses the value.
+    #[test]
+    fn a_refused_value_is_reported() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let outcome = apply_outer_header(&socket, OsProfile::Windows, true);
+        assert_eq!(
+            outcome,
+            OuterHeaderOutcome { ttl: FieldOutcome::Refused, df: FieldOutcome::NotRequested }
+        );
+        assert!(!outcome.is_complete());
     }
 
     /// Linux has a third mode that is neither set nor cleared. The readback must not take it for either.
