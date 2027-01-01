@@ -78,12 +78,12 @@ impl TlsProfile {
         }
     }
 
-    /// Safari 26.0 profile (catalog values pending a real capture).
+    /// Safari 18.6 profile, as the system library of macOS 15.6 sends it.
     pub fn safari_18() -> Self {
         let fixture = transport_param_fixture(EngineFamily::WebKit);
         Self {
             browser: BrowserProfile::Safari,
-            name: "Safari/26.0".into(),
+            name: "Safari/18.6".into(),
             cipher_suites: fixture.cipher_suites().to_vec(),
             groups: fixture.supported_groups().to_vec(),
             signature_algorithms: fixture.signature_algorithms().to_vec(),
@@ -211,7 +211,7 @@ mod tests {
         ]
         .map(|profile| profile.name);
         assert_eq!(supported[0], concat!("Chrome/", chromium_version!()));
-        assert_eq!((&*supported[1], &*supported[2]), ("Firefox/162.0", "Safari/26.0"));
+        assert_eq!((&*supported[1], &*supported[2]), ("Firefox/162.0", "Safari/18.6"));
         for _ in 0..64 {
             assert!(supported.contains(&TlsProfile::random().name));
         }

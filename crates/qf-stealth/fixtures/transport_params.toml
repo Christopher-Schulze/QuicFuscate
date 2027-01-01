@@ -12,6 +12,8 @@
 #
 # provenance levels:
 #   wire-capture      - decoded from a real browser Initial on this machine
+#   stack-capture     - decoded from a real Initial of the system library that
+#                       the browser uses, not of the browser itself
 #   source-constants  - taken from the documented browser source files in
 #                       `source`; not yet wire-verified
 #   unverified-catalog- QuicFuscate catalog values pending a real capture;
@@ -153,55 +155,65 @@ extension_order = [
 ]
 
 [safari]
-provenance = "unverified-catalog"
-captured_at = "2026-09-22"
-browser_version = "Safari (WebKit QUIC stack, no public source constants)"
-source = "QuicFuscate persona catalog; pending a real wire capture"
-# Safari's transport parameters are not publicly documented. These are the
-# project catalog values and MUST be treated as unverified until a capture
-# or a documented WebKit source file replaces them.
+provenance = "stack-capture"
+captured_at = "2027-01-01"
+browser_version = "Safari 18.6, URLSession of macOS 15.6.1"
+source = "HTTP/3 request of the system library that Safari uses, `bun scripts/qf.js capture safari-stack`, eight runs"
+# The first seven parameters keep their cycle but start at a random one, the last one stays.
 randomize_order = false
+rotated_params = 7
 grease_tp = false
-version_information = true
-initial_max_data = 5000000
-initial_max_stream_data_bidi_local = 500000
-initial_max_stream_data_bidi_remote = 500000
-initial_max_stream_data_uni = 500000
+# The browser only speaks v1 and sends no list. A connection that starts with v2 has to send it all the same.
+version_information = false
+initial_source_connection_id_len = 0
+initial_destination_connection_id_len = [8, 8]
+initial_max_data = 16777216
+initial_max_stream_data_bidi_local = 2097152
+initial_max_stream_data_bidi_remote = 2097152
+initial_max_stream_data_uni = 2097152
+initial_max_streams_uni = 103
+active_connection_id_limit = 64
+# One byte with this value, meaning unknown.
+apple_ff080808 = 4
+# Not announced. The limits that this side applies without them.
 initial_max_streams_bidi = 100
-initial_max_streams_uni = 100
 max_idle_timeout = 30000
-max_udp_payload_size = 1452
-max_datagram_frame_size = 65535
 sends = [
-  "max_idle_timeout",
-  "max_udp_payload_size",
+  "initial_max_streams_uni",
+  "active_connection_id_limit",
+  "initial_source_connection_id",
   "initial_max_data",
   "initial_max_stream_data_bidi_local",
   "initial_max_stream_data_bidi_remote",
   "initial_max_stream_data_uni",
-  "initial_max_streams_bidi",
-  "initial_max_streams_uni",
-  "initial_source_connection_id",
-  "version_information",
+  "apple_ff080808",
 ]
 absent = [
+  "initial_max_streams_bidi",
+  "max_idle_timeout",
+  "max_udp_payload_size",
+  "max_datagram_frame_size",
+  "version_information",
   "ack_delay_exponent",
   "max_ack_delay",
-  "active_connection_id_limit",
   "disable_active_migration",
   "min_ack_delay",
   "grease_quic_bit",
   "reset_stream_at",
   "google_connection_options",
 ]
-notes = "Unverified: every value here is a catalog estimate, not a browser measurement. The freshness gate reports this fixture as pending verification."
+notes = "Safari also sends GREASE values in the cipher suites, groups, key shares and extensions, which rustls cannot emit. The browser itself may differ in the request, not in this library."
 
-# Catalog values; not wire-verified.
 cipher_suites = ["0x1301", "0x1302", "0x1303"]
 supported_groups = ["0x001d", "0x0017", "0x0018", "0x0019"]
 key_share_groups = ["0x001d"]
 alpn = ["h3"]
+# The library lists 0x0805 twice.
 signature_algorithms = [
-  "0x0403", "0x0503", "0x0603", "0x0804", "0x0805",
-  "0x0806", "0x0401", "0x0501", "0x0601",
+  "0x0403", "0x0804", "0x0401", "0x0503", "0x0805",
+  "0x0805", "0x0501", "0x0806", "0x0601", "0x0201",
+]
+extension_order = [
+  "0x0000", "0x000a", "0x0010", "0x0005", "0x000d", "0x0012",
+  "0x0033", "0x002d", "0x002b", "0x0039", "0x001b",
 ]

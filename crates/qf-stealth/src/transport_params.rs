@@ -144,6 +144,9 @@ struct FixtureEntry {
     browser_version: String,
     source: String,
     randomize_order: bool,
+    /// So many of the first parameters start at a random one of them and go round.
+    #[serde(default)]
+    rotated_params: usize,
     #[serde(default)]
     grease_tp: bool,
     #[serde(default)]
@@ -202,6 +205,7 @@ pub struct TransportParamFixture {
     browser_version: String,
     source: String,
     randomize_order: bool,
+    rotated_params: usize,
     grease_tp: bool,
     grease_value_len_max: usize,
     reserved_version: ReservedVersion,
@@ -354,6 +358,7 @@ fn tp_wire_id(name: &str) -> Option<u64> {
         "grease_quic_bit" => 0x2ab2,
         "google_connection_options" => 0x3128,
         "min_ack_delay" => 0xff02_de1a,
+        "apple_ff080808" => 0xff08_0808,
         _ => return None,
     })
 }
@@ -494,6 +499,7 @@ fn check_lengths(entry: &FixtureEntry) -> Result<(), TransportParamError> {
             entry.initial_datagram_len == 0 || (1200..=1500).contains(&entry.initial_datagram_len),
         ),
         ("initial_source_connection_id_len", own.is_none_or(|len| len <= 20)),
+        ("rotated_params", entry.rotated_params <= entry.sends.len()),
         // RFC 9000, section 7.2: at least eight bytes that nobody can guess.
         (
             "initial_destination_connection_id_len",
@@ -560,6 +566,7 @@ fn convert_entry(entry: FixtureEntry) -> Result<TransportParamFixture, Transport
         browser_version: entry.browser_version,
         source: entry.source,
         randomize_order: entry.randomize_order,
+        rotated_params: entry.rotated_params,
         grease_tp: entry.grease_tp,
         grease_value_len_max: entry.grease_value_len_max,
         reserved_version: entry.reserved_version,
@@ -652,6 +659,15 @@ pub fn encode_transport_params(
             }
             SentParam::Fixed { id, value } => entries.push((*id, value.clone())),
         }
+    }
+
+    if fixture.rotated_params > 1 {
+        let start = random.next_u32() as usize % fixture.rotated_params;
+        entries[..fixture.rotated_params].rotate_left(start);
+    }
+    // A browser without this list speaks version 1 only. Our servers refuse another version without it.
+    if let Some(value) = versions.filter(|value| !value.starts_with(&1u32.to_be_bytes())) {
+        entries.push((0x11, value));
     }
 
     if !initial_source_emitted {
@@ -873,8 +889,7 @@ mod tests {
         assert!(!firefox.randomizes_order());
 
         let safari = transport_param_fixture(EngineFamily::WebKit);
-        assert_eq!(safari.provenance(), "unverified-catalog");
-        assert!(safari.notes().unwrap_or_default().contains("Unverified"));
+        assert_eq!(safari.provenance(), "stack-capture");
     }
 
     #[test]
@@ -978,13 +993,39 @@ mod tests {
     }
 
     #[test]
+    fn the_parameters_of_safari_start_at_a_random_one() {
+        let client = HandshakeConnectionIds::client(&[]);
+        let order = |versions: &[u8]| -> Vec<u64> {
+            let family = EngineFamily::WebKit;
+            let block = encode_transport_params(family, 1350, &client, versions, &mut rand::rng())
+                .expect("parameters");
+            decode_transport_params(&block).expect("parameters").iter().map(|(id, _)| *id).collect()
+        };
+        let cycle = [0x09, 0x0e, 0x0f, 0x04, 0x05, 0x06, 0x07];
+        let starts: BTreeSet<_> = (0..500)
+            .map(|_| {
+                let mut order = order(&[0x11, 8, 0, 0, 0, 1, 0, 0, 0, 1]);
+                assert_eq!(order.pop(), Some(0xff08_0808), "nothing follows with version 1");
+                let start = order.iter().position(|id| *id == cycle[0]).unwrap();
+                order.rotate_left(start);
+                assert_eq!(order, cycle);
+                start
+            })
+            .collect();
+        assert_eq!(starts.len(), cycle.len());
+        // Version 2 needs its list, or the server refuses it.
+        let v2 = [0x6b, 0x33, 0x43, 0xcf];
+        assert_eq!(order(&[&[0x11, 8][..], &v2, &v2].concat()).last(), Some(&0x11));
+    }
+
+    #[test]
     fn connection_ids_have_the_length_of_the_browser() {
         let lens = |family| -> std::collections::BTreeSet<_> {
             let fixture = transport_param_fixture(family);
             (0..5_000).map(|_| fixture.connection_id_lens(&mut rand::rng())).collect()
         };
         assert_eq!(lens(EngineFamily::Chromium).into_iter().collect::<Vec<_>>(), [Some((0, 8))]);
-        assert_eq!(lens(EngineFamily::WebKit).into_iter().collect::<Vec<_>>(), [None]);
+        assert_eq!(lens(EngineFamily::WebKit).into_iter().collect::<Vec<_>>(), [Some((0, 8))]);
         let firefox = lens(EngineFamily::Firefox);
         assert!(firefox.iter().all(|lens| matches!(lens, Some((3, 8..=20)))), "{firefox:?}");
         assert!(firefox.contains(&Some((3, 8))) && firefox.contains(&Some((3, 20))));

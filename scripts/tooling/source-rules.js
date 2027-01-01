@@ -191,7 +191,7 @@ function personaProblems(sources, now) {
   for (const engine of ["chrome", "firefox", "safari"]) {
     const { provenance, captured_at: capturedAt } = fixtures[engine] ?? {};
     const at = `${PERSONA_FIXTURES}: [${engine}]`;
-    if (!["wire-capture", "source-constants", "unverified-catalog"].includes(provenance) || !/^\d{4}-\d{2}-\d{2}$/.test(capturedAt)) {
+    if (!["wire-capture", "stack-capture", "source-constants", "unverified-catalog"].includes(provenance) || !/^\d{4}-\d{2}-\d{2}$/.test(capturedAt)) {
       problems.push(`${at} needs a known provenance and a captured_at date`);
     } else if (now && provenance !== "unverified-catalog" && ageInMonths(capturedAt, now) > PERSONA_MAX_AGE_MONTHS) {
       problems.push(`${at} capture ${capturedAt} is older than ${PERSONA_MAX_AGE_MONTHS} months`);

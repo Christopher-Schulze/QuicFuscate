@@ -111,7 +111,7 @@ const PARAMETERS = {
   0x05: "initial_max_stream_data_bidi_local", 0x06: "initial_max_stream_data_bidi_remote", 0x07: "initial_max_stream_data_uni",
   0x08: "initial_max_streams_bidi", 0x09: "initial_max_streams_uni", 0x0a: "ack_delay_exponent", 0x0b: "max_ack_delay",
   0x0c: "disable_active_migration", 0x0e: "active_connection_id_limit", 0x0f: "initial_source_connection_id", 0x11: "version_information",
-  0x1d: "reset_stream_at", 0x20: "max_datagram_frame_size", 0xff02de1a: "min_ack_delay", 0xff04de1b: "min_ack_delay_07", 0x2ab2: "grease_quic_bit", 0x3128: "google_connection_options", 0x4752: "google_version",
+  0x1d: "reset_stream_at", 0x20: "max_datagram_frame_size", 0xff02de1a: "min_ack_delay", 0xff04de1b: "min_ack_delay_07", 0x2ab2: "grease_quic_bit", 0x3128: "google_connection_options", 0xff080808: "apple_ff080808", 0x4752: "google_version",
 };
 /** Parameters whose value is no single number. */
 const OPAQUE = new Set(["initial_source_connection_id", "version_information", "google_connection_options", "google_version", "disable_active_migration", "grease_quic_bit", "reset_stream_at"]);
@@ -179,7 +179,18 @@ export function clientHello(handshake) {
   };
 }
 
-/** @typedef {{ application: string, launch: (profile: string, port: number) => string[] }} Browser */
+/** Asks for one address over HTTP/3 with the network stack of the system, which Safari uses as well. */
+const SYSTEM_STACK_REQUEST = `ObjC.import("Cocoa");
+function run([address]) {
+  const request = $.NSMutableURLRequest.requestWithURL($.NSURL.URLWithString(address));
+  request.assumesHTTP3Capable = true;
+  const session = $.NSURLSession.sessionWithConfiguration($.NSURLSessionConfiguration.ephemeralSessionConfiguration);
+  session.dataTaskWithRequest(request).resume;
+  $.NSRunLoop.mainRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(20));
+}
+`;
+
+/** @typedef {{ application: string, version?: string[], launch: (profile: string, port: number) => string[] }} Browser */
 /** @type {Record<string, Browser>} */
 const BROWSERS = {
   firefox: {
@@ -190,6 +201,16 @@ const BROWSERS = {
       const settings = [...silent.map((name) => [name, false]), ["services.settings.server", "data:,"], ["network.http.http3.enable", true], ["network.http.http3.alt-svc-mapping-for-testing", `localhost;h3=:${port}`], ["browser.shell.checkDefaultBrowser", false]];
       writeFileSync(join(profile, "user.js"), settings.map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
       return ["--headless", "--no-remote", "--profile", profile, `https://localhost:${port}/`];
+    },
+  },
+  // Safari itself cannot run without a window and with settings of its own. This is its stack, not its own request.
+  "safari-stack": {
+    application: "/usr/bin/osascript",
+    version: ["/bin/sh", "-c", "echo Safari $(defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString), URLSession of macOS $(sw_vers -productVersion)"],
+    launch(profile, port) {
+      const program = join(profile, "request.js");
+      writeFileSync(program, SYSTEM_STACK_REQUEST);
+      return ["-l", "JavaScript", program, `https://localhost:${port}/`];
     },
   },
   chrome: {
@@ -206,7 +227,7 @@ export async function captureInitial(name, timeout = 30_000) {
   const browser = BROWSERS[name];
   if (!browser) throw new UsageError(`Usage: bun scripts/qf.js capture <${Object.keys(BROWSERS).join(" | ")}>`);
   if (!(await Bun.file(browser.application).exists())) throw new CheckFailure([`UNAVAILABLE: ${browser.application} is not installed`]);
-  const { stdout } = Bun.spawnSync([browser.application, "--version"]);
+  const { stdout } = Bun.spawnSync(browser.version ?? [browser.application, "--version"]);
   const profile = mkdtempSync(join(tmpdir(), "qf-browser-"));
   /** @type {Map<string, { packets: ReturnType<typeof openInitials>, hash: string }>} */
   const connections = new Map();

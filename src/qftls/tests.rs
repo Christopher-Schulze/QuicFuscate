@@ -1151,15 +1151,8 @@ fn test_profile_random_produces_valid_profile() {
     for _ in 0..20 {
         let p = TlsProfile::random();
         assert!(!p.name.is_empty(), "random profile must have a name");
-        // Extension order is populated only where the fixture holds a
-        // verified capture, Chromium and Firefox. Safari stays empty until its
-        // source is verified rather than carrying an invented order.
-        assert_eq!(
-            !p.extension_order.is_empty(),
-            p.browser != qf_stealth::BrowserProfile::Safari,
-            "extension order presence must follow the fixture for {}",
-            p.name
-        );
+        // Every engine has a capture since Safari got one, so none lacks its order.
+        assert!(!p.extension_order.is_empty(), "no captured extension order for {}", p.name);
         assert!(
             !p.cipher_suites.is_empty(),
             "random profile must have cipher suites for {}",

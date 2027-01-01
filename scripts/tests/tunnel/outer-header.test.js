@@ -57,7 +57,13 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     const { version_information: versions, grease, ...parameters } = sent.transport_parameters;
     const names = real.sends.filter((/** @type {string} */ name) => name !== "version_information");
     if (real.randomize_order) expect(Object.keys(parameters).sort()).toEqual([...names].sort());
-    else expect(Object.keys(parameters)).toEqual(names);
+    else {
+      // Safari starts its cycle at a random parameter.
+      const order = Object.keys(parameters);
+      const start = real.rotated_params ? order.indexOf(names[0]) : 0;
+      const cycle = order.slice(0, real.rotated_params ?? 0);
+      expect([...cycle.slice(start), ...cycle.slice(0, start), ...order.slice(cycle.length)]).toEqual(names);
+    }
     for (const name of names) if (typeof real[name] === "number") expect([name, parameters[name]]).toEqual([name, name === "max_udp_payload_size" ? expect.any(Number) : real[name]]);
     expect(grease !== undefined).toBe(real.grease_tp);
     const reserved = (String(versions).match(/.{8}/g) ?? []).slice(1).map((version) => /^(?:.a){4}$/.test(version));

@@ -9,7 +9,7 @@ use crate::{parse_profile_slot, BrowserProfile, OsProfile};
 pub const PROFILE_CATALOG_SNAPSHOT: &str = "2027-01";
 // Updated 2027-01: Chrome 159 and Firefox 162 as the installed browsers on macOS send them. Chromium browsers name no
 // real version of the system any more (user agent reduction), and Firefox stays at macOS 10.15. Edge shares the
-// major version of Chrome. Safari 26.0 (iOS/macOS 26 generation) is not captured.
+// major version of Chrome. Safari 18.6 is the version whose system library was captured.
 const UA_CHROME_WIN: &str = concat!(
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/",
     chromium_version!(),
@@ -30,7 +30,7 @@ const UA_EDGE_LINUX: &str = concat!(
     " Safari/537.36 Edg/",
     chromium_version!()
 );
-const UA_SAFARI_MAC: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const UA_SAFARI_MAC: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 const UA_CHROME_MAC: &str = concat!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/", chromium_version!(), " Safari/537.36");
 const UA_FIREFOX_MAC: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0";
@@ -48,7 +48,7 @@ const UA_CHROME_ANDROID: &str = concat!(
 );
 const UA_FIREFOX_ANDROID: &str =
     "Mozilla/5.0 (Android 16; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0";
-const UA_SAFARI_IOS: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
+const UA_SAFARI_IOS: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1";
 const LANG_EN_US_09: &str = "en-US,en;q=0.9";
 const LANG_EN_US_05: &str = "en-US,en;q=0.5";
 

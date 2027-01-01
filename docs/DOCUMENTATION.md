@@ -1805,11 +1805,11 @@ A persona sets the TLS suite order, key exchange groups, ALPN `h3`, QUIC transpo
 |---|---|---|
 | Chromium | Chrome, Edge | Capture of Chrome 159 on macOS, 2027-01-01 |
 | Firefox | Firefox | Capture of Firefox 162 on macOS, 2027-01-01 |
-| WebKit | Safari | Unverified catalog |
+| WebKit | Safari | Capture of the system library that Safari 18.6 uses on macOS 15.6, 2027-01-01 |
 
-`bun scripts/qf.js capture <chrome | firefox>` shows what the installed browser sends first. It starts the browser without a window and with an empty profile, gives it one local address, opens the Initial packets and prints ClientHello, transport parameters, packet sizes and frames.
+`bun scripts/qf.js capture <chrome | firefox | safari-stack>` shows what the installed browser sends first. It starts the browser without a window and with an empty profile, gives it one local address, opens the Initial packets and prints ClientHello, transport parameters, packet sizes and frames.
 
-A Chrome or Edge persona cuts its ClientHello into random pieces with pings and padding between them and sends datagrams of 1250 bytes. A Firefox persona cuts it in the middle of the server name, sends the later half first and uses 1252 bytes. It takes two packets, as in the browsers. They also mix the pieces across both packets, ours stay in order from one packet to the next. A Safari persona and connections without one send it in one piece of at least 1200 bytes.
+A Chrome or Edge persona cuts its ClientHello into random pieces with pings and padding between them and sends datagrams of 1250 bytes. A Firefox persona cuts it in the middle of the server name, sends the later half first and uses 1252 bytes. It takes two packets, as in the browsers. They also mix the pieces across both packets, ours stay in order from one packet to the next. A Safari persona and connections without one send it in one piece of at least 1200 bytes. Safari itself speaks QUIC v1 only and sends no version list. The persona sends the list only when the connection starts with v2, because a server needs it there.
 
 In `stealth`, `Stealth MAX` and `dynamic` the connection IDs have the length of the browser too: 0 bytes for the own one and 8 for the server with Chrome and Edge, 3 and 8 to 20 with Firefox. This also saves up to 20 bytes in every packet from the server. All other connections use 20 bytes for both.
 
