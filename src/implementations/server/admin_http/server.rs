@@ -1267,7 +1267,11 @@ impl AdminHttpServer {
     }
 
     pub async fn run(&self) -> std::io::Result<()> {
-        let listener = TcpListener::bind(self.addr).await?;
+        self.serve(TcpListener::bind(self.addr).await?).await
+    }
+
+    /// Serve on a socket that is already bound to the configured address.
+    async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
         log::info!("admin web server listening on http://{}", self.addr);
         let mut connection_tasks = JoinSet::new();
         let mut operation_receiver = self

@@ -546,9 +546,10 @@ async fn admin_web_admission_rejects_before_spawn_and_joins_on_shutdown() {
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpStream;
 
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind admin test listener");
+    // The server takes this socket over. A port that is given back meanwhile can go to another test.
+    let listener =
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind admin test listener");
     let addr = listener.local_addr().expect("admin test listener address");
-    drop(listener);
 
     let server = Arc::new(
         AdminHttpServer::new_with_max_connections(
@@ -563,7 +564,7 @@ async fn admin_web_admission_rejects_before_spawn_and_joins_on_shutdown() {
     );
     let shutdown = server.shutdown_signal();
     let runner = Arc::clone(&server);
-    let task = tokio::spawn(async move { runner.run().await });
+    let task = tokio::spawn(async move { runner.serve(listener).await });
 
     let mut active = None;
     for _ in 0..100 {
@@ -627,9 +628,10 @@ async fn admin_web_operation_timeout_owns_slow_worker_and_shutdown_drain() {
     const TEST_OPERATION_TIMEOUT_MS: u64 = 500;
     const SLOW_WORKER_DURATION: Duration = Duration::from_millis(2_500);
 
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind admin test listener");
+    // The server takes this socket over. A port that is given back meanwhile can go to another test.
+    let listener =
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind admin test listener");
     let addr = listener.local_addr().expect("admin test listener address");
-    drop(listener);
 
     let server = Arc::new(
         AdminHttpServer::new_with_max_connections_and_operation_timeout(
@@ -646,7 +648,7 @@ async fn admin_web_operation_timeout_owns_slow_worker_and_shutdown_drain() {
     let shutdown = server.shutdown_signal();
     let diagnostics = server.operation_diagnostics();
     let runner = Arc::clone(&server);
-    let task = tokio::spawn(async move { runner.run().await });
+    let task = tokio::spawn(async move { runner.serve(listener).await });
 
     let mut stream = None;
     for _ in 0..100 {
@@ -730,9 +732,10 @@ async fn admin_web_operation_timeout_covers_slow_persistence_worker() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind admin test listener");
+    // The server takes this socket over. A port that is given back meanwhile can go to another test.
+    let listener =
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind admin test listener");
     let addr = listener.local_addr().expect("admin test listener address");
-    drop(listener);
 
     let (handler, persistence_completed) =
         slow_persistence_test_handler(Duration::from_millis(150));
@@ -751,7 +754,7 @@ async fn admin_web_operation_timeout_covers_slow_persistence_worker() {
     let shutdown = server.shutdown_signal();
     let diagnostics = server.operation_diagnostics();
     let runner = Arc::clone(&server);
-    let task = tokio::spawn(async move { runner.run().await });
+    let task = tokio::spawn(async move { runner.serve(listener).await });
 
     let mut stream = None;
     for _ in 0..100 {
@@ -824,9 +827,10 @@ async fn admin_web_operation_worker_panic_is_converted_and_counted() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind admin test listener");
+    // The server takes this socket over. A port that is given back meanwhile can go to another test.
+    let listener =
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind admin test listener");
     let addr = listener.local_addr().expect("admin test listener address");
-    drop(listener);
 
     let server = Arc::new(
         AdminHttpServer::new_with_max_connections_and_operation_timeout(
@@ -845,7 +849,7 @@ async fn admin_web_operation_worker_panic_is_converted_and_counted() {
     let shutdown = server.shutdown_signal();
     let diagnostics = server.operation_diagnostics();
     let runner = Arc::clone(&server);
-    let task = tokio::spawn(async move { runner.run().await });
+    let task = tokio::spawn(async move { runner.serve(listener).await });
 
     let mut stream = None;
     for _ in 0..100 {
