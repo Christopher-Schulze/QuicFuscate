@@ -2,6 +2,7 @@ use super::state::AdmittedShortHeader;
 use super::*;
 use crate::fec::wire::{SourceTag, REPAIR_PACKET_GROWTH, SOURCE_PACKET_OVERHEAD, SOURCE_TAG_LEN};
 use crate::transport::FecRole;
+use qf_stealth::InitialPiece;
 
 /// Type and tag of the frame that a protected packet carries.
 const SOURCE_TAG_FRAME_LEN: u64 = 2 + SOURCE_TAG_LEN as u64;
@@ -1243,6 +1244,21 @@ impl Connection {
     ) -> Result<Option<(usize, bool)>, crate::error::ConnectionError> {
         let is_initial = matches!(header.ty, PacketType::Initial);
         let header_reserve = packet::long_header_reserve(header)?;
+        // RFC 9000 section 14.1 wants at least 1200 bytes. Everybody can open these packets, so a persona also uses the
+        // size and the frames of its browser.
+        let persona =
+            self.tls_profile.as_ref().filter(|_| is_initial && !self.is_server).map(|profile| {
+                qf_stealth::transport_params::transport_param_fixture(
+                    qf_stealth::EngineFamily::from_browser(profile.browser),
+                )
+            });
+        let min_packet_len = match persona {
+            _ if !is_initial => 0,
+            Some(fixture) => {
+                fixture.initial_datagram_len().clamp(MIN_CLIENT_INITIAL_LEN, out.len())
+            }
+            None => MIN_CLIENT_INITIAL_LEN,
+        };
         let mut off = header_reserve;
         let mut wrote_ack = false;
         if let Some((ack_delay, ack_ranges)) = self.pkt_spaces[usize::from(!is_initial)]
@@ -1258,20 +1274,33 @@ impl Connection {
             return Ok(None);
         }
         if !ack_only {
-            off += frames::to_bytes(&Frame::Ping { mtu_probe: None }, &mut out[off..])?;
-            if let Some((offset, data)) = crypto_frame {
-                let frame = Frame::Crypto { offset, data: Cow::Owned(data) };
+            let (offset, data) = crypto_frame.unwrap_or_default();
+            let pieces = if data.is_empty() {
+                vec![InitialPiece::Ping]
+            } else {
+                let layout = persona.map(|fixture| fixture.initial_layout()).unwrap_or_default();
+                let room = min_packet_len.saturating_sub(off + 16);
+                layout.arrange(&data, offset, room, &mut ::rand::rng())
+            };
+            for piece in pieces {
+                let frame = match piece {
+                    InitialPiece::Crypto(part) => Frame::Crypto {
+                        offset: offset + part.start as u64,
+                        data: Cow::Borrowed(&data[part]),
+                    },
+                    InitialPiece::Ping => Frame::Ping { mtu_probe: None },
+                    InitialPiece::Padding(len) => Frame::Padding { len },
+                };
                 off += frames::to_bytes(&frame, &mut out[off..])?;
             }
         }
-        // RFC 9000 section 14.1 keeps client Initials at the 1200-byte minimum. The
-        // seal path resolves the final Length and pads with PADDING frames.
+        // The seal path resolves the final Length and pads with PADDING frames.
         let plan = packet::LongSealPlan {
             pn,
             pn_len,
             header_reserve,
             payload_len: off - header_reserve,
-            min_packet_len: if is_initial { MIN_CLIENT_INITIAL_LEN } else { 0 },
+            min_packet_len,
         };
         let used = packet::seal_long_header_packet(&self.crypto.read(), header, plan, out)?;
         Ok(Some((used, wrote_ack)))

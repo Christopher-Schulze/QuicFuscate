@@ -116,6 +116,11 @@ struct FixtureEntry {
     #[serde(default)]
     reserved_version: ReservedVersion,
     #[serde(default)]
+    initial_layout: crate::InitialLayout,
+    /// UDP payload of the first packets, if it is more than the minimum of 1200 bytes.
+    #[serde(default)]
+    initial_datagram_len: usize,
+    #[serde(default)]
     initial_source_connection_id_len: Option<u64>,
     #[serde(flatten)]
     values: BTreeMap<String, toml::Value>,
@@ -148,6 +153,8 @@ pub struct TransportParamFixture {
     grease_value_len_max: usize,
     version_information: bool,
     reserved_version: ReservedVersion,
+    initial_layout: crate::InitialLayout,
+    initial_datagram_len: usize,
     values: BTreeMap<String, u64>,
     google_connection_options: Option<Vec<u8>>,
     sends: Vec<String>,
@@ -185,6 +192,16 @@ impl TransportParamFixture {
     /// Free-form provenance notes, if present.
     pub fn notes(&self) -> Option<&str> {
         self.notes.as_deref()
+    }
+
+    /// How the engine cuts its ClientHello into frames.
+    pub fn initial_layout(&self) -> crate::InitialLayout {
+        self.initial_layout
+    }
+
+    /// UDP payload of the first packets of the engine, or 0 for the minimum.
+    pub fn initial_datagram_len(&self) -> usize {
+        self.initial_datagram_len
     }
 
     /// Captured ClientHello cipher-suite list and order.
@@ -409,6 +426,8 @@ fn convert_entry(entry: FixtureEntry) -> TransportParamFixture {
         grease_value_len_max: entry.grease_value_len_max,
         version_information: entry.version_information,
         reserved_version: entry.reserved_version,
+        initial_layout: entry.initial_layout,
+        initial_datagram_len: entry.initial_datagram_len,
         values,
         google_connection_options,
         sends: entry.sends,

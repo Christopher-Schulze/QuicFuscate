@@ -32,6 +32,8 @@ grease_tp = true
 grease_value_len_max = 15
 version_information = true
 reserved_version = "random"
+initial_layout = "shuffled"
+initial_datagram_len = 1250
 # The captured Chrome Initial carried initial_source_connection_id with
 # length 0 (Chrome uses zero-length SCIDs). The runtime emits the real
 # per-connection SCID instead because the transport CID machinery requires
@@ -98,6 +100,8 @@ randomize_order = false
 grease_tp = false
 version_information = true
 reserved_version = "first"
+initial_layout = "split-name"
+initial_datagram_len = 1252
 # Firefox uses source connection IDs of 3 bytes. The runtime emits its own.
 initial_source_connection_id_len = 3
 max_idle_timeout = 30000

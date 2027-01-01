@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { clientHello, joinHandshake, openInitials } from "../../tooling/capture-initial.js";
 import { executable, SERVER_NAME } from "../../tooling/product.js";
-import { clientSubnet, PORT, qkeyParts, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { directConfig } from "../../tooling/circuit.js";
+import { clientSubnet, PORT, qkeyParts, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 const LINK = clientSubnet(1);
 /** Expected TTL or hop limit, the DF flag of IPv4 and a browser of that system. @type {Record<string, [number, boolean, string]>} */
@@ -20,31 +21,7 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
   const vpn = await net.startServer(server, { listen: `${host}:${PORT}` });
   const { id, token } = qkeyParts(await vpn.issueQKey());
   for (const [os, [ttl, df, browser]] of Object.entries(PERSONAS)) {
-    const config = client.write(`${os}.toml`, `[engine]
-mode = "client"
-
-[interface]
-type = "tun"
-tun_name = "${TUN}"
-
-[stealth]
-enable_doh = false
-initial_browser = "${browser}"
-initial_os = "${os}"
-
-[circuit]
-max_hops = 1
-
-[[circuit.hops]]
-label = "exit"
-endpoint = "${host}:${PORT}"
-sni = "${SERVER_NAME}"
-verify_peer = true
-ca_file = "${net.path("ca.crt")}"
-qkey_id = "${id}"
-qkey_token_ref = "env:QF_HOP"
-role = "exit"
-`);
+    const config = directConfig(net, client, { host, id, browser, os });
     const link = await client.capture(client.device, `udp dst port ${PORT}`);
     const owned = client.start([executable(), "client", "--remote", `${host}:${PORT}`, "--config", config], { QF_HOP: token });
     net.products.push({ node: client, role: "client", process: owned });
@@ -60,9 +37,15 @@ role = "exit"
     // Later packets have another connection ID, which no longer tells the keys.
     /** @type {[number, Buffer][]} */
     const parts = [];
+    const sizes = [];
+    /** @type {string[]} */
+    const frames = [];
     let hello = null;
     for (const { payload } of packets) {
-      parts.push(...openInitials(payload.subarray(8)).flatMap(({ crypto }) => crypto));
+      const initials = openInitials(payload.subarray(8));
+      sizes.push(payload.length - 8);
+      frames.push(...initials.flatMap((initial) => initial.frames));
+      parts.push(...initials.flatMap(({ crypto }) => crypto));
       hello = joinHandshake(parts);
       if (hello) break;
     }
@@ -80,6 +63,18 @@ role = "exit"
     expect(sent.cipher_suites).toEqual(real.cipher_suites.filter((/** @type {string} */ suite) => suite !== MISSING_SUITE));
     expect(sent.supported_groups).toEqual(real.supported_groups.filter((/** @type {string} */ group) => !MISSING_GROUPS.includes(group)));
     expect(sent.alpn).toEqual(real.alpn);
+
+    expect(new Set(sizes)).toEqual(new Set([real.initial_datagram_len ?? 1200]));
+    const pieces = frames.filter((frame) => frame.startsWith("crypto"));
+    if (real.initial_layout === "split-name") {
+      const middle = (sent.server_name_at ?? 0) + (SERVER_NAME.length >> 1);
+      expect(pieces).toEqual([`crypto ${middle}+${sent.length - middle}`, `crypto 0+${middle}`]);
+    } else if (real.initial_layout === "shuffled") {
+      expect(frames.filter((frame) => frame === "ping").length).toBeGreaterThan(0);
+      expect(frames.filter((frame) => frame.startsWith("padding")).length).toBeGreaterThan(0);
+    } else {
+      expect(pieces).toEqual([`crypto 0+${sent.length}`]);
+    }
     // The kernel of this computer chooses the ID, whatever the persona is: one counter per connected socket.
     if (family === "v4") expect(new Set(packets.slice(1).map(({ id }, index) => (id - packets[index].id) & 0xffff))).toEqual(new Set([1]));
   }

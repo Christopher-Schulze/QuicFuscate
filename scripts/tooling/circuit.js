@@ -62,3 +62,34 @@ allow_single_hop_fallback = false
 ${hops}`);
   return { config, tokens };
 }
+
+/**
+ * Engine configuration of one server with a browser persona. Its login token is expected in QF_HOP.
+ * @param {import("./netns.js").Network} net @param {import("./netns.js").Node} client
+ * @param {{ host: string, id: string, browser: string, os: string }} options `id` is the one of the QKey
+ */
+export const directConfig = (net, client, { host, id, browser, os }) => client.write(`${browser}-${os}.toml`, `[engine]
+mode = "client"
+
+[interface]
+type = "tun"
+tun_name = "${TUN}"
+
+[stealth]
+enable_doh = false
+initial_browser = "${browser}"
+initial_os = "${os}"
+
+[circuit]
+max_hops = 1
+
+[[circuit.hops]]
+label = "exit"
+endpoint = "${host}:${PORT}"
+sni = "${SERVER_NAME}"
+verify_peer = true
+ca_file = "${net.path("ca.crt")}"
+qkey_id = "${id}"
+qkey_token_ref = "env:QF_HOP"
+role = "exit"
+`);

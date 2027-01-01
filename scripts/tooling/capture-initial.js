@@ -80,8 +80,15 @@ export function openInitials(datagram) {
       const type = payload.varint();
       const name = ({ 0: "padding", 1: "ping", 6: "crypto" })[type];
       if (!name) throw new CheckFailure([`frame ${type} in a first packet`]);
-      if (name === "crypto") crypto.push([payload.varint(), payload.take(payload.varint())]);
-      if (frames.at(-1) !== name || name === "crypto") frames.push(name);
+      if (name === "crypto") {
+        const [offset, bytes] = [payload.varint(), payload.take(payload.varint())];
+        crypto.push([offset, bytes]);
+        frames.push(`crypto ${offset}+${bytes.length}`);
+      } else if (name === "padding" && frames.at(-1)?.startsWith(name)) {
+        frames.push(`${name} ${Number(frames.pop()?.split(" ")[1]) + 1}`);
+      } else {
+        frames.push(name === "padding" ? `${name} 1` : name);
+      }
     }
     packets.push({ version: version.name, dcid: dcid.toString("hex"), scid: scid.toString("hex"), packetNumber, size: datagram.length, crypto, frames });
   }
@@ -144,12 +151,16 @@ export function clientHello(handshake) {
   const extensions = new Reader(body.take(body.number(2)));
   /** @type {number[]} */
   const order = [];
+  /** Where the host name starts, counted in the whole message. @type {number | null} */
+  let nameAt = null;
   /** @type {Map<number, Buffer>} */
   const values = new Map();
   while (extensions.left > 0) {
     const id = extensions.number(2);
     order.push(id);
     values.set(id, extensions.take(extensions.number(2)));
+    // The value has a length of the list, a type and a length of the name before the name.
+    if (id === 0) nameAt = 4 + body.at - extensions.bytes.length + extensions.at - (values.get(id)?.length ?? 0) + 5;
   }
   const list = (/** @type {number} */ id, /** @type {number} */ prefix) => names(numbers((values.get(id) ?? Buffer.alloc(prefix)).subarray(prefix)));
   const shares = new Reader((values.get(0x33) ?? Buffer.alloc(2)).subarray(2));
@@ -162,7 +173,7 @@ export function clientHello(handshake) {
   const protocols = [];
   while (alpn.left > 0) protocols.push(alpn.take(alpn.number(1)).toString());
   return {
-    length: handshake.length, cipher_suites: cipherSuites, supported_groups: list(0x0a, 2), key_share_groups: names(keyShares), alpn: protocols,
+    length: handshake.length, server_name_at: nameAt, cipher_suites: cipherSuites, supported_groups: list(0x0a, 2), key_share_groups: names(keyShares), alpn: protocols,
     signature_algorithms: list(0x0d, 2), extension_order: names(order), ech: values.has(0xfe0d),
     transport_parameters: transportParameters(values.get(0x39) ?? Buffer.alloc(0)),
   };
@@ -227,7 +238,7 @@ export async function captureInitial(name, timeout = 30_000) {
     return {
       browser: stdout.toString().trim(), os: `${process.platform} ${process.arch}`, captured_at: new Date().toISOString().slice(0, 10), sha256: hash,
       quic_version: packets[0].version, dcid_length: packets[0].dcid.length / 2, scid_length: packets[0].scid.length / 2,
-      datagrams: packets.map(({ size, packetNumber, frames }) => ({ size, packet_number: packetNumber, frames: frames.join(" ") })),
+      datagrams: packets.map(({ size, packetNumber, frames }) => ({ size, packet_number: packetNumber, frames: frames.join(", ") })),
       ...clientHello(hello),
     };
   } finally {

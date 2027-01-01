@@ -21,6 +21,8 @@ pub use flow_shaping::{FlowShaper, StealthPacketClass};
 #[doc(hidden)]
 pub use http3_masquerade::Http3Masquerade;
 #[doc(hidden)]
+pub use initial_layout::{InitialLayout, InitialPiece};
+#[doc(hidden)]
 pub use intelligent_policy::{reality_armed, IntelligentStealthInputs};
 #[doc(hidden)]
 pub use profiles::{parse_profile_slot, BrowserProfile, OsProfile};
@@ -66,6 +68,8 @@ pub mod fingerprint;
 pub mod fingerprint_profile;
 #[doc(hidden)]
 pub mod http3_masquerade;
+#[doc(hidden)]
+mod initial_layout;
 #[doc(hidden)]
 pub mod intelligent_policy;
 #[doc(hidden)]

@@ -1809,7 +1809,9 @@ A persona sets the TLS suite order, key exchange groups, ALPN `h3`, QUIC transpo
 
 `bun scripts/qf.js capture <chrome | firefox>` shows what the installed browser sends first. It starts the browser without a window and with an empty profile, gives it one local address, opens the Initial packets and prints ClientHello, transport parameters, packet sizes and frames.
 
-What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Chrome uses source connection IDs of 0 bytes and Firefox of 3. Firefox starts with a random packet number. Chrome cuts its ClientHello into many pieces with pings between them, Firefox splits it at the server name. Both always send the ECH extension, with or without a real key.
+A Chrome or Edge persona cuts its ClientHello into random pieces with pings and padding between them and sends datagrams of 1250 bytes. A Firefox persona cuts it in the middle of the server name, sends the later half first and uses 1252 bytes. The browsers need two packets for it, because their key share is larger, ours fits into one. A Safari persona and connections without one send it in one piece of at least 1200 bytes.
+
+What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Chrome uses source connection IDs of 0 bytes and Firefox of 3. Firefox starts with a random packet number. Both always send the ECH extension, with or without a real key.
 
 Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no ML-KEM key share, no P-521 group, no control over all extension positions, and its own list of signature algorithms, which includes Ed25519. By a rule of this project ChaCha20 is not offered, while browsers offer it as their second or third suite. A tunnel test opens our own first packets and compares everything else with the captures. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).
 

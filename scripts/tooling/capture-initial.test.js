@@ -24,7 +24,7 @@ test("opens an Initial of the standard, also behind another one, and no changed 
   // A ping, a part of the handshake at offset 2 and padding.
   const packet = protect(Buffer.concat([Buffer.from([1, 6, 2, 3, 7, 8, 9]), Buffer.alloc(40)]));
   const [first, second] = openInitials(Buffer.concat([packet, packet]));
-  expect(first).toMatchObject({ version: "v1", dcid: DCID.toString("hex"), scid: "", packetNumber: 2, crypto: [[2, Buffer.from([7, 8, 9])]], frames: ["ping", "crypto", "padding"] });
+  expect(first).toMatchObject({ version: "v1", dcid: DCID.toString("hex"), scid: "", packetNumber: 2, crypto: [[2, Buffer.from([7, 8, 9])]], frames: ["ping", "crypto 2+3", "padding 40"] });
   expect(second).toEqual(first);
   packet[60] ^= 1;
   expect(() => openInitials(packet)).toThrow();
@@ -57,11 +57,11 @@ test("reads what fingerprints compare in a ClientHello", () => {
   const field = (/** @type {number} */ size, /** @type {Buffer} */ value) => { const length = Buffer.alloc(size); length.writeUIntBE(value.length, 0, size); return Buffer.concat([length, value]); };
   const extension = (/** @type {string} */ id, /** @type {Buffer} */ value) => Buffer.concat([Buffer.from(id, "hex"), field(2, value)]);
   const hex = (/** @type {string} */ text) => Buffer.from(text, "hex");
-  const extensions = Buffer.concat([extension("2a2a", hex("")), extension("000a", field(2, hex("11ec001d"))), extension("0010", field(2, field(1, Buffer.from("h3")))), extension("0033", field(2, Buffer.concat([hex("001d"), field(2, hex("aabb"))]))), extension("000d", field(2, hex("04030804"))), extension("0039", hex("08024064")), extension("fe0d", hex("00"))]);
+  const extensions = Buffer.concat([extension("2a2a", hex("")), extension("0000", field(2, Buffer.concat([hex("00"), field(2, Buffer.from("host.example"))]))), extension("000a", field(2, hex("11ec001d"))), extension("0010", field(2, field(1, Buffer.from("h3")))), extension("0033", field(2, Buffer.concat([hex("001d"), field(2, hex("aabb"))]))), extension("000d", field(2, hex("04030804"))), extension("0039", hex("08024064")), extension("fe0d", hex("00"))]);
   const body = Buffer.concat([hex("0303"), Buffer.alloc(32), field(1, hex("")), field(2, hex("5a5a13011303")), field(1, hex("00")), field(2, extensions)]);
   expect(clientHello(Buffer.concat([hex("01"), field(3, body)]))).toEqual({
-    length: body.length + 4, cipher_suites: ["grease", "0x1301", "0x1303"], supported_groups: ["0x11ec", "0x001d"], key_share_groups: ["0x001d"], alpn: ["h3"],
-    signature_algorithms: ["0x0403", "0x0804"], extension_order: ["grease", "0x000a", "0x0010", "0x0033", "0x000d", "0x0039", "0xfe0d"], ech: true, transport_parameters: { initial_max_streams_bidi: 100 },
+    length: body.length + 4, server_name_at: Buffer.concat([hex("01"), field(3, body)]).indexOf("host.example"), cipher_suites: ["grease", "0x1301", "0x1303"], supported_groups: ["0x11ec", "0x001d"], key_share_groups: ["0x001d"], alpn: ["h3"],
+    signature_algorithms: ["0x0403", "0x0804"], extension_order: ["grease", "0x0000", "0x000a", "0x0010", "0x0033", "0x000d", "0x0039", "0xfe0d"], ech: true, transport_parameters: { initial_max_streams_bidi: 100 },
   });
   expect(() => clientHello(Buffer.concat([hex("02"), field(3, body)]))).toThrow(/no ClientHello/);
 });

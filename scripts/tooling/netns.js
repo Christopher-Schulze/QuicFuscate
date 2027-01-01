@@ -460,7 +460,7 @@ export class Node {
   }
 }
 
-/** @typedef {{ args?: string[], env?: Record<string, string>, tunnel?: boolean, listen?: string }} ServerOptions */
+/** @typedef {{ args?: string[], env?: Record<string, string>, tunnel?: boolean, listen?: string, program?: string }} ServerOptions */
 /** @typedef {{ args?: string[], env?: Record<string, string>, doh?: string, remote?: string, tun?: string }} ClientOptions */
 /** @typedef {Awaited<ReturnType<Network["startServer"]>>} TunnelServer */
 
@@ -553,11 +553,11 @@ export class Network {
   }
 
   /** Start a server and wait until its admin socket answers. @param {Node} node @param {ServerOptions} [options] */
-  async startServer(node, { args = [], env = {}, tunnel = true, listen } = {}) {
+  async startServer(node, { args = [], env = {}, tunnel = true, listen, program = executable() } = {}) {
     const socketPath = node.path(`admin-${this.#sockets++}.sock`);
     const base = this.serverArguments(listen);
     const owned = node.start([
-      executable(), "--telemetry", ...(tunnel ? [...base, "--tun-ip6", `${TUNNEL.v6}:1`, "--tun-prefix6", "64"] : base.slice(0, base.indexOf("--tun"))),
+      program, "--telemetry", ...(tunnel ? [...base, "--tun-ip6", `${TUNNEL.v6}:1`, "--tun-prefix6", "64"] : base.slice(0, base.indexOf("--tun"))),
       "--admin-socket", socketPath, "--qkey-store", node.path("qkeys.json"), "--metrics-port", "9100", ...args,
     ], { QUICFUSCATE_METRICS_ADDR: "127.0.0.1:9898", ...env });
     this.products.push({ node, role: "server", process: owned });
