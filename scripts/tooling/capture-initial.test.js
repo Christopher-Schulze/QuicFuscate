@@ -67,5 +67,5 @@ test("reads what fingerprints compare in a ClientHello", () => {
 });
 
 test("names the browsers it knows", async () => {
-  await expect(captureInitial("lynx")).rejects.toThrow("capture <firefox | chrome>");
+  await expect(captureInitial("lynx")).rejects.toThrow("capture <firefox | safari-stack | chrome>");
 });
