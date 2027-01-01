@@ -1,6 +1,7 @@
 //! Packets on their way from the TUN device into the tunnel, on every platform.
 use crate::implementations::server::icmp;
 use crate::interface::{TunInterface, TunPacket, TunReadContract, TunReadSource};
+use crate::optimize::PooledBlock;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,13 +54,25 @@ impl TunUplink {
 
     /// The next packet that is already there.
     pub(super) fn try_next(&mut self) -> io::Result<Option<TunPacket>> {
-        let packet = match self {
-            Self::Descriptor(source) => {
-                source.try_read_packet().and_then(|(block, len)| TunPacket::new(block, len))
-            }
-            Self::Reader(reader) => return reader.try_next(),
-        };
-        match packet {
+        match self {
+            Self::Descriptor(source) => Self::packet(source.try_read_packet()),
+            Self::Reader(reader) => reader.try_next(),
+        }
+    }
+
+    /// The next packet that is there although [`Self::readable`] did not say so. Ask this after a while without news: a
+    /// lost wakeup would otherwise hold back the last packets until another one arrives.
+    pub(super) fn next_unannounced(&mut self) -> io::Result<Option<TunPacket>> {
+        let Self::Descriptor(source) = self else { return Ok(None) };
+        let packet = Self::packet(source.read_unannounced())?;
+        if packet.is_some() {
+            crate::telemetry::TUN_MISSED_WAKEUPS.inc();
+        }
+        Ok(packet)
+    }
+
+    fn packet(read: io::Result<(PooledBlock, usize)>) -> io::Result<Option<TunPacket>> {
+        match read.and_then(|(block, len)| TunPacket::new(block, len)) {
             Ok(packet) => Ok(Some(packet)),
             Err(error)
                 if matches!(

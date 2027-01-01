@@ -984,6 +984,11 @@ impl TunReadSource {
     pub fn try_read_packet(&self) -> io::Result<(PooledBlock, usize)> {
         self.fd.try_io(tokio::io::Interest::READABLE, |end| end.tun.read_block())
     }
+
+    /// Like [`Self::try_read_packet`], but asks the device itself and not the reactor.
+    pub fn read_unannounced(&self) -> io::Result<(PooledBlock, usize)> {
+        self.fd.get_ref().tun.read_block()
+    }
 }
 
 /// Non-unix stub: no reactor-capable descriptor exists (Wintun exposes no
@@ -1002,6 +1007,11 @@ impl TunReadSource {
 
     /// Unreachable by construction - the type cannot be instantiated.
     pub fn try_read_packet(&self) -> io::Result<(PooledBlock, usize)> {
+        match *self {}
+    }
+
+    /// Unreachable by construction - the type cannot be instantiated.
+    pub fn read_unannounced(&self) -> io::Result<(PooledBlock, usize)> {
         match *self {}
     }
 }

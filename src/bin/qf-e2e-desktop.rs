@@ -274,13 +274,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The application looks after its connection in the same way, see `watch_connection` of its host.
     let end = Instant::now() + Duration::from_millis(hold_ms);
-    let mut overtaken = 0;
+    let mut counters = [0; 2];
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(250));
-        let now_overtaken = quicfuscate::telemetry::IO_URING_OVERTAKEN.get();
-        if now_overtaken != overtaken {
-            overtaken = now_overtaken;
-            println!("overtaken {overtaken}");
+        let now = [
+            quicfuscate::telemetry::IO_URING_OVERTAKEN.get(),
+            quicfuscate::telemetry::TUN_MISSED_WAKEUPS.get(),
+        ];
+        if now != counters {
+            counters = now;
+            println!("overtaken {} missed {}", now[0], now[1]);
         }
         if let Some(reason) = engine.pending_connection_loss() {
             let message = engine.connection_loss_message().unwrap_or_default();

@@ -389,6 +389,7 @@ pub fn export_telemetry_text() -> String {
             "quicfuscate_io_uring_submit_packets_total {}",
             IO_URING_SUBMIT_PACKETS.get()
         );
+        let _ = writeln!(out, "quicfuscate_tun_missed_wakeups_total {}", TUN_MISSED_WAKEUPS.get());
         let _ = writeln!(out, "quicfuscate_io_uring_fallbacks_total {}", IO_URING_FALLBACKS.get());
         let _ = writeln!(out, "quicfuscate_io_uring_overtaken_total {}", IO_URING_OVERTAKEN.get());
         let _ =

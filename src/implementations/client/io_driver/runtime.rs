@@ -770,10 +770,15 @@ impl IoDriver {
         #[cfg(target_os = "linux")]
         let mut staging = UplinkStaging::new(self.normalized_batch_size());
         let mut refused_mtu = None;
+        let mut was_quiet = false;
         while !self.shutdown.load(Ordering::Relaxed) {
             let mut taken = 0;
             while taken < WAVE_PACKETS {
-                let packet = match uplink.try_next() {
+                let next = match std::mem::take(&mut was_quiet) {
+                    true => uplink.next_unannounced(),
+                    false => uplink.try_next(),
+                };
+                let packet = match next {
                     Ok(Some(packet)) => packet,
                     Ok(None) => break,
                     Err(error) => return Err(self.reader_stopped_error(COMPONENT, error)),
@@ -809,7 +814,7 @@ impl IoDriver {
             tokio::select! {
                 biased;
                 () = uplink.readable() => {}
-                () = tokio::time::sleep(wait) => {}
+                () = tokio::time::sleep(wait) => was_quiet = true,
             }
         }
         Ok(())
