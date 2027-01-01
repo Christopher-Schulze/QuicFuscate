@@ -52,6 +52,13 @@ pub fn export_telemetry_text() -> String {
     let _ = writeln!(out, "quicfuscate_congestion_avx2_batches {}", CONGESTION_AVX2_BATCHES.get());
     let _ = writeln!(out, "quicfuscate_congestion_neon_batches {}", CONGESTION_NEON_BATCHES.get());
 
+    let _ = writeln!(out, "quicfuscate_quic_packets_lost_total {}", QUIC_PACKETS_LOST.get());
+    let _ = writeln!(
+        out,
+        "quicfuscate_quic_packets_falsely_lost_total {}",
+        QUIC_PACKETS_FALSELY_LOST.get()
+    );
+
     // TLS provider
     let _ = writeln!(
         out,

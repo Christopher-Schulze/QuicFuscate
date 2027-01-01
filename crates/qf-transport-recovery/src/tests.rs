@@ -760,6 +760,81 @@ fn time_threshold_fires_on_timeout() {
     assert_eq!(rec.bytes_in_flight, 1200);
 }
 
+/// Sends a pair at `at`, has the second one acknowledged after 1 ms and returns how long the first
+/// one may still be on its way.
+fn patience_for_a_late_packet(rec: &mut Recovery, first: u64, at: Instant) -> Duration {
+    for pn in [first, first + 1] {
+        rec.on_packet_sent_in_space(PacketSpace::Application, pn, 1200, true, true, None, at);
+    }
+    let acked_at = at + Duration::from_millis(1);
+    let ranges = [(first + 1, first + 2)];
+    rec.on_ack_received(PacketSpace::Application, &ranges, Duration::ZERO, true, true, acked_at);
+    rec.loss_detection_timeout(true, true, true).expect("a loss timer") - at
+}
+
+/// The first packet of the pair is called lost by the timer and is acknowledged at 25 ms.
+fn lose_wrongly(rec: &mut Recovery, first: u64, at: Instant) -> super::AckOutcome {
+    let patience = patience_for_a_late_packet(rec, first, at);
+    let lost = rec.on_loss_detection_timeout(true, true, at + patience).lost;
+    assert_eq!(lost, vec![(PacketSpace::Application, first, 1200)]);
+    let late = at + Duration::from_millis(25);
+    let ranges = [(first, first + 2)];
+    rec.on_ack_received(PacketSpace::Application, &ranges, Duration::ZERO, true, true, late)
+}
+
+#[test]
+fn a_wrong_loss_makes_the_sender_more_patient_up_to_the_ack_delay() {
+    let mut rec = Recovery::new(120_000, 1200);
+    rec.update_rtt(Duration::from_millis(1));
+    let t0 = Instant::now();
+    let mut patience = Vec::new();
+    for round in 0..8 {
+        let at = t0 + Duration::from_millis(100 * round);
+        patience.push(patience_for_a_late_packet(&mut rec, round * 10, at));
+        if patience[round as usize] >= Duration::from_millis(25) {
+            break;
+        }
+        let outcome = lose_wrongly(&mut rec, round * 10 + 2, at + Duration::from_millis(50));
+        assert!(outcome.falsely_lost >= 1);
+    }
+    assert!(patience[0] < Duration::from_millis(2), "{patience:?}");
+    assert!(patience.windows(2).all(|pair| pair[1] > pair[0]), "{patience:?}");
+    assert_eq!(
+        patience.last(),
+        Some(&(super::K_MAX_ACK_DELAY + super::K_GRANULARITY)),
+        "{patience:?}"
+    );
+
+    // A new path starts without that experience.
+    let at = t0 + Duration::from_secs(2);
+    rec.on_path_change(
+        super::cc::PathChangeKind::NewAddress,
+        Duration::from_millis(1),
+        super::MigrationPolicy::default(),
+        at,
+    );
+    assert!(patience_for_a_late_packet(&mut rec, 200, at) < Duration::from_millis(2));
+}
+
+#[test]
+fn a_real_loss_changes_no_patience_and_a_wrong_one_counts_once() {
+    let mut rec = Recovery::new(120_000, 1200);
+    rec.update_rtt(Duration::from_millis(1));
+    let t0 = Instant::now();
+    let before = patience_for_a_late_packet(&mut rec, 0, t0);
+    assert_eq!(rec.on_loss_detection_timeout(true, true, t0 + before).lost.len(), 1);
+    let at = t0 + Duration::from_millis(100);
+    assert_eq!(patience_for_a_late_packet(&mut rec, 2, at), before, "packet 0 never arrived");
+
+    let again = [(0, 4)];
+    let mut acknowledge = |ms| {
+        let now = at + Duration::from_millis(ms);
+        rec.on_ack_received(PacketSpace::Application, &again, Duration::ZERO, true, true, now)
+            .falsely_lost
+    };
+    assert_eq!([acknowledge(2), acknowledge(3)], [1, 0]);
+}
+
 #[test]
 fn rtt_sample_requires_ack_eliciting_and_new_largest() {
     let mut rec = Recovery::new(120_000, 1200);

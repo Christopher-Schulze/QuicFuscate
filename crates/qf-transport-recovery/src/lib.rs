@@ -144,6 +144,9 @@ impl PacketSpace {
 
 /// Maximum reordering in packets before packet-threshold loss (RFC 9002 sec. 6.1.1).
 pub const K_PACKET_THRESHOLD: u64 = 3;
+
+/// Lost packets that are remembered in case they arrive after all.
+const RECENTLY_LOST_MAX: usize = 256;
 /// Timer granularity floor for loss/PTO computations (RFC 9002 sec. 6.1.2, A.2).
 pub const K_GRANULARITY: Duration = Duration::from_millis(1);
 /// Default max_ack_delay when the peer does not advertise one (RFC 9000 sec. 18.2).
@@ -481,6 +484,8 @@ pub struct AckOutcome {
     pub acked_on_path: usize,
     /// Newly declared-lost `(pn, size)` pairs.
     pub lost: SmallVec<[(u64, usize); 8]>,
+    /// Packets that were declared lost before and arrived after all.
+    pub falsely_lost: usize,
     /// CRYPTO ranges `(offset, len)` acknowledged via their carrier packets.
     pub crypto_acked: Vec<(u64, u64)>,
     /// CRYPTO ranges `(offset, len)` to requeue for retransmission.
@@ -609,6 +614,10 @@ pub struct Recovery {
     lost_scratch: Vec<SentPacket>,
     /// Scratch for the lost packet-number prefix inside `detect_lost_packets`.
     lost_pn_scratch: Vec<u64>,
+    /// The latest 1-RTT packets that were declared lost, oldest first. An acknowledgement may still prove that wrong.
+    recently_lost: std::collections::VecDeque<u64>,
+    /// Time that this path needs to deliver or acknowledge late packets, learned from wrong losses.
+    reordering_delay: Duration,
     /// Sorted `sent_at` copy of the newly-acked set, built lazily only when the
     /// persistent-congestion gap probe runs. Turns the per-lost-packet
     /// `newly_acked.iter().any(...)` scan (O(lost x acked)) into a
@@ -678,6 +687,8 @@ impl Recovery {
             lost_scratch: Vec::new(),
             acked_times_scratch: Vec::new(),
             lost_pn_scratch: Vec::new(),
+            recently_lost: std::collections::VecDeque::new(),
+            reordering_delay: Duration::ZERO,
         }
     }
 
@@ -899,6 +910,7 @@ impl Recovery {
         let event = PathChangeEvent { kind, validation_rtt, congestion_window, probe_target, now };
 
         self.path_epoch = self.path_epoch.wrapping_add(1);
+        self.reordering_delay = Duration::ZERO;
         self.ssthresh =
             if kind == PathChangeKind::NewAddress { usize::MAX / 2 } else { probe_target };
         self.cc.on_path_change(event);
@@ -926,7 +938,7 @@ impl Recovery {
     /// RFC 9002 sec. 6.1.2 time threshold: `max(9/8 * max(SRTT, latest_rtt), kGranularity)`.
     fn loss_delay(&self) -> Duration {
         let base = self.rtt.max(self.latest_rtt.unwrap_or(Duration::ZERO));
-        ((base * 9) / 8).max(K_GRANULARITY)
+        ((base * 9) / 8).max(K_GRANULARITY).max(self.reordering_delay)
     }
 
     /// RFC 9002 sec. 7.6.1 persistent congestion duration.
@@ -1126,6 +1138,11 @@ impl Recovery {
                 .iter_prefix(largest_acked)
                 .find_map(|p| p.sent_at.checked_add(loss_delay).filter(|d| *d > now));
         }
+        if space == PacketSpace::Application {
+            self.recently_lost.extend(&lost_pns);
+            let surplus = self.recently_lost.len().saturating_sub(RECENTLY_LOST_MAX);
+            self.recently_lost.drain(..surplus);
+        }
         self.lost_pn_scratch = lost_pns;
     }
 
@@ -1152,6 +1169,20 @@ impl Recovery {
             space, ranges, self.bytes_in_flight, self.spaces[space.index()].sent.len());
         let largest_in_frame =
             ranges.iter().filter_map(|(_, end)| end.checked_sub(1)).max().unwrap_or(0);
+
+        if space == PacketSpace::Application && !self.recently_lost.is_empty() {
+            let before = self.recently_lost.len();
+            self.recently_lost
+                .retain(|pn| !ranges.iter().any(|(start, end)| (*start..*end).contains(pn)));
+            outcome.falsely_lost = before - self.recently_lost.len();
+            if outcome.falsely_lost > 0 {
+                // RFC 9002 section 6.1 allows a longer wait for paths that change the order. Releases up to 0.6.1
+                // acknowledge a late packet only after their ACK delay.
+                self.reordering_delay = (self.loss_delay() * 2)
+                    .min(K_MAX_ACK_DELAY + K_GRANULARITY)
+                    .max(self.reordering_delay);
+            }
+        }
 
         // 1. Newly acknowledged packets (bounded range walks). The scratch
         //    vector is reused across ACK frames so steady-state processing
@@ -1599,6 +1630,7 @@ impl Recovery {
         self.acked_scratch.clear();
         self.lost_scratch.clear();
         self.lost_pn_scratch.clear();
+        self.recently_lost.clear();
         self.acked_times_scratch.clear();
     }
 

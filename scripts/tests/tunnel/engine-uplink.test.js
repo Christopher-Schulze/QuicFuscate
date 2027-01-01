@@ -34,6 +34,8 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   expect((await vpn.metrics()).get("quicfuscate_rate_limited_total")).toBe(0);
   // Tells whether the kernel refused packets in the middle of a batch, which would explain a changed order.
   const counters = parseMetrics(await server.probe("http", { url: "http://127.0.0.1:9898/telemetry" }));
+  const lost = ["lost", "falsely_lost"].map((name) => counters.get(`quicfuscate_quic_packets_${name}_total`));
+  console.log(`packets that the server called lost: ${lost[0]}, of them wrongly: ${lost[1]}`);
   await Bun.sleep(300);
   console.log(`missed wakeups of the engine: ${/missed (\d+)(?![^]*missed)/.exec(engine.output)?.[1] ?? 0}`);
   console.log(`overtaken packets: engine ${/overtaken (\d+)(?![^]*overtaken)/.exec(engine.output)?.[1] ?? 0}, server ${counters.get("quicfuscate_io_uring_overtaken_total")}`);

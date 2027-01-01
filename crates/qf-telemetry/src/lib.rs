@@ -55,6 +55,10 @@ pub static QUIC_HANDSHAKE_AES256_KEY_INSTALLS: Counter = Counter::new();
 pub static QUIC_ONE_RTT_AES128_KEY_INSTALLS: Counter = Counter::new();
 /// rustls 1-RTT key installs negotiated as TLS_AES_256_GCM_SHA384.
 pub static QUIC_ONE_RTT_AES256_KEY_INSTALLS: Counter = Counter::new();
+/// 1-RTT packets that were declared lost.
+pub static QUIC_PACKETS_LOST: Counter = Counter::new();
+/// Packets that were declared lost and arrived after all. Each of them slowed the sender down for nothing.
+pub static QUIC_PACKETS_FALSELY_LOST: Counter = Counter::new();
 /// Key updates that this side started because a key was used often enough.
 pub static QUIC_KEY_UPDATES_STARTED: Counter = Counter::new();
 /// Keys that protected more packets than AES-GCM allows, because the peer is too old

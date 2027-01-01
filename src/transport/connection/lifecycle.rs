@@ -920,6 +920,7 @@ impl Connection {
             self.stats.lost = self.stats.lost.saturating_add(1);
             self.stats.lost_bytes = self.stats.lost_bytes.saturating_add(*sz as u64);
             if *space == recovery::PacketSpace::Application {
+                crate::telemetry::QUIC_PACKETS_LOST.inc();
                 self.zero_rtt_sent_pns.remove(pn);
                 self.lose_stream_transmission_packet(*pn);
                 self.restore_lost_control_frames(*pn);
@@ -989,6 +990,10 @@ impl Connection {
                 self.fail_crypto_stream(error);
                 return;
             }
+        }
+        if space == recovery::PacketSpace::Application {
+            crate::telemetry::QUIC_PACKETS_LOST.inc_by(outcome.lost.len() as u64);
+            crate::telemetry::QUIC_PACKETS_FALSELY_LOST.inc_by(outcome.falsely_lost as u64);
         }
         let mut above_floor_acked = false;
         let acked_packet_count = outcome.acked_on_path as u64;

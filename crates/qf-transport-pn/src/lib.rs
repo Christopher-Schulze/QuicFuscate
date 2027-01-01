@@ -33,6 +33,8 @@ pub mod pnspace {
         /// Deadline for acknowledging the first unacknowledged ack-eliciting
         /// packet when the packet-count threshold is not reached.
         ack_deadline: Option<Instant>,
+        /// The newest packet came late or showed that another one is missing.
+        is_out_of_order: bool,
     }
 
     impl Default for PktNumSpace {
@@ -60,6 +62,7 @@ pub mod pnspace {
                 last_recv_time: None,
                 recvd_since_ack: 0,
                 ack_deadline: None,
+                is_out_of_order: false,
             }
         }
 
@@ -97,6 +100,13 @@ pub mod pnspace {
                     self.ack_ranges.remove_until(oldest.end - 1);
                 }
             }
+
+            // RFC 9000 section 13.2.1: a packet that comes late, or one behind a gap, is acknowledged at once. Otherwise
+            // the sender waits for the ACK delay and takes the late one for lost. A gap counts from the second packet
+            // behind it, because neighbors often only changed places, and a stealthy sender swaps them on purpose.
+            let first = self.ack_ranges.iter().next().map_or(pn, |range| range.start);
+            let has_gap = pn >= first + 2 && !self.contains(pn - 2);
+            self.is_out_of_order = self.largest_recv.is_some_and(|largest| pn < largest) || has_gap;
 
             // Track largest received PN
             self.largest_recv = Some(self.largest_recv.map(|l| l.max(pn)).unwrap_or(pn));
@@ -227,7 +237,8 @@ pub mod pnspace {
                         >= Duration::from_millis(max_ack_delay_ms)
                 })
                 .unwrap_or(true);
-            if self.recvd_since_ack >= ack_threshold.max(1) || overdue {
+            let is_out_of_order = std::mem::take(&mut self.is_out_of_order);
+            if self.recvd_since_ack >= ack_threshold.max(1) || overdue || is_out_of_order {
                 self.ack_elicited = true;
             }
         }
@@ -1117,6 +1128,43 @@ mod tests {
         assert!(pns.on_packet_recv(3));
         pns.note_ack_eliciting(25, 2);
         assert!(pns.has_pending_ack());
+    }
+
+    #[test]
+    fn a_late_packet_and_a_real_gap_are_acknowledged_at_once() {
+        let arrivals = |order: &[u64]| {
+            let mut pns = PktNumSpace::new();
+            let acknowledged = |pns: &mut PktNumSpace, pn| {
+                assert!(pns.on_packet_recv(pn));
+                // Far from the threshold and the delay.
+                pns.note_ack_eliciting(10_000, 100);
+                pns.take_ack(3).is_some()
+            };
+            // The very first one is always acknowledged.
+            assert!(acknowledged(&mut pns, 10));
+            order.iter().map(|&pn| acknowledged(&mut pns, pn)).collect::<Vec<_>>()
+        };
+        assert_eq!(arrivals(&[11, 12, 13, 14]), [false; 4], "nothing is out of order");
+        // Swapped neighbors: only the later one of them is urgent.
+        assert_eq!(arrivals(&[12, 11, 13, 15, 14, 16]), [false, true, false, false, true, false]);
+        // 12 is lost: the second packet behind it tells, and after that nothing is new.
+        assert_eq!(arrivals(&[11, 13, 14, 15, 16]), [false, false, true, false, false]);
+        assert_eq!(arrivals(&[11, 15]), [false, true], "a longer gap needs no second packet");
+        assert_eq!(arrivals(&[9, 11]), [true, false], "older than the first one");
+    }
+
+    #[test]
+    fn a_late_packet_that_asks_for_nothing_leaves_the_next_one_alone() {
+        let mut pns = PktNumSpace::new();
+        for pn in [1, 3, 2] {
+            assert!(pns.on_packet_recv(pn));
+        }
+        assert!(!pns.has_pending_ack(), "ACK-only packets never cause an ACK");
+        pns.note_ack_eliciting(10_000, 100);
+        pns.take_ack(3);
+        assert!(pns.on_packet_recv(4));
+        pns.note_ack_eliciting(10_000, 100);
+        assert!(!pns.has_pending_ack());
     }
 
     #[test]
