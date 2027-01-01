@@ -1720,8 +1720,9 @@ The rotation worker belongs to `StealthRuntimeOwner`. It needs a running Tokio r
 - The standalone client and the desktop app apply it when they open the socket, for the persona of the first hop.
 - Linux, macOS and Windows support both options. A test on each system reads the values back from the kernel.
 - An unsupported option keeps the OS default, logs one warning per process and never breaks the connection.
-- The IPv4 ID field is not controlled.
-- The table follows known OS defaults. No packet capture confirms it.
+- Captures on Linux confirm the table for both data paths over IPv4 and for the engine over IPv6, with every persona OS. The same captures show traffic class 0 and one source port per connection. They prove what leaves our host, not that a real system of that kind sends the same.
+- The IPv4 ID field is not controlled. Linux counts it up by one for each packet of the connection, whatever the persona is.
+- Not captured yet: macOS and Windows hosts, and the socket after a port migration.
 
 ### Inner Network Fingerprint Normalization
 

@@ -17,10 +17,10 @@
 //!   family QUIC stacks enable PMTUD and emit DF=1 on IPv4; Apple's iOS
 //!   stack does not set DF on UDP datagrams and iOS browsers do not run a
 //!   native QUIC client, so the iOS persona keeps DF=0.
-//! - IPv4 ID is not socket-controllable on Linux/macOS; when DF=1 is set the
-//!   kernels emit ID=0 anyway, which matches QUIC captures. Recorded gap:
-//!   per-packet ID increment policy (Windows emits a global incrementing ID)
-//!   cannot be shaped without raw sockets — a documented non-goal.
+//! - IPv4 ID is not socket-controllable. Linux counts it up by one per packet
+//!   of a connected socket, also with DF (`outer-header.test.js`). That is what
+//!   a browser on Linux or Android shows too; other personas may differ there,
+//!   and only raw sockets could change it - a documented non-goal.
 //! - IPv6 carries no DF flag and no ID; only the hop limit is shaped.
 
 use super::{OsFingerprintProfile, OsProfile};

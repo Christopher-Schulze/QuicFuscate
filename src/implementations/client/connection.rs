@@ -73,18 +73,9 @@ impl ClientConnection {
         // Record connection attempt
         crate::instrumentation::global().client.connection_attempt();
 
-        let local_addr: SocketAddr = if config.connection.local.is_empty() {
-            SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
-        } else {
-            config.connection.local.parse().map_err(|e| {
-                crate::instrumentation::global().client.connection_failure();
-                EngineError::Config(format!("Invalid local address: {}", e))
-            })?
-        };
-
         let migrated_topology = legacy_circuit_config(config);
         let topology = config.circuit.as_ref().or(migrated_topology.as_ref());
-        let (data_plane, remote_addr) = if let Some(topology) = topology {
+        let (data_plane, remote_addr, local_addr) = if let Some(topology) = topology {
             topology
                 .validate(config.transport.mtu.min(config.transport.max_udp_payload))
                 .map_err(|error| EngineError::Config(error.to_string()))?;
@@ -93,6 +84,7 @@ impl ClientConnection {
                 EngineError::Config("validated circuit has no entry hop".to_string())
             })?;
             let entry_addr = configured_hop_endpoint(entry_hop, 0)?;
+            let local_addr = physical_local_addr(config, entry_addr)?;
             let outer_payload = config.transport.mtu.min(config.transport.max_udp_payload);
             let entry = Self::build_configured_circuit_hop(
                 config,
@@ -135,9 +127,14 @@ impl ClientConnection {
                     }) as HopFactory
                 })
                 .collect::<std::collections::VecDeque<_>>();
-            (ClientDataPlane::circuit(topology.clone(), entry, pending_hops)?, entry_addr)
+            (
+                ClientDataPlane::circuit(topology.clone(), entry, pending_hops)?,
+                entry_addr,
+                local_addr,
+            )
         } else {
             let remote_addr = resolve_endpoint(&config.connection.remote)?;
+            let local_addr = physical_local_addr(config, remote_addr)?;
             let sni = derive_sni(&config.connection.sni, remote_addr);
             let qkey_token =
                 config.connection.qkey_token.clone().filter(|token| !token.trim().is_empty());
@@ -176,7 +173,7 @@ impl ClientConnection {
                 // customer) and is never applied here (TODO-1064).
                 None,
             )?;
-            (ClientDataPlane::single(connection), remote_addr)
+            (ClientDataPlane::single(connection), remote_addr, local_addr)
         };
 
         // Record success
@@ -264,13 +261,7 @@ impl ClientConnection {
         hop_payload: u16,
     ) -> Result<QuicFuscateConnection, EngineError> {
         let remote_addr = configured_hop_endpoint(hop, index)?;
-        let local_addr = if index == 0 {
-            physical_local_addr
-        } else if remote_addr.is_ipv4() {
-            SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
-        } else {
-            SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
-        };
+        let local_addr = if index == 0 { physical_local_addr } else { any_local_addr(remote_addr) };
         let token = match hop.qkey_token.clone() {
             Some(token) => Some(token),
             None => resolve_qkey_token_reference(&hop.qkey_token_ref)?,
@@ -781,6 +772,29 @@ fn resolve_endpoint(authority: &str) -> Result<SocketAddr, EngineError> {
         .ok_or_else(|| EngineError::Config(format!("endpoint resolved to no address: {authority}")))
 }
 
+/// Any port on any address of the family of `remote`.
+fn any_local_addr(remote: SocketAddr) -> SocketAddr {
+    if remote.is_ipv4() {
+        SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
+    } else {
+        SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
+    }
+}
+
+/// Where the UDP socket to `remote` is bound: the configured address, or any of the same family.
+fn physical_local_addr(
+    config: &EngineConfig,
+    remote: SocketAddr,
+) -> Result<SocketAddr, EngineError> {
+    if config.connection.local.is_empty() {
+        return Ok(any_local_addr(remote));
+    }
+    config.connection.local.parse().map_err(|error| {
+        crate::instrumentation::global().client.connection_failure();
+        EngineError::Config(format!("Invalid local address: {error}"))
+    })
+}
+
 fn configured_hop_endpoint(
     hop: &qf_engine_types::HopConfig,
     index: usize,
@@ -1189,6 +1203,20 @@ mod tests {
         )
         .expect("hop projection");
         assert!(!hop.enable_http3_masquerading);
+    }
+
+    #[test]
+    fn the_socket_has_the_family_of_the_server_unless_an_address_is_configured() {
+        let mut config = EngineConfig::default();
+        let local = |config: &EngineConfig, remote: &str| {
+            physical_local_addr(config, remote.parse().unwrap()).map(|address| address.to_string())
+        };
+        assert_eq!(local(&config, "192.0.2.1:4433").unwrap(), "0.0.0.0:0");
+        assert_eq!(local(&config, "[2001:db8::1]:4433").unwrap(), "[::]:0");
+        config.connection.local = "[2001:db8::2]:7000".to_string();
+        assert_eq!(local(&config, "[2001:db8::1]:4433").unwrap(), "[2001:db8::2]:7000");
+        config.connection.local = "nowhere".to_string();
+        assert!(local(&config, "192.0.2.1:4433").is_err());
     }
 
     #[test]
