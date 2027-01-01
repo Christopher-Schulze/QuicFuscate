@@ -45,8 +45,8 @@ export async function measure(command, options = {}) {
   const members = new Set([child.pid]);
   let peakBytes = 0;
   let samples = 0;
-  /** @type {ReturnType<typeof setTimeout>} */
-  let timer;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer = undefined;
   const sample = () => {
     const begin = performance.now();
     peakBytes = Math.max(peakBytes, treeMemory(processTable(), members));
