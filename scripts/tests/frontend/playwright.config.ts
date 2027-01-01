@@ -20,8 +20,6 @@ export default defineConfig({
   use: {
     baseURL: origin,
     channel: "chromium",
-    // Every test loads the interface anew. Compiling it a second time for speed never pays off within a second.
-    launchOptions: { args: ["--js-flags=--liftoff-only"] },
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },

@@ -3478,6 +3478,7 @@ bun scripts/qf.js help
 | Housekeeping | `clean` | frees disk space only when it is low and no build runs |
 
 - Exit code 1 means a check failed, 2 means wrong usage.
+- `test changed-library [BASE_SHA]` runs the library tests of the product, of every changed crate and of each crate that depends on one.
 - `test integration <target>...` resolves the named targets from Cargo metadata. `test changed-integrations [BASE_SHA]` selects integrations alone. Shared inputs or missing Git history widen selection. Archives without Git require an explicit target or group. The workspace run adds the SIMD self-check under its own feature set.
 - On a developer machine, heavy commands share one lock (`~/.cache/heavy-build.lock`). Ordinary work runs at reduced priority on macOS and Linux. Benchmark measurement keeps the lock and drops the build and harness limits. CI supplies its own limits.
 - `QF_RESOURCE_USAGE=1` prints one JSON record on stderr per heavy child. Elapsed time is in milliseconds, user and system CPU time in microseconds. `maxRssNative` is Bun's native high-water mark for that child. It cannot establish simultaneous process-tree memory use.
@@ -3496,7 +3497,7 @@ The tunnel suite (`bun scripts/qf.js test tunnel`) runs real server and client p
 
 | Workflow | Trigger | Content |
 |---|---|---|
-| `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, library tests and affected integrations, and both interfaces with their browser tests, only when their inputs changed since the last green run |
+| `ci.yml` | push and pull request to `main` | tooling and docs checks on every push. Rust format, Clippy, the library tests of the product, of every changed crate and of what builds on it, and the affected integrations, and both interfaces with their browser tests, only when their inputs changed since the last green run |
 | `full.yml` | manual, and before every release | all workspace tests with the io_uring suites, all-features lint and tests, a real Linux tunnel, Windows, browser tests of the release interfaces with their sizes, the admin interface on a real server, dependency and capture checks. On request, a job that a green run has already shown for the same inputs is left out, and so is what the push run of the same commit has shown. `-f lanes="windows"` runs single jobs, `-f tunnel="fec routes"` single tunnel tests. Before a release everything runs again with the programs as they ship. Everything that needs macOS runs in one job, only before a release or with the input `macos` |
 | `clippy-matrix.yml` | manual | Clippy over feature combinations |
 | `fuzz-scheduled.yml` | manual | all fuzz targets |

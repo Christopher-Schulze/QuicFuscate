@@ -76,12 +76,16 @@ export function changedPaths(root, base) {
 /** @typedef {{name: string, path: string, "required-features"?: string[]}} Integration */
 
 /** Read the root package only. No dependency resolution or network access.
- * @typedef {{name:string, id:string, features: Record<string,string[]>, targets: {name:string, kind:string[], src_path:string, "required-features"?:string[]}[]}} CargoPackage
+ * @typedef {{name:string, id:string, dependencies: {name: string, path?: string}[], features: Record<string,string[]>, targets: {name:string, kind:string[], src_path:string, "required-features"?:string[]}[]}} CargoPackage
  */
-function integrationInventory() {
+function workspacePackages() {
   const result = Bun.spawnSync(["cargo", "metadata", "--frozen", "--no-deps", "--format-version", "1"], { cwd: REPO_ROOT });
   if (result.exitCode !== 0) throw new CheckFailure([`Cargo metadata failed: ${result.stderr}`]);
-  const { packages } = /** @type {{packages: CargoPackage[]}} */ (JSON.parse(result.stdout.toString()));
+  return /** @type {{packages: CargoPackage[]}} */ (JSON.parse(result.stdout.toString())).packages;
+}
+
+function integrationInventory() {
+  const packages = workspacePackages();
   const product = packages.find(({ name }) => name === PRODUCT);
   if (!product) throw new CheckFailure([`missing Cargo package: ${PRODUCT}`]);
   const tests = product.targets.filter(({ kind }) => kind.includes("test")).map((target) => ({
@@ -92,6 +96,29 @@ function integrationInventory() {
     throw new CheckFailure([`${SIMD} must require simd-selfcheck, which never ships`]);
   }
   return { product, tests };
+}
+
+/**
+ * The packages whose library tests can come out differently: the product, every changed leaf crate and every crate that
+ * depends on one. Shared inputs and an unknown crate select all, as does `null`.
+ * @param {string[] | null} paths @param {Pick<CargoPackage, "name" | "dependencies">[]} packages
+ */
+export function affectedLibraries(paths, packages) {
+  const all = packages.map(({ name }) => name);
+  if (!paths || paths.some((path) => SHARED.test(path))) return all;
+  const changed = new Set([PRODUCT]);
+  for (const path of paths) {
+    const crate = /^crates\/([^/]+)\//.exec(path)?.[1];
+    // The sample configurations are read by the crate that owns their types.
+    if (crate) changed.add(crate);
+    else if (path.startsWith("config/")) changed.add("qf-engine-types");
+  }
+  if ([...changed].some((name) => !all.includes(name))) return all;
+  for (let size = 0; size !== changed.size;) {
+    size = changed.size;
+    for (const { name, dependencies } of packages) if (dependencies.some((each) => each.path && changed.has(each.name))) changed.add(name);
+  }
+  return all.filter((name) => changed.has(name));
 }
 
 /** Unknown helpers, removed paths and shared inputs widen to the complete integration set.
@@ -250,6 +277,16 @@ export async function runRustTests(args) {
     if (paths === null) console.warn("Base unavailable: selecting all Rust integration targets");
     return runAffectedIntegrations(paths);
   }
+  if (scope === "changed-library") {
+    if (filters.length > 1) throw new UsageError("Usage: bun scripts/qf.js test changed-library [BASE_SHA]");
+    const paths = changedPaths(REPO_ROOT, filters[0] ?? (process.env.CI ? "" : undefined));
+    const packages = workspacePackages();
+    const selected = affectedLibraries(paths, packages);
+    console.log(selected.length === packages.length ? "Library tests of every package" : `Library tests of: ${selected.join(", ")}`);
+    await runHeavy(["cargo", "test", "--locked", ...(selected.length === packages.length ? ["--workspace"] : selected.flatMap((name) => ["-p", name])), "--lib", "--features", "rust-tests"]);
+    if (!paths || affectsInterface(paths)) await runHeavy(INTERFACE_TESTS);
+    return;
+  }
   if (scope === "windows") {
     if (filters.length > 0) throw new UsageError("test windows takes no filter");
     if (process.platform !== "win32") throw new CheckFailure(["test windows needs a Windows machine: it tests real sockets and the way without a TUN descriptor"]);
@@ -276,7 +313,7 @@ export async function runRustTests(args) {
     if (!/^test result: ok\. [1-9]\d* passed;/m.test(output)) throw new CheckFailure([`${scope}: no library tests passed for ${filters.join(" ")}. For an integration use test integration <target>.`]);
     return;
   }
-  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | remainder | interface | desktop | windows | all-features | integration <target>... | changed-integrations [BASE_SHA] | <package> [filter...]]");
+  if (scope) throw new UsageError("Usage: bun scripts/qf.js test [all | library | workspace | remainder | interface | desktop | windows | all-features | integration <target>... | changed-library [BASE_SHA] | changed-integrations [BASE_SHA] | <package> [filter...]]");
 
   const paths = changedPaths(REPO_ROOT);
   if (paths === null) {

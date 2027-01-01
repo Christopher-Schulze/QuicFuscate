@@ -444,7 +444,7 @@ FEC mode mapping note:
 
 Every push and pull request to `main` runs short Linux jobs (`.github/workflows/ci.yml`). The Rust and frontend jobs run only when their inputs changed since the last green run:
 - Tooling, always: types, versions, paths, source rules and documentation
-- Rust: format, strict Clippy and all library tests
+- Rust: format, strict Clippy and the tests of the product, of every changed crate and of what builds on it
 - Interfaces: both built and tested in the browser
 
 `.github/workflows/full.yml` runs everything else: all features, macOS, real VPN tunnels in network namespaces, the installed systemd service, `io_uring`, the desktop host, browser tests and bundle sizes. It starts on request, and every release needs it to pass. The macOS part runs only before a release or when it is selected (`gh workflow run full.yml -f macos=true`).

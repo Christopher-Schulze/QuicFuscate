@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireHeavyLock } from "./heavy.js";
-import { REPO_ROOT } from "./repo.js";
-import { affectedIntegrations, affectedPackages, affectsInterface, changedPaths, includedFeatures, integrationGroups, verifyTestOutput } from "./rust.js";
+import { gitPaths, REPO_ROOT } from "./repo.js";
+import { affectedIntegrations, affectedLibraries, affectedPackages, affectsInterface, changedPaths, includedFeatures, integrationGroups, verifyTestOutput } from "./rust.js";
 
 const manifest = /** @type {{test: import("./rust.js").Integration[], features: Record<string, string[]>}} */ (
   Bun.TOML.parse(readFileSync(join(REPO_ROOT, "Cargo.toml"), "utf8"))
@@ -23,6 +23,31 @@ test("maps changes to the packages that own them", () => {
 
 test("the interface is tested when it or its messages change", () => {
   expect(["apps/dioxus/desktop/src/main.rs", "crates/qf-ui-contracts/src/desktop.rs", "crates/qf-fec/src/lib.rs"].map((path) => affectsInterface([path]))).toEqual([true, true, false]);
+});
+
+test("library tests run for the product, the changed crates and everything that builds on them", () => {
+  const packages = ["quicfuscate", ...readdirSync(join(REPO_ROOT, "crates"))].map((name) => {
+    const path = name === "quicfuscate" ? "Cargo.toml" : `crates/${name}/Cargo.toml`;
+    const { dependencies = {}, "dev-dependencies": development = {} } = /** @type {Record<string, Record<string, unknown>>} */ (Bun.TOML.parse(readFileSync(join(REPO_ROOT, path), "utf8")));
+    return { name, dependencies: Object.keys({ ...dependencies, ...development }).map((each) => ({ name: each, path: each })) };
+  });
+  const all = packages.map(({ name }) => name);
+  expect(affectedLibraries(["src/core.rs", "scripts/tooling/rust.js", "docs/MAP.md"], packages)).toEqual(["quicfuscate"]);
+  expect(affectedLibraries(["config/quicfuscate.toml"], packages)).toContain("qf-engine-types");
+  const common = affectedLibraries(["crates/qf-common/src/lib.rs"], packages);
+  expect(common).toContain("quicfuscate");
+  expect(common).toContain("qf-common");
+  // Directly and through another crate.
+  for (const { name, dependencies } of packages) if (dependencies.some((each) => common.includes(each.name))) expect(common).toContain(name);
+  expect(common.length).toBeGreaterThan(5);
+  for (const paths of [null, ["Cargo.lock"], ["rust-toolchain.toml"], ["crates/removed/src/lib.rs"]]) expect(affectedLibraries(paths, packages)).toEqual(all);
+});
+
+test("no leaf crate reads a file outside its folder except the sample configurations", () => {
+  const outside = gitPaths(REPO_ROOT, ["ls-files", "crates"]).filter((path) => path.endsWith(".rs")).flatMap((path) =>
+    [...readFileSync(join(REPO_ROOT, path), "utf8").matchAll(/"((?:\.\.\/){2,}[^"]*)"/g)].map(([, target]) => `${path} ${target}`));
+  expect(outside.length).toBeGreaterThan(0);
+  expect(outside.filter((each) => !/^crates\/qf-engine-types\/\S+ \.\.\/\.\.\/config(?:\/|$)/.test(each))).toEqual([]);
 });
 
 test("direct integration changes select Cargo targets by path, without library or binary harnesses", () => {

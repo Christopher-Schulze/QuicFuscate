@@ -84,17 +84,14 @@ jobs:
       - name: Keep the build of unchanged files
         run: bun scripts/qf.js ci sources restore
 
-      - name: Format, Clippy and library tests
-        run: |
-          bun scripts/qf.js lint
-          bun scripts/qf.js test library
-
-      - name: Test affected Rust integrations
+      - name: Format, Clippy and the affected tests
         env:
-          # The last green commit. An empty value selects every integration.
+          # The last green commit. An empty value selects every test.
           BASE_SHA: ${{ needs.tooling.outputs.base }}
         run: |
           [ -z "$BASE_SHA" ] || git fetch -q --no-tags --depth=1 origin "$BASE_SHA"
+          bun scripts/qf.js lint
+          bun scripts/qf.js test changed-library "$BASE_SHA"
           bun scripts/qf.js test changed-integrations "$BASE_SHA"
 
       - name: Record the files of this build for the cache
