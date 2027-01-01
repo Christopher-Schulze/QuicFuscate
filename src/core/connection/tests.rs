@@ -1386,6 +1386,37 @@ fn next_send_deadline_includes_full_padding_cadence() {
     assert_eq!(connection.next_send_deadline(), Some(traffic_deadline));
 }
 
+/// The peer builds on an ACK within the promised delay. Without this deadline the event loops slept
+/// on, and a sender with a small window stood still until something else woke them.
+#[test]
+fn a_lone_packet_wakes_the_sender_for_its_ack() {
+    let mut pair = crate::transport::connection::bench_paired_1rtt_connections();
+    let ping = crate::transport::Frame::Ping { mtu_probe: None };
+    let mut packet = [0u8; 2048];
+    let mut arrive = |connection: &mut QuicFuscateConnection| {
+        let length = pair.server.send_test_short_frame(&mut packet, &ping).expect("ping");
+        let info = crate::transport::RecvInfo {
+            from: pair.recv_info.to,
+            to: pair.recv_info.from,
+            ecn: None,
+        };
+        connection.conn.recv(&mut packet[..length], &info).expect("arrival");
+    };
+    let mut connection = test_connection();
+    *connection.conn = pair.client;
+    let mut out = [0u8; 2048];
+    arrive(&mut connection);
+    connection.conn.send(&mut out).expect("the first ACK goes out at once");
+    assert_eq!(connection.conn.ack_deadline(), None);
+
+    let arrived = Instant::now();
+    arrive(&mut connection);
+    assert!(!connection.conn.has_pending_application_ack(), "one packet is no reason to hurry");
+    let deadline = connection.next_send_deadline().expect("a deadline");
+    assert!(deadline >= arrived + Duration::from_millis(25));
+    assert!(deadline <= Instant::now() + Duration::from_millis(25));
+}
+
 #[test]
 fn next_send_deadline_includes_tls_handshake_readiness() {
     let mut connection = test_connection();

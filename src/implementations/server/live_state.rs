@@ -1181,10 +1181,13 @@ impl LiveServerState {
                 }
                 if log_client_stats {
                     log::info!(
-                        "client {} stats: RTT {:.0} ms, Loss {:.2}%",
+                        "client {} stats: RTT {:.2} ms, Loss {:.2}%, {} of {} bytes in flight, {} datagrams queued",
                         addr,
                         conn.rtt_ms(),
-                        conn.loss_rate() * 100.0
+                        conn.loss_rate() * 100.0,
+                        conn.conn.bytes_in_flight(),
+                        conn.conn.cwnd(),
+                        conn.conn.dgram_send_queue_len()
                     );
                 }
                 // Only drive the idle timeout when the connection has actually been

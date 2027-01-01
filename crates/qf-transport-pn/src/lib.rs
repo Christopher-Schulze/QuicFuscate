@@ -135,6 +135,11 @@ pub mod pnspace {
             self.ack_elicited || self.ack_deadline.is_some_and(|deadline| now >= deadline)
         }
 
+        /// Latest time for the ACK of what has arrived so far. Nothing else wakes the sender for it.
+        pub fn ack_deadline(&self) -> Option<Instant> {
+            self.ack_deadline
+        }
+
         /// Takes an ACK decision and returns (ack_delay, ranges)
         #[inline(always)]
         pub fn take_ack(&mut self, ack_delay_exponent: u64) -> Option<(u64, AckRanges)> {

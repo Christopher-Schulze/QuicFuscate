@@ -1147,6 +1147,11 @@ impl Connection {
         self.pkt_spaces[2].has_pending_ack_at(self.clock.now())
     }
 
+    /// Latest time for the next 1-RTT ACK. A lone packet waits for it, and the peer counts on it.
+    pub(crate) fn ack_deadline(&self) -> Option<Instant> {
+        self.pkt_spaces[2].ack_deadline()
+    }
+
     /// Returns the armed traffic-analysis deadline after 1-RTT establishment.
     pub fn traffic_analysis_deadline(&self) -> Option<Instant> {
         if !self.is_established() {

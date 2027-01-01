@@ -46,6 +46,7 @@ impl QuicFuscateConnection {
         [
             self.next_outbound_release_deadline(),
             self.conn.recovery_deadline(),
+            self.conn.ack_deadline(),
             self.conn.traffic_analysis_deadline(),
             self.conn.handshake_send_ready_at(),
             self.maybenot.as_ref().and_then(|rt| rt.next_deadline()),

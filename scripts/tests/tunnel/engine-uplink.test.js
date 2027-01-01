@@ -24,7 +24,14 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   await Promise.all([client.serve([CLIENT]), server.serve([SERVER])]);
   const transfer = async (/** @type {typeof client} */ from, /** @type {string} */ to) => {
     let seconds = 0;
-    for (let run = 0; run < 3; run++) seconds += (await from.tcp(to, 10_000_000, 60_000)).seconds;
+    for (let run = 0; run < 3; run++) {
+      // A transfer that stands still says where it does while it lasts.
+      const slow = setTimeout(async () => {
+        const { output } = await from.run(["ss", "-tino", "dst", to], { allowFailure: true });
+        console.log(`slow transfer to ${to}\n${output}${vpn.process.output.split("\n").filter((line) => line.includes("stats: RTT")).slice(-3).join("\n")}`);
+      }, 3_500);
+      seconds += (await from.tcp(to, 10_000_000, 60_000).finally(() => clearTimeout(slow))).seconds;
+    }
     return { seconds };
   };
   const [up, down] = [await transfer(client, SERVER), await transfer(server, CLIENT)];
