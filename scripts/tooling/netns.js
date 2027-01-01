@@ -832,7 +832,11 @@ export async function runTunnelTests(args) {
   }
   const files = (args.length > 0 ? args : names).map((name) => join(TESTS, `${name}.test.js`));
   // Named tests are being worked on, so the first failure is all that matters. The whole suite shows every failure.
-  await runHeavy([process.execPath, "test", "--timeout", "150000", ...(args.length > 0 ? ["--bail"] : []), ...files], { env: { QF_BINARY: binary } });
+  // A repeated test looks for something that happens now and then, and then every result counts.
+  const repeat = Number(process.env.QF_REPEAT ?? 1);
+  if (!Number.isInteger(repeat) || repeat < 1) throw new UsageError("QF_REPEAT must be a positive number");
+  const mode = repeat > 1 ? [`--rerun-each=${repeat}`] : args.length > 0 ? ["--bail"] : [];
+  await runHeavy([process.execPath, "test", "--timeout", "150000", ...mode, ...files], { env: { QF_BINARY: binary } });
 }
 
 if (import.meta.main) {

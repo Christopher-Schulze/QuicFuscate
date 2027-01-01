@@ -8,11 +8,25 @@ on:
         description: Also run everything that needs a Mac
         type: boolean
         default: false
+      tunnel:
+        description: Run only these tunnel tests, for example "engine-uplink fec"
+        type: string
+        default: ""
+      repeat:
+        description: How often each of them runs
+        type: number
+        default: 1
   workflow_call:
     inputs:
       macos:
         type: boolean
         default: true
+      tunnel:
+        type: string
+        default: ""
+      repeat:
+        type: number
+        default: 1
 
 permissions:
   contents: read
@@ -23,6 +37,7 @@ env:
 
 jobs:
   outside-state:
+    if: ${{ inputs.tunnel == '' }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
@@ -40,6 +55,7 @@ jobs:
           bun scripts/qf.js check source --ages
 
   full-tests:
+    if: ${{ inputs.tunnel == '' }}
     timeout-minutes: 90
     runs-on: ubuntu-latest
     steps:
@@ -80,7 +96,7 @@ jobs:
   # Everything that needs a Mac, on one machine. Separate jobs each waited up to 15 minutes for a runner.
   # Developers run this on their own Mac, so it runs here only before a release or when it is asked for.
   macos:
-    if: ${{ inputs.macos }}
+    if: ${{ inputs.tunnel == '' && (inputs.macos) }}
     timeout-minutes: 50
     runs-on: macos-latest
     env:
@@ -181,12 +197,18 @@ jobs:
 
       # A runner is thrown away, so the installer may change it.
       - name: Install, update and remove the server
+        if: ${{ inputs.tunnel == '' }}
         run: sudo env "PATH=$PATH" CI=true QF_DISPOSABLE_HOST=1 QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test installer
 
       - name: Test the tunnel
-        run: sudo env "PATH=$PATH" CI=true QF_MEASURE=1 QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel
+        env:
+          TESTS: ${{ inputs.tunnel }}
+          REPEAT: ${{ inputs.repeat }}
+        # Unquoted on purpose: every word names one test.
+        run: sudo env "PATH=$PATH" CI=true QF_MEASURE=1 QF_REPEAT="$REPEAT" QF_BINARY="$PWD/target/release/quicfuscate" bun scripts/qf.js test tunnel $TESTS
 
   windows:
+    if: ${{ inputs.tunnel == '' }}
     timeout-minutes: 45
     runs-on: windows-latest
     env:
@@ -225,6 +247,7 @@ jobs:
 
   # Chromium behaves the same on Linux, where machines are plentiful. The size check uses the builds of these tests.
   frontend:
+    if: ${{ inputs.tunnel == '' }}
     timeout-minutes: 40
     # The pinned Playwright has no Chromium for Ubuntu 26.04.
     runs-on: ubuntu-24.04
