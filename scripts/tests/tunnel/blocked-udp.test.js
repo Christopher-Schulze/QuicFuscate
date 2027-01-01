@@ -123,3 +123,34 @@ test("a server that answers is never avoided, and a relay that fails ends the at
   expect(alone.output).toContain("No answer from the server");
   expect(await client.hostState()).toEqual(before);
 }), 120_000);
+
+test("a server without a route is reached through the relay, one that falls silent after the handshake is not", () => withNetwork(async (net) => {
+  const { client, exit, gate, vpn, connect, censor } = await network(net);
+  await exit.serve([EXIT.v4], "192.0.2.53");
+  for (const kind of ["unreachable", "blackhole", "prohibit"]) {
+    await client.run(["ip", "route", "add", kind, SERVER]);
+    const before = await client.hostState();
+    const owned = connect(SERVER_NAME, false);
+    await net.tunnelReady(client, [`${TUNNEL.v4}.2/24`, `${TUNNEL.v6}:2/64`], [EXIT.v4], [owned, gate.process, vpn.process], 40_000);
+    expect(owned.output.split(DETOUR).length - 1).toBe(1);
+    expect((await client.ping(EXIT.v4, 5)).loss).toBe(0);
+    await owned.stop();
+    expect(await client.hostState()).toEqual(before);
+    await client.run(["ip", "route", "del", kind, SERVER]);
+  }
+
+  // Enough for the handshake, too little for an address. The server has answered, so another way would not help.
+  await censor("accept");
+  const gateBefore = gate.process.output.split("New client connected").length;
+  await exit.run(["nft", "add", "table", "inet", "silence"]);
+  await exit.run(["nft", "add", "chain", "inet", "silence", "output", "{ type filter hook output priority 0 ; }"]);
+  await exit.run(["nft", "add", "rule", "inet", "silence", "output", "udp", "sport", String(PORT), "quota", "over", "4600", "bytes", "counter", "drop"]);
+  const before = await client.hostState();
+  const silent = connect();
+  expect(await silent.waitForExit(40_000)).not.toBe(0);
+  expect(silent.output).toContain("timed out waiting for authenticated server assignment");
+  expect(silent.output).not.toContain("No answer from the server");
+  expect(silent.output).not.toContain(DETOUR);
+  expect(gate.process.output.split("New client connected").length).toBe(gateBefore);
+  expect(await client.hostState()).toEqual(before);
+}), 200_000);

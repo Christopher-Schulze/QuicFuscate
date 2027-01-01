@@ -617,9 +617,16 @@ impl ClientRuntime {
                 persona_os,
                 remote_addr.is_ipv6(),
             );
-            std_socket
-                .connect(remote_addr)
-                .map_err(|error| EngineError::Io(format!("UDP connect failed: {error}")))?;
+            // Connecting a UDP socket sends nothing. It only fails if the system knows no way to
+            // the server: no route, a blocked one or no address of this family.
+            std_socket.connect(remote_addr).map_err(|error| {
+                let message = format!("UDP connect failed: {error}");
+                if local_addr.is_ipv6() == remote_addr.is_ipv6() {
+                    EngineError::NoAnswer(message)
+                } else {
+                    EngineError::Io(message)
+                }
+            })?;
             let socket = {
                 let _runtime_guard = runtime.enter();
                 Arc::new(

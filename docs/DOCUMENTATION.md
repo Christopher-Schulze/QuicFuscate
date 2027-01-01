@@ -2340,7 +2340,7 @@ Limits today:
 - An outer hop does not hide a dedicated IP address. It helps only if the relay address is shared with other traffic.
 - Each relay layer costs 87 bytes, and the inner QUIC packet needs at least 1,200 bytes.
 
-- Only silence or an unreachable message counts. A server that answered is never avoided: a wrong certificate, a refused credential or an unfinished login end the attempt.
+- Only silence, an unreachable message or a missing route counts. A server that answered is never avoided: a wrong certificate, a refused credential or an unfinished login end the attempt.
 - Direct UDP that is rejected costs almost no time, direct UDP that is dropped 10 seconds. Without a kill switch the ECH key of the relay is looked up only when it is dialed, with one before every connection that needs it.
 - The engine and the CLI with `--config` have this. The desktop app has no setting for it.
 

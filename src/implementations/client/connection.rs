@@ -494,7 +494,8 @@ impl ClientConnection {
     fn close_with_kind(&mut self, app: bool, error_code: u64, reason: &[u8], kind: &str) {
         let mut guard = self.inner.lock();
         guard.close_all(app, error_code, reason);
-        log::info!("{} connection closed: error={}, reason={:?}", kind, error_code, reason);
+        let reason = String::from_utf8_lossy(reason);
+        log::info!("{kind} connection closed: error={error_code}, reason={reason:?}");
     }
 
     // ========================================================================

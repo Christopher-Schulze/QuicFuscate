@@ -1466,7 +1466,7 @@ impl LiveServerState {
     pub fn shutdown_all(&mut self, reason: &'static [u8], metrics: Option<&Metrics>) {
         for conn in self.clients.values_mut() {
             if let Err(e) = conn.conn.close(true, 0x0, reason) {
-                log::warn!("Live client close failed for reason {:?}: {:?}", reason, e);
+                log::warn!("Live client close failed for reason {}: {e:?}", reason.escape_ascii());
             }
             let (discarded_packets, discarded_bytes) = conn.discard_masque_downlink_packets();
             if discarded_packets > 0 {
