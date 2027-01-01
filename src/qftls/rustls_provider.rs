@@ -283,9 +283,10 @@ static NO_CLIENT_CERTIFICATE: OnceLock<Arc<NoClientCertificate>> = OnceLock::new
 static STANDARD_SERVER_TICKETER: OnceLock<
     Result<Arc<dyn rustls::server::ProducesTickets>, String>,
 > = OnceLock::new();
-static STANDARD_VERIFIED_VERIFIERS: OnceLock<
-    Mutex<HashMap<String, Arc<rustls::client::WebPkiServerVerifier>>>,
-> = OnceLock::new();
+/// The last verifier of each trust store, with the authorities it was built from.
+type SharedVerifier = (Arc<RootCertStore>, Arc<rustls::client::WebPkiServerVerifier>);
+static STANDARD_VERIFIED_VERIFIERS: OnceLock<Mutex<HashMap<String, SharedVerifier>>> =
+    OnceLock::new();
 
 fn no_client_certificate() -> Arc<NoClientCertificate> {
     NO_CLIENT_CERTIFICATE.get_or_init(|| Arc::new(NoClientCertificate)).clone()
@@ -392,17 +393,24 @@ impl rustls::server::ProducesTickets for DisabledTicketer {
     }
 }
 
+/// The verifier of a trust store, shared for as long as its authorities stay the same.
+///
+/// rustls resumes a session only with the very verifier that made it. An authority that was added to or taken
+/// out of the store must count from the next connection on, so the store is compared and not only its name.
 fn standard_verified_verifier(
     roots: &RootCertStore,
     verifier_key: &str,
 ) -> Result<Arc<rustls::client::WebPkiServerVerifier>, ConnectionError> {
     let verifiers = STANDARD_VERIFIED_VERIFIERS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut verifiers = verifiers.lock();
-    if let Some(verifier) = verifiers.get(verifier_key) {
-        return Ok(verifier.clone());
+    if let Some((known, verifier)) = verifiers.get(verifier_key) {
+        if known.roots == roots.roots {
+            return Ok(verifier.clone());
+        }
     }
+    let roots = Arc::new(roots.clone());
     let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-        Arc::new(roots.clone()),
+        Arc::clone(&roots),
         Arc::new(crypto_provider_without_chacha()),
     )
     .build()
@@ -411,7 +419,7 @@ fn standard_verified_verifier(
             "standard TLS certificate verifier initialization failed: {error}"
         ))
     })?;
-    verifiers.insert(verifier_key.to_owned(), verifier.clone());
+    verifiers.insert(verifier_key.to_owned(), (roots, verifier.clone()));
     Ok(verifier)
 }
 
@@ -1061,11 +1069,22 @@ impl RustlsProviderImpl {
         ))
     }
 
-    fn create_server_connection(
-        quic_version: rustls::quic::Version,
-        transport_params: Vec<u8>,
-        early_data: bool,
-    ) -> Result<rustls::quic::Connection, ConnectionError> {
+    /// The settings of every server connection. Certificate and key of a preloaded identity never change, so they
+    /// are read and checked against each other once, not for every client. Files without preloading are read each time.
+    pub(super) fn server_config(early_data: bool) -> Result<Arc<ServerConfig>, ConnectionError> {
+        static PRELOADED: [OnceLock<Arc<ServerConfig>>; 2] = [OnceLock::new(), OnceLock::new()];
+        if TLS_SERVER_IDENTITY_OVERRIDE.get().is_none() {
+            return Self::build_server_config(early_data).map(Arc::new);
+        }
+        let shared = &PRELOADED[usize::from(early_data)];
+        if let Some(config) = shared.get() {
+            return Ok(Arc::clone(config));
+        }
+        let config = Arc::new(Self::build_server_config(early_data)?);
+        Ok(Arc::clone(shared.get_or_init(|| config)))
+    }
+
+    fn build_server_config(early_data: bool) -> Result<ServerConfig, ConnectionError> {
         let certs_res = Self::load_certs_from_file();
         let key_res = Self::load_private_key();
         let (certs, key) = match (certs_res, key_res) {
@@ -1105,10 +1124,19 @@ impl RustlsProviderImpl {
             config.ticketer = standard_server_ticketer()?;
         }
         config.send_tls13_tickets = 2;
+        Ok(config)
+    }
 
+    fn create_server_connection(
+        quic_version: rustls::quic::Version,
+        transport_params: Vec<u8>,
+        early_data: bool,
+    ) -> Result<rustls::quic::Connection, ConnectionError> {
+        let config = Self::server_config(early_data)?;
         Ok(rustls::quic::Connection::Server(
-            rustls::quic::ServerConnection::new(Arc::new(config), quic_version, transport_params)
-                .map_err(|e| ConnectionError::TlsError(format!("Server connection error: {}", e)))?,
+            rustls::quic::ServerConnection::new(config, quic_version, transport_params).map_err(
+                |e| ConnectionError::TlsError(format!("Server connection error: {}", e)),
+            )?,
         ))
     }
 

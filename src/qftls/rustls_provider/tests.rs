@@ -567,6 +567,25 @@ mod ca_scope_tests {
     }
 
     #[test]
+    fn a_verifier_is_shared_until_its_authorities_change() {
+        let roots = |name: &str| {
+            let fixture = CaFixture::new(name);
+            let path = fixture.path().to_str().expect("UTF-8 fixture path");
+            RustlsProviderImpl::build_client_root_store(&ClientTrust::from(Some(path)))
+                .expect("trust store")
+        };
+        let (before, after) = (roots("replaced-before"), roots("replaced-after"));
+        let verifier = |roots: &RootCertStore| {
+            standard_verified_verifier(roots, "a store that changes").expect("verifier")
+        };
+        let first = verifier(&before);
+        assert!(Arc::ptr_eq(&first, &verifier(&before.clone())));
+        let replaced = verifier(&after);
+        assert!(!Arc::ptr_eq(&first, &replaced));
+        assert!(Arc::ptr_eq(&replaced, &verifier(&after)));
+    }
+
+    #[test]
     fn client_ca_roots_are_scoped_per_provider_and_repeatable() {
         let first = CaFixture::new("first-client");
         let second = CaFixture::new("second-client");

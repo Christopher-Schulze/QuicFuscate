@@ -100,6 +100,15 @@ fn preload_identity_duplicate_and_conflict_contract_is_isolated() {
             ConnectionError::TlsError(message)
                 if message.contains("different certificate or private key")
         ));
+
+        // Every client shares the settings. Those with early data are others.
+        let config = |early| {
+            rustls_provider::RustlsProviderImpl::server_config(early).expect("server settings")
+        };
+        for early in [false, true] {
+            assert!(std::sync::Arc::ptr_eq(&config(early), &config(early)));
+            assert_eq!(config(early).max_early_data_size > 0, early);
+        }
         return;
     }
 
