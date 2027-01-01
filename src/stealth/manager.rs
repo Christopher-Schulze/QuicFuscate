@@ -169,7 +169,7 @@ impl StealthManager {
     }
 
     /// Returns a clone of the current fingerprint profile for TLS/ALPN mapping.
-    fn current_fingerprint(&self) -> FingerprintProfile {
+    pub(crate) fn current_fingerprint(&self) -> FingerprintProfile {
         match self.fingerprint.lock() {
             Ok(g) => g.clone(),
             Err(p) => {

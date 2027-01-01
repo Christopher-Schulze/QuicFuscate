@@ -120,6 +120,9 @@ struct FixtureEntry {
     /// UDP payload of the first packets, if it is more than the minimum of 1200 bytes.
     #[serde(default)]
     initial_datagram_len: usize,
+    /// Shortest and longest connection ID that the browser invents for the server.
+    #[serde(default)]
+    initial_destination_connection_id_len: Option<[usize; 2]>,
     #[serde(default)]
     initial_source_connection_id_len: Option<u64>,
     #[serde(flatten)]
@@ -155,6 +158,8 @@ pub struct TransportParamFixture {
     reserved_version: ReservedVersion,
     initial_layout: crate::InitialLayout,
     initial_datagram_len: usize,
+    source_id_len: Option<usize>,
+    destination_id_len: Option<[usize; 2]>,
     values: BTreeMap<String, u64>,
     google_connection_options: Option<Vec<u8>>,
     sends: Vec<String>,
@@ -202,6 +207,16 @@ impl TransportParamFixture {
     /// UDP payload of the first packets of the engine, or 0 for the minimum.
     pub fn initial_datagram_len(&self) -> usize {
         self.initial_datagram_len
+    }
+
+    /// Lengths of the connection IDs that a connection of this engine starts with, its own and the one it invents for the
+    /// server, or nothing while no capture shows them.
+    pub fn connection_id_lens(&self, random: &mut dyn rand::RngCore) -> Option<(usize, usize)> {
+        let [shortest, longest] = self.destination_id_len?;
+        // Firefox prefers short ones: two halves of a random byte combined, never less than the shortest.
+        let byte = random.next_u32() as usize & 0xff;
+        let drawn = 5 + (byte & (byte >> 4));
+        Some((self.source_id_len?, drawn.clamp(shortest, longest)))
     }
 
     /// Captured ClientHello cipher-suite list and order.
@@ -428,6 +443,8 @@ fn convert_entry(entry: FixtureEntry) -> TransportParamFixture {
         reserved_version: entry.reserved_version,
         initial_layout: entry.initial_layout,
         initial_datagram_len: entry.initial_datagram_len,
+        source_id_len: entry.initial_source_connection_id_len.map(|len| len as usize),
+        destination_id_len: entry.initial_destination_connection_id_len,
         values,
         google_connection_options,
         sends: entry.sends,
@@ -740,6 +757,19 @@ mod tests {
         // No browser shows what a server lists.
         let server = HandshakeConnectionIds::server(&[1; 8], &[2; 8], None);
         assert_eq!(list(EngineFamily::Firefox, &server), [v2, v2, v1, reserved]);
+    }
+
+    #[test]
+    fn connection_ids_have_the_length_of_the_browser() {
+        let lens = |family| -> std::collections::BTreeSet<_> {
+            let fixture = transport_param_fixture(family);
+            (0..5_000).map(|_| fixture.connection_id_lens(&mut rand::rng())).collect()
+        };
+        assert_eq!(lens(EngineFamily::Chromium).into_iter().collect::<Vec<_>>(), [Some((0, 8))]);
+        assert_eq!(lens(EngineFamily::WebKit).into_iter().collect::<Vec<_>>(), [None]);
+        let firefox = lens(EngineFamily::Firefox);
+        assert!(firefox.iter().all(|lens| matches!(lens, Some((3, 8..=20)))), "{firefox:?}");
+        assert!(firefox.contains(&Some((3, 8))) && firefox.contains(&Some((3, 20))));
     }
 
     #[test]

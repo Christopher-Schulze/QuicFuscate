@@ -529,8 +529,9 @@ impl Connection {
         let mut dcid = [0u8; super::super::MAX_CONN_ID_LEN];
         super::super::rand::rand_bytes(&mut scid);
         super::super::rand::rand_bytes(&mut dcid);
-        self.scid = ConnectionId::from_ref(&scid);
-        self.initial_dcid = ConnectionId::from_ref(&dcid);
+        // New IDs, as long as before.
+        self.scid = ConnectionId::from_ref(&scid[..self.scid.as_ref().len()]);
+        self.initial_dcid = ConnectionId::from_ref(&dcid[..self.initial_dcid.as_ref().len()]);
         self.original_dcid = self.initial_dcid;
         self.dcid = self.initial_dcid;
         self.dest_cids = cid::ConnectionIdSet::new();

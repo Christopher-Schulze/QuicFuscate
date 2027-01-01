@@ -38,12 +38,15 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     /** @type {[number, Buffer][]} */
     const parts = [];
     const sizes = [];
+    /** @type {[number, number][]} own connection ID and the one for the server, in bytes */
+    const ids = [];
     /** @type {string[]} */
     const frames = [];
     let hello = null;
     for (const { payload } of packets) {
       const initials = openInitials(payload.subarray(8));
       sizes.push(payload.length - 8);
+      ids.push(...initials.map(({ scid, dcid }) => /** @type {[number, number]} */ ([scid.length / 2, dcid.length / 2])));
       frames.push(...initials.flatMap((initial) => initial.frames));
       parts.push(...initials.flatMap(({ crypto }) => crypto));
       hello = joinHandshake(parts);
@@ -64,6 +67,11 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     expect(sent.supported_groups).toEqual(real.supported_groups.filter((/** @type {string} */ group) => !MISSING_GROUPS.includes(group)));
     expect(sent.alpn).toEqual(real.alpn);
 
+    const [[own, forServer]] = ids;
+    const [shortest, longest] = real.initial_destination_connection_id_len ?? [20, 20];
+    expect(own).toBe(real.initial_source_connection_id_len ?? 20);
+    expect(forServer).toBeGreaterThanOrEqual(shortest);
+    expect(forServer).toBeLessThanOrEqual(longest);
     expect(new Set(sizes)).toEqual(new Set([real.initial_datagram_len ?? 1200]));
     const pieces = frames.filter((frame) => frame.startsWith("crypto"));
     if (real.initial_layout === "split-name") {

@@ -434,10 +434,28 @@ impl QuicFuscateConnection {
             stealth_manager.apply_stealth_transport_knobs(&mut config);
         }
 
-        // Each client connection should use a fresh, unpredictable SCID to avoid linkability.
-        let mut scid_bytes = [0u8; crate::transport::MAX_CONN_ID_LEN];
-        crate::transport::rand::rand_bytes(&mut scid_bytes);
-        let scid = crate::transport::ConnectionId::from_ref(&scid_bytes);
+        // Each client connection uses fresh, unpredictable connection IDs to avoid linkability. With a persona they have
+        // the length of its browser. The private packet protection of the modes without stealth binds its keys to an ID
+        // and needs a long one.
+        const MAX: usize = crate::transport::MAX_CONN_ID_LEN;
+        let is_stealthy = matches!(
+            stealth_manager.mode(),
+            StealthMode::Stealth | StealthMode::StealthMax | StealthMode::Dynamic
+        );
+        let (own_len, server_len) = (use_utls && is_stealthy)
+            .then(|| stealth_manager.current_fingerprint().browser)
+            .and_then(|browser| {
+                let family = qf_stealth::EngineFamily::from_browser(browser);
+                qf_stealth::transport_params::transport_param_fixture(family)
+                    .connection_id_lens(&mut rand::rng())
+            })
+            .unwrap_or((MAX, MAX));
+        let fresh_id = |len: usize| {
+            let mut bytes = [0u8; MAX];
+            crate::transport::rand::rand_bytes(&mut bytes);
+            crate::transport::ConnectionId::from_ref(&bytes[..len])
+        };
+        let scid = fresh_id(own_len);
 
         // TODO-1048: the SNI always equals the hop's certificate name; the
         // removed domain-fronting path no longer substitutes a fronted alias.
@@ -459,6 +477,8 @@ impl QuicFuscateConnection {
             &mut config,
             clock.clone(),
         )?;
+
+        conn.set_initial_dcid(fresh_id(server_len));
 
         // TODO-1052: one shared wire budget for repairs, padding, and cover.
         // Modes without stealth padding install no ledger at all.
