@@ -730,7 +730,9 @@ fn a_loss_is_pending_until_it_was_serviced() {
     assert_eq!(engine.state(), EngineState::Running, "a lost connection is no connection");
     assert_eq!(engine.pending_connection_loss(), Some(DisconnectReason::Timeout));
     assert_eq!(engine.connection_loss_message().as_deref(), Some("the server no longer answers"));
+    assert!(engine.recovery_after_loss(std::time::Instant::now()).is_some());
     assert!(engine.service_connection_health().expect("service"));
+    assert_eq!(engine.recovery_after_loss(std::time::Instant::now()), None);
     assert_eq!(engine.pending_connection_loss(), None);
     assert!(!engine.service_connection_health().expect("service"), "nothing is left to do");
 }

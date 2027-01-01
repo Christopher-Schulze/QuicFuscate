@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use quicfuscate::engine::{
-    qkey, EngineConfig, EngineState, FecMode, QuicFuscateEngine, StealthMode,
+    qkey, EngineConfig, EngineState, FecMode, QuicFuscateEngine, Recovery, StealthMode,
 };
 use quicfuscate::interface::{
     open_native_tun, register_tun_factory, TunConfig, TunDevice, TunReadContract,
@@ -278,10 +278,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::sleep(Duration::from_millis(250));
         if let Some(reason) = engine.pending_connection_loss() {
             let message = engine.connection_loss_message().unwrap_or_default();
+            let recovery = engine.recovery_after_loss(Instant::now());
             engine.service_connection_health()?;
             println!("lost {reason:?}, state {:?}, message {message}", engine.state());
             if engine.pending_connection_loss().is_some() {
                 return Err("the loss is still pending after it was serviced".into());
+            }
+            if std::env::var_os("QF_E2E_RECOVER").is_some() && recover(&mut engine, recovery) {
+                continue;
             }
             break;
         }
@@ -308,6 +312,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.stop().map_err(|e| format!("engine stop failed: {e}"))?;
     println!("disconnected");
     Ok(())
+}
+
+/// Connects again like the application. Returns whether that worked.
+fn recover(engine: &mut QuicFuscateEngine, mut recovery: Option<Recovery>) -> bool {
+    while let Some(attempts) = recovery {
+        if !attempts.is_due(Instant::now()) {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        match engine.connect() {
+            Ok(()) => {
+                println!("recovered");
+                return true;
+            }
+            Err(error) => println!("attempt failed: {error}"),
+        }
+        recovery = attempts.after_failure(Instant::now());
+    }
+    println!("not recovered");
+    false
 }
 
 #[cfg(test)]

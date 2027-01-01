@@ -51,3 +51,30 @@ test("a server that disappears gives the host back while the application keeps r
   expect(await host()).toEqual(before);
   expect(await client.succeeds(["ip", "link", "show", "dev", DEVICE])).toBe(false);
 }));
+
+test("a server that comes back gets its client back, an expired credential does not", () => withNetwork(async (net) => {
+  const { server, client } = await net.standard();
+  const before = await client.hostState();
+  /** @param {string} qkey */
+  const connect = async (qkey) => {
+    const engine = client.start([executable("qf-e2e-desktop"), "--qkey", qkey, "--hold-ms", "60000"], { QF_E2E_CA_FILE: net.path("ca.crt"), QF_E2E_RECOVER: "1" });
+    await waitFor("the tunnel", () => client.reaches(`${TUNNEL.v4}.1`, ["-I", DEVICE]), { timeout: 30_000, needs: [engine] });
+    return engine;
+  };
+  const first = await net.startServer(server);
+  const engine = await connect(await first.issueQKey());
+  await first.stop();
+  await waitFor("a failed attempt", async () => engine.output.includes("attempt failed"), { timeout: 20_000, needs: [engine] });
+  // Between the attempts the computer has its own network.
+  expect(await client.hostState()).toEqual(before);
+  const second = await net.startServer(server, { args: ["--qkey-ttl-secs", "15"] });
+  await waitFor("the connection", async () => engine.output.includes("recovered"), { timeout: 40_000, needs: [engine, second.process] });
+  await waitFor("traffic", () => client.reaches(`${TUNNEL.v4}.1`, ["-I", DEVICE]), { timeout: 5000, needs: [engine] });
+  engine.killTree();
+  await engine.waitForExit(5000);
+
+  const short = await connect(await second.issueQKey());
+  await short.waitForExit(30_000);
+  expect(short.output).toContain("reason=qkey_expired\nnot recovered");
+  expect(short.output).not.toContain("attempt failed");
+}), 200_000);

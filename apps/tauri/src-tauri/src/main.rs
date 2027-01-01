@@ -5,7 +5,7 @@ use qf_ui_contracts::desktop::{
     LogsResponse, ParsedQKey, PersistedCircuit, PersistedState, PersistedTunnel,
 };
 use quicfuscate::engine::qkey;
-use quicfuscate::engine::{EngineConfig, EngineState, QuicFuscateEngine};
+use quicfuscate::engine::{EngineConfig, EngineState, QuicFuscateEngine, Recovery};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -313,6 +313,8 @@ pub struct AppState {
     active_tunnel_id: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
     operation_lock: Arc<Mutex<()>>,
+    /// Attempts to restore a lost connection. Whatever the user does ends them.
+    recovery: Arc<Mutex<Option<Recovery>>>,
     tray_ui: Arc<Mutex<Option<TrayUi>>>,
     updater_runtime_enabled: Arc<AtomicBool>,
 }
@@ -324,6 +326,7 @@ impl AppState {
             active_tunnel_id: Arc::new(Mutex::new(None)),
             last_error: Arc::new(Mutex::new(None)),
             operation_lock: Arc::new(Mutex::new(())),
+            recovery: Arc::new(Mutex::new(None)),
             tray_ui: Arc::new(Mutex::new(None)),
             updater_runtime_enabled: Arc::new(AtomicBool::new(false)),
         }
@@ -657,6 +660,7 @@ pub(crate) fn hydrate_state_for_runtime(
 
 trait DesktopEngineLifecycle {
     fn lifecycle_state(&self) -> EngineState;
+    fn connect(&mut self) -> Result<(), String>;
     fn disconnect(&mut self) -> Result<(), String>;
     fn stop(&mut self) -> Result<(), String>;
 }
@@ -664,6 +668,10 @@ trait DesktopEngineLifecycle {
 impl DesktopEngineLifecycle for QuicFuscateEngine {
     fn lifecycle_state(&self) -> EngineState {
         self.state()
+    }
+
+    fn connect(&mut self) -> Result<(), String> {
+        QuicFuscateEngine::connect(self).map_err(|error| error.to_string())
     }
 
     fn disconnect(&mut self) -> Result<(), String> {
@@ -789,6 +797,7 @@ fn shutdown_cleanup_outcome_for_slot<E: DesktopEngineLifecycle>(
 
 fn disconnect_inner(state: &AppState) -> Result<(), String> {
     let _op_guard = state.operation_lock.lock().map_err(|e| e.to_string())?;
+    *state.recovery.lock().map_err(|e| e.to_string())? = None;
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
     let mut active_tunnel_id = state.active_tunnel_id.lock().map_err(|e| e.to_string())?;
     let mut last_error = state.last_error.lock().map_err(|e| e.to_string())?;
@@ -816,6 +825,7 @@ fn connect_inner(
     state: &AppState,
 ) -> Result<(), String> {
     let _op_guard = state.operation_lock.lock().map_err(|e| e.to_string())?;
+    *state.recovery.lock().map_err(|e| e.to_string())? = None;
     let result: Result<(), String> = (|| {
         *state.last_error.lock().map_err(|e| e.to_string())? = None;
 
@@ -1285,13 +1295,15 @@ fn watch_connection(app: tauri::AppHandle) -> std::io::Result<()> {
     std::thread::Builder::new().name("connection-health".to_string()).spawn(move || loop {
         std::thread::sleep(HEALTH_INTERVAL);
         let state = app.state::<AppState>();
-        if !has_lost_connection(state.inner()) {
-            continue;
+        let is_lost = has_lost_connection(state.inner());
+        if is_lost {
+            if let Err(error) = service_engine_health(state.inner()) {
+                log::error!("{error}");
+            }
         }
-        if let Err(error) = service_engine_health(state.inner()) {
-            log::error!("{error}");
+        if recover_connection(state.inner(), std::time::Instant::now()) || is_lost {
+            update_tray_ui(&app, state.inner());
         }
-        update_tray_ui(&app, state.inner());
     })?;
     Ok(())
 }
@@ -1303,17 +1315,69 @@ fn has_lost_connection(state: &AppState) -> bool {
     })
 }
 
+/// Connect again after a loss if an attempt is due. Returns whether there was one.
+fn recover_connection(state: &AppState, now: std::time::Instant) -> bool {
+    let is_due = |recovery: &Mutex<Option<Recovery>>| {
+        recovery.lock().is_ok_and(|recovery| recovery.is_some_and(|recovery| recovery.is_due(now)))
+    };
+    if !is_due(&state.recovery) {
+        return false;
+    }
+    // Somebody is connecting or disconnecting right now, and that decides.
+    let Ok(_op_guard) = state.operation_lock.try_lock() else { return false };
+    if !is_due(&state.recovery) {
+        return false;
+    }
+    let outcome = attempt_recovery(&state.engine);
+    let (Ok(mut recovery), Ok(mut last_error)) = (state.recovery.lock(), state.last_error.lock())
+    else {
+        return true;
+    };
+    match outcome {
+        None => *recovery = None,
+        Some(Ok(())) => {
+            log::info!("The lost connection is restored.");
+            (*recovery, *last_error) = (None, None);
+        }
+        Some(Err(error)) => {
+            *recovery =
+                recovery.and_then(|recovery| recovery.after_failure(std::time::Instant::now()));
+            let end = if recovery.is_some() { "" } else { " No further attempts." };
+            log::warn!("Connecting again failed: {error}.{end}");
+            *last_error = Some(format!("Connecting again failed: {error}.{end}"));
+        }
+    }
+    true
+}
+
+/// Connect the engine that lost its connection, or nothing if there is none any more. It is taken out meanwhile, so that
+/// nobody who asks for its state has to wait for the server.
+fn attempt_recovery<E: DesktopEngineLifecycle>(
+    slot: &Mutex<Option<E>>,
+) -> Option<Result<(), String>> {
+    let mut engine = {
+        let mut slot = slot.lock().ok()?;
+        slot.take_if(|engine| engine.lifecycle_state() == EngineState::Running)?
+    };
+    let result = engine.connect();
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine);
+    Some(result)
+}
+
 fn service_engine_health(state: &AppState) -> Result<(), String> {
     let mut fault = None;
+    let mut recovery = None;
     let result = {
         let mut engine = state.engine.lock().map_err(|error| error.to_string())?;
         match engine.as_mut() {
             Some(engine) => {
                 let loss = engine.connection_loss_message();
+                let attempts = engine.recovery_after_loss(std::time::Instant::now());
                 let serviced = engine.service_connection_health().map(|_| ());
                 // A promoted standby circuit has already replaced the lost one.
                 if let (Some(lost), false) = (loss, engine.is_connected()) {
                     fault = Some(format!("Connection lost: {lost}"));
+                    recovery = attempts;
                 }
                 serviced
             }
@@ -1322,6 +1386,7 @@ fn service_engine_health(state: &AppState) -> Result<(), String> {
     };
     if fault.is_some() {
         *state.last_error.lock().map_err(|error| error.to_string())? = fault;
+        *state.recovery.lock().map_err(|error| error.to_string())? = recovery;
     }
     if let Err(error) = result {
         let message = format!("Circuit health service failed: {error}");
@@ -1351,7 +1416,13 @@ async fn save_state(
     data: PersistedState,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    let active = state.active_tunnel_id.lock().map_err(|error| error.to_string())?.clone();
+    let is_deleted = active.is_some_and(|id| data.tunnels.iter().all(|tunnel| tunnel.id != id));
     let path = save_state_with_start_login_sync(&app, data)?;
+    if is_deleted {
+        // Nobody wants a tunnel back that they deleted.
+        *state.recovery.lock().map_err(|error| error.to_string())? = None;
+    }
     log::info!("State saved to {:?}", path);
     update_tray_ui(&app, state.inner());
     Ok(())
@@ -2419,6 +2490,7 @@ mod tests {
         disconnect_error: Option<String>,
         stop_error: Option<String>,
         calls: Vec<&'static str>,
+        connect_error: Option<String>,
     }
 
     impl FakeDesktopEngine {
@@ -2428,6 +2500,7 @@ mod tests {
                 disconnect_error: None,
                 stop_error: None,
                 calls: Vec::new(),
+                connect_error: None,
             }
         }
 
@@ -2445,6 +2518,17 @@ mod tests {
     impl DesktopEngineLifecycle for FakeDesktopEngine {
         fn lifecycle_state(&self) -> EngineState {
             self.state
+        }
+
+        fn connect(&mut self) -> Result<(), String> {
+            self.calls.push("connect");
+            match self.connect_error.clone() {
+                Some(error) => Err(error),
+                None => {
+                    self.state = EngineState::Connected;
+                    Ok(())
+                }
+            }
         }
 
         fn disconnect(&mut self) -> Result<(), String> {
@@ -2581,6 +2665,51 @@ mod tests {
         // A connect or disconnect holds the engine for seconds. The watch must not wait for it.
         let _busy = state.engine.lock().unwrap();
         assert!(!has_lost_connection(&state));
+    }
+
+    #[test]
+    fn only_an_engine_without_its_connection_connects_again() {
+        assert_eq!(attempt_recovery::<FakeDesktopEngine>(&Mutex::new(None)), None);
+        let slot = Mutex::new(Some(FakeDesktopEngine::connected()));
+        assert_eq!(attempt_recovery(&slot), None);
+        assert!(slot.lock().unwrap().as_ref().unwrap().calls.is_empty(), "it was left alone");
+
+        slot.lock().unwrap().as_mut().unwrap().state = EngineState::Running;
+        slot.lock().unwrap().as_mut().unwrap().connect_error = Some("no answer".to_string());
+        assert_eq!(attempt_recovery(&slot), Some(Err("no answer".to_string())));
+        slot.lock().unwrap().as_mut().unwrap().connect_error = None;
+        assert_eq!(attempt_recovery(&slot), Some(Ok(())));
+        let engine = slot.lock().unwrap().take().expect("the engine is back in its place");
+        assert_eq!(
+            (engine.state, engine.calls),
+            (EngineState::Connected, vec!["connect", "connect"])
+        );
+    }
+
+    #[test]
+    fn what_the_user_does_ends_the_attempts() {
+        let state = AppState::new();
+        let lost = std::time::Instant::now();
+        let later = lost + std::time::Duration::from_secs(5);
+        let wait = || *state.recovery.lock().unwrap() = Some(Recovery::new(lost));
+        wait();
+        assert!(!recover_connection(&state, lost), "the first attempt waits");
+        {
+            let _busy = state.operation_lock.lock().unwrap();
+            assert!(!recover_connection(&state, later), "a running operation decides");
+        }
+        assert!(state.recovery.lock().unwrap().is_some());
+        disconnect_inner(&state).expect("disconnect");
+        assert!(!recover_connection(&state, later));
+        wait();
+        assert!(
+            connect_inner(String::new(), String::new(), None, None, None, None, &state).is_err()
+        );
+        assert!(!recover_connection(&state, later));
+        // Without an engine there is nothing to restore.
+        wait();
+        assert!(recover_connection(&state, later));
+        assert!(state.recovery.lock().unwrap().is_none());
     }
 
     #[test]

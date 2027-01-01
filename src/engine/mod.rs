@@ -36,6 +36,8 @@ mod config;
 #[allow(clippy::module_inception)]
 mod engine;
 pub mod qkey;
+mod recovery;
 
 pub use config::*;
 pub use engine::*;
+pub use recovery::Recovery;

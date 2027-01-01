@@ -1062,6 +1062,13 @@ impl QuicFuscateEngine {
         })
     }
 
+    /// The attempts that may restore the connection of [`Self::pending_connection_loss`]: [`Self::connect`] whenever one
+    /// is due. Nothing if the server ended the session for good.
+    pub fn recovery_after_loss(&self, now: std::time::Instant) -> Option<super::Recovery> {
+        let cause = self.connection_loss_message()?;
+        (!super::recovery::is_final(&cause)).then(|| super::Recovery::new(now))
+    }
+
     /// Service a watchdog loss and promote a healthy prebuilt circuit before disconnecting.
     ///
     /// Product hosts call this from their bounded engine-owner loop. The watchdog activates the

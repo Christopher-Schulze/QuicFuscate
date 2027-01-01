@@ -471,7 +471,7 @@ Default tunnel network:
 | WAN interface | `eth0` if it exists, else the default-route interface | `--wan-interface` |
 | Client-to-client traffic | blocked | `--allow-client-to-client` |
 
-A session has no fixed maximum age. It ends when its QKey expires or is revoked. The CLI client does not reconnect; it exits with an error and must be started again.
+A session has no fixed maximum age. It ends when its QKey expires or is revoked. The CLI client does not reconnect; it exits with an error and must be started again. The desktop app connects again, see [Desktop Connection Loss](#desktop-connection-loss).
 
 ### Server Runtime Behavior
 
@@ -1201,6 +1201,13 @@ The window is fixed at 900 x 670. The app needs the same operating system rights
 - Quit disconnects, stops the engine and exits with status 1 if cleanup failed.
 - Start at login changes the operating system entry first and then saves. If saving fails, the entry is restored.
 - Connecting another tunnel first cleans up the running engine. If that fails, no new engine starts.
+
+#### Desktop Connection Loss
+
+- The app checks its connection every second, also while its window is hidden. A lost one is taken down, which gives routes and DNS back, and its cause is shown. A server that falls silent is noticed after `security.heartbeat_timeout_ms`.
+- Then it connects again with the same settings, up to ten times over about five minutes: after 1, 2, 5, 10, 20 and 30 seconds and then every 60 seconds.
+- It does not try after the server ended the session for good (`qkey_expired`, `qkey_revoked` and similar, `admin_kick`). Connecting, disconnecting, deleting the tunnel or closing the app ends the attempts.
+- **Between a loss and the new connection traffic does not use the tunnel**, because the app has no kill switch.
 
 #### Desktop State and Secrets
 
