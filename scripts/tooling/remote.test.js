@@ -17,7 +17,12 @@ test("keeps every remote path inside the owned directory", () => {
   expect(remoteScript(["bench", "fec"], false, run)).not.toContain("nice -n");
   // The build output must survive, everything else must match the sent files.
   expect(script).toContain('--delete --exclude=/target "$base/incoming/" "$base/source/"');
-  expect(remoteScript(["test", "tunnel"], true, run)).toContain("sudo -n env");
+  const asRoot = remoteScript(["test", "tunnel"], true, run);
+  expect(asRoot).toContain("sudo -n env");
+  // Files of root would force a complete rebuild, so they return to the owner, also after a failure.
+  expect(asRoot).toMatch(/\|\| status=\$\?\n[^]*-user root -exec chown [^\n]*\nexit "\$status"$/);
+  expect(script).toMatch(/\|\| status=\$\?\n[^]*exit "\$status"$/);
+  expect(script).not.toContain("chown");
   expect(() => cleanupScript(run)).toThrow("invalid remote workspace");
   const cleanup = cleanupScript({ ...run, fresh: false });
   expect(cleanup).toContain(`owner="$base/.owner-${run.token.slice(32)}-$identity-$boot"`);

@@ -220,6 +220,16 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Their tests simulate minutes of a link and a coder packet by packet. Every check stays on, only the speed changes.
+[profile.dev.package.qf-transport-cc]
+opt-level = 3
+
+[profile.dev.package.qf-fec]
+opt-level = 3
+
+[profile.dev.package.qf-simd]
+opt-level = 3
+
 # panic = "abort" is deliberately unset (TODO-912): production code uses
 # catch_unwind as an isolation boundary - admin HTTP operation workers convert
 # panics into HTTP 500 (src/implementations/server/admin_http/server.rs) and the

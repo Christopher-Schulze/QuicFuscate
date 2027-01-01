@@ -126,7 +126,7 @@ export function remoteScript(args, root, run) {
   validateCommand(args);
   const environment = [
     'HOME="$HOME"', 'CARGO_HOME="$base/cargo"', 'RUSTUP_HOME="$base/rustup"', "RUSTUP_AUTO_INSTALL=1", 'QF_CACHE="$base/cache"', 'TMPDIR="$base/tmp"',
-    'PATH="$HOME/.cargo/bin:$PATH"', "CARGO_BUILD_JOBS=1", "CARGO_INCREMENTAL=0",
+    'PATH="$HOME/.cargo/bin:$PATH"', "CARGO_BUILD_JOBS=1",
   ].join(" ");
   return [
     ...claim(run, false),
@@ -139,7 +139,10 @@ export function remoteScript(args, root, run) {
     'cd "$base/source"',
     ...(root ? ['mkdir -p "$owner/privileged"'] : []),
     // Only the inner runner knows when a build ends and full-speed measurement starts.
-    `${root ? "sudo -n " : ""}env ${environment} "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&-`,
+    `status=0; ${root ? "sudo -n " : ""}env ${environment} "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&- || status=$?`,
+    // What root built belongs to the owner again, so the next run of either kind continues from it.
+    ...(root ? ['verify', 'sudo -n find "$base" -xdev -user root -exec chown -h "$(id -u):$(id -g)" {} +'] : []),
+    'exit "$status"',
   ].join("\n");
 }
 
