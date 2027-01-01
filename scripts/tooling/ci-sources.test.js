@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { restoreSources, saveSources } from "./ci-sources.js";
+import { dirname, join } from "node:path";
+import { dropProducts, restoreSources, saveSources } from "./ci-sources.js";
 
 test("only files with the recorded content keep the time of their first build", () => {
   const root = mkdtempSync(join(tmpdir(), "qf-sources-"));
@@ -43,6 +43,27 @@ test("only files with the recorded content keep the time of their first build", 
     checkout(4000, { "edited.rs": "a" });
     restoreSources(root);
     expect(time("edited.rs")).toBe(4000);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the cache keeps libraries, macros and build scripts, not the product and the linked programs", () => {
+  const root = mkdtempSync(join(tmpdir(), "qf-products-"));
+  const kept = ["debug/.cargo-lock", "debug/deps/libqf_fec-1.rlib", "debug/deps/libqf_fec-1.rmeta", "debug/deps/qf_fec-1.d", "debug/deps/libserde_derive-1.so", "debug/deps/serde_derive-1.dll",
+    "debug/build/ring-1/build-script-build", "debug/.fingerprint/quicfuscate-1/lib-quicfuscate", "x86_64-unknown-linux-gnu/release/deps/libring-1.rlib", "wasm32-unknown-unknown/debug/deps/libqf_ui_shared-1.rlib", "qf-sources.json"];
+  const dropped = ["debug/quicfuscate", "debug/quicfuscate.d", "debug/deps/libquicfuscate-1.rlib", "debug/deps/quicfuscate-1", "debug/deps/quicfuscate-1.d", "debug/deps/qf_fec-2", "debug/deps/qf_fec-2.exe", "debug/deps/qf_fec-2.pdb",
+    "debug/examples/tun-1", "release/quicfuscate", "release/deps/quicfuscate_ctl-1", "x86_64-unknown-linux-gnu/release/quicfuscate", "ui/release/admin/index.html"];
+  try {
+    for (const path of [...kept, ...dropped]) {
+      mkdirSync(dirname(join(root, "target", path)), { recursive: true });
+      writeFileSync(join(root, "target", path), "");
+    }
+    mkdirSync(join(root, "target/release/deps"), { recursive: true });
+    dropProducts(root);
+    const left = (/** @type {string[]} */ paths) => paths.filter((path) => existsSync(join(root, "target", path)));
+    expect(left(kept)).toEqual(kept);
+    expect(left(dropped)).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

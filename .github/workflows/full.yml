@@ -107,7 +107,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          key: ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/**') }}
           # A changed lockfile or crate rebuilds only what it changed.
           restore-keys: |
             ${{ runner.os }}-full-${{ hashFiles('**/Cargo.lock') }}-
@@ -245,7 +245,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-22.04-${{ inputs.complete && 'release' || 'optimized' }}-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          key: ${{ runner.os }}-22.04-${{ inputs.complete && 'release' || 'optimized' }}-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/**') }}
           # A changed lockfile or crate rebuilds only what it changed.
           restore-keys: |
             ${{ runner.os }}-22.04-${{ inputs.complete && 'release' || 'optimized' }}-${{ hashFiles('**/Cargo.lock') }}-
@@ -323,7 +323,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/**') }}
           # A changed lockfile or crate rebuilds only what it changed.
           restore-keys: |
             ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-
@@ -388,7 +388,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-interfaces-release-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('crates/**', 'apps/dioxus/**') }}
+          key: ${{ runner.os }}-interfaces-release-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('apps/dioxus/Cargo.toml', 'crates/**', 'apps/dioxus/shared/**') }}
           # A changed lockfile, crate or interface rebuilds only what it changed.
           restore-keys: |
             ${{ runner.os }}-interfaces-release-${{ hashFiles('**/Cargo.lock') }}-

@@ -1,4 +1,5 @@
 // Measures one command together with everything it starts: CPU time, elapsed time and peak memory.
+import { cpus } from "node:os";
 import { CheckFailure, UsageError } from "./errors.js";
 
 const SAMPLE_MS = 500;
@@ -60,6 +61,7 @@ export async function runMeasured(command, options) {
   if (command.length === 0) throw new UsageError("Usage: bun scripts/qf.js measure <command> [argument...]");
   const { exitCode, signal, cpu, elapsedSeconds, peakBytes } = await measure(command, options);
   const memory = peakBytes > 0 ? `peak memory ${(peakBytes / 1048576).toFixed(0)} MiB of the process tree, sampled every ${SAMPLE_MS} ms` : "no memory sample";
-  console.error(`MEASURED: ${cpuText(cpu)}, ${elapsedSeconds.toFixed(1)} s elapsed, ${memory}`);
+  // Hosted runners differ by half in speed, so a value only compares with one of the same processor.
+  console.error(`MEASURED: ${cpuText(cpu)}, ${elapsedSeconds.toFixed(1)} s elapsed, ${memory}, on ${cpus()[0]?.model ?? "an unknown processor"}`);
   if (exitCode !== 0 || signal) throw new CheckFailure([`${command.join(" ")} exited with ${signal ?? exitCode}`]);
 }
