@@ -2531,7 +2531,7 @@ One code covers every loss rate: a sliding window over the last 32 source packet
 ### When Repairs Start and Stop
 
 - Repairs start when the loss rises clearly, or after 3 lossy samples.
-- They stop after 4 clean samples, but run for at least 450 ms.
+- They stop after 4 clean samples, but run for at least 450 ms. A sample is clean only if the loss counted over the last 512 to 1024 packets is below 0.1% as well.
 - A run of acknowledged packets without a loss proves a clean link and stops them earlier. It must be seven times as long as the average distance between two losses before it, at least 32 and at most 512 packets.
 
 Only ACKs and declared losses count as evidence. Sent packets alone do not.

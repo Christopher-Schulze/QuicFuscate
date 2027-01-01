@@ -232,6 +232,12 @@ impl AdaptiveFec {
         self.loss_estimator
             .report_smoothed_rate(smoothed_loss, acknowledged_packets.saturating_add(lost_packets));
         let loss = self.loss_estimator.smoothed_loss();
+        // A few packets without a loss look clean in the smoothed value, but at 5% loss every link
+        // has such moments. Protection goes on until the counted loss or a clean run says otherwise.
+        let loss = match self.loss_estimator.clean_link_confirmed() || self.mode == FecMode::Zero {
+            true => loss,
+            false => loss.max(self.loss_estimator.repair_loss()),
+        };
         if !self.force_on {
             let mode = self.mode_manager.update(loss, self.loss_estimator.clean_link_confirmed());
             self.switch_mode(mode, false);
@@ -432,7 +438,9 @@ mod tests {
     use super::*;
     use crate::wire::WirePacketMeta;
     use crate::WireFecReceiver;
+    use qf_common::time_source::{install_for_test, test_support::ManualTimeSource};
     use qf_memory_pool::PooledBlock;
+    use std::time::{Duration, Instant, SystemTime};
 
     /// Independent random losses from SplitMix64.
     struct RandomLoss {
@@ -458,7 +466,10 @@ mod tests {
 
     /// Send `sources` packets through the product controller, encoder and wire
     /// receiver. `budget` repairs per source are affordable on average.
-    fn run(percent: u64, budget: f64, sources: u64) -> Outcome {
+    /// Time passes by `interval` per packet, because protection never ends within its first 450 ms.
+    fn run(percent: u64, budget: f64, sources: u64, interval: Duration) -> Outcome {
+        let time = ManualTimeSource::new(Instant::now(), SystemTime::now());
+        let _clock = install_for_test(time.clone());
         let pool = Arc::new(MemoryPool::new(256, 2048));
         let mut fec = AdaptiveFec::new(FecConfig::product_default());
         let mut receiver = WireFecReceiver::new(Arc::clone(&pool));
@@ -469,6 +480,7 @@ mod tests {
         let mut recovered = Vec::new();
         let mut report = (0usize, 0usize);
         for id in 0..sources {
+            time.advance(interval);
             let packet = vec![id as u8; 200 + (id % 7) as usize];
             let profile = fec.wire_profile(epoch.max(1)).ok();
             if profile.is_some() && fec.encoder_generation() != generation {
@@ -555,7 +567,7 @@ mod tests {
             (30, 0.25, 1.0),
             (20, 0.05, 1.0),
         ] {
-            let outcome = run(percent, budget, 6_000);
+            let outcome = run(percent, budget, 6_000, Duration::from_millis(1));
             assert!(
                 outcome.residual_loss <= outcome.link_loss * unrepaired,
                 "{percent}% loss, budget {budget}: {:.3} lost on the link, {:.3} left, {:.2} repairs per source",
