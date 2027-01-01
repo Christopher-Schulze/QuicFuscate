@@ -379,17 +379,19 @@ impl QuicFuscateConnection {
                     }
                     Err(error) => return Err(error.into()),
                 }
-                Self::drain_masque_datagrams(
-                    h3,
-                    &mut self.conn,
-                    &self.stealth_manager,
-                    &MasqueDispatchContext {
-                        bindings: &bindings,
-                        normalizer: &self.tunnel_ingress_normalizer,
-                        local_flows: &self.masque_local_flows,
-                        peer_flows: &self.masque_peer_flows,
-                    },
-                );
+                if !self.masque_datagrams_held {
+                    Self::drain_masque_datagrams(
+                        h3,
+                        &mut self.conn,
+                        &self.stealth_manager,
+                        &MasqueDispatchContext {
+                            bindings: &bindings,
+                            normalizer: &self.tunnel_ingress_normalizer,
+                            local_flows: &self.masque_local_flows,
+                            peer_flows: &self.masque_peer_flows,
+                        },
+                    );
+                }
             }
             // Always drain MASQUE datagrams after the H3 event loop exits.
             // QUIC DATAGRAM frames (carrying MASQUE CONNECT-UDP payloads) are
@@ -397,7 +399,7 @@ impl QuicFuscateConnection {
             // never returned by h3.poll(). Without this post-loop drain, TUN
             // uplink packets would be silently dropped whenever the H3 event
             // queue is empty (the common case after handshake).
-            if let Some(ref mut h3) = self.h3_conn {
+            if let Some(h3) = self.h3_conn.as_mut().filter(|_| !self.masque_datagrams_held) {
                 Self::drain_masque_datagrams(
                     h3,
                     &mut self.conn,
@@ -585,6 +587,39 @@ impl QuicFuscateConnection {
                 );
             }
         }
+    }
+
+    /// Let received tunnel packets wait until [`Self::deliver_masque_datagrams`].
+    ///
+    /// Whoever reads a whole wave from its socket delivers it at once. The packets then leave in
+    /// the order of their numbers, and TCP segments join to large frames for the tunnel device.
+    pub(crate) fn hold_masque_datagrams(&mut self, held: bool) {
+        self.masque_datagrams_held = held;
+    }
+
+    /// Hand all waiting tunnel packets to their sinks.
+    pub(crate) fn deliver_masque_datagrams(&mut self) {
+        self.masque_datagrams_held = false;
+        let Some(h3) = self.h3_conn.as_mut() else { return };
+        let bindings = Http3PollBindings {
+            masque_datagram_cb: &self.masque_datagram_cb,
+            masque_control_cb: &self.masque_control_cb,
+            masque_cb: &self.masque_cb,
+            masque_relay_cb: &self.masque_relay_cb,
+            private_packet_protection_cb: &self.private_packet_protection_cb,
+            memory_pool: self.optimization_manager.memory_pool_ref(),
+        };
+        Self::drain_masque_datagrams(
+            h3,
+            &mut self.conn,
+            &self.stealth_manager,
+            &MasqueDispatchContext {
+                bindings: &bindings,
+                normalizer: &self.tunnel_ingress_normalizer,
+                local_flows: &self.masque_local_flows,
+                peer_flows: &self.masque_peer_flows,
+            },
+        );
     }
 
     fn drain_masque_datagrams(

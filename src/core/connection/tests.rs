@@ -652,6 +652,50 @@ fn outer_request_cost(cap: u64, connect_ip: bool) -> (u64, u64) {
 }
 
 #[test]
+fn held_tunnel_packets_leave_together_and_in_order() {
+    let mut pair = FecPair::new(StealthConfig::stealth());
+    let sink: crate::core::DatagramHandler =
+        Arc::new(std::sync::Mutex::new(Box::new(|_: &[u8]| {})));
+    pair.client.set_masque_datagram_cb(sink);
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let store = Arc::clone(&received);
+    pair.server.set_masque_datagram_cb(Arc::new(std::sync::Mutex::new(Box::new(
+        move |packet: &[u8]| store.lock().unwrap().extend(packet.last().copied()),
+    ))));
+    pair.client.ensure_http3_initialized().expect("HTTP/3");
+    pair.server.ensure_http3_initialized().expect("HTTP/3");
+    pair.settle();
+    let stream = pair.client.ensure_masque_tunnel().expect("CONNECT-IP").expect("tunnel stream");
+    pair.settle();
+    pair.server.poll_http3().expect("request");
+    assert!(pair.server.accept_peer_masque_tunnel().expect("response"));
+    pair.settle();
+    pair.client.poll_http3().expect("response");
+
+    let wire: Vec<_> = (1..=3u8)
+        .map(|number| {
+            let mut packet =
+                vec![0x45, 0, 0, 29, 0, 0, 0x40, 0, 64, 17, 0, 0, 10, 0, 1, 2, 10, 0, 1, 1];
+            packet.extend([0x30, 0x39, 0x30, 0x39, 0, 9, 0, 0, number]);
+            pair.client.send_tunnel_packet(stream, &packet).expect("tunnel packet");
+            FecPair::drain(&pair.time, &mut pair.client)
+        })
+        .collect();
+    pair.server.hold_masque_datagrams(true);
+    for index in [2, 0, 1] {
+        pair.deliver(&wire[index]);
+        pair.server.poll_http3().expect("poll");
+    }
+    assert!(received.lock().unwrap().is_empty(), "nothing leaves while it is held");
+    pair.server.deliver_masque_datagrams();
+    assert_eq!(*received.lock().unwrap(), [1, 2, 3]);
+    // Later packets go their usual way again.
+    pair.deliver(&wire[0]);
+    pair.server.poll_http3().expect("poll");
+    assert_eq!(received.lock().unwrap().len(), 3, "a duplicate is not delivered twice");
+}
+
+#[test]
 fn outer_hop_persona_header_delta_debits_wire_budget() {
     for connect_ip in [false, true] {
         let (bare, nothing) = outer_request_cost(0, connect_ip);

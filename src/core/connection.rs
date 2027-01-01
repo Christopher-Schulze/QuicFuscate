@@ -133,6 +133,8 @@ pub struct QuicFuscateConnection {
     // the callback can be installed once instead of rebound per datagram.
     masque_datagram_auth_gate: Arc<std::sync::atomic::AtomicBool>,
     masque_logical_addr: Arc<arc_swap::ArcSwap<SocketAddr>>,
+    /// Received tunnel packets wait for the end of the wave, see `hold_masque_datagrams`.
+    masque_datagrams_held: bool,
     masque_downlink_queue: Option<Arc<std::sync::Mutex<MasqueDownlinkQueue>>>,
     masque_downlink_retry: Option<Vec<u8>>,
     masque_control_cb: Option<CapsuleHandler>,
@@ -743,6 +745,7 @@ impl QuicFuscateConnection {
                 std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
                 0,
             ))),
+            masque_datagrams_held: false,
             masque_downlink_queue: None,
             masque_downlink_retry: None,
             masque_control_cb: None,

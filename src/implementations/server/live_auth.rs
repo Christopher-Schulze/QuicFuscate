@@ -1238,6 +1238,9 @@ fn send_client_assignment(
     }
 }
 
+/// Most packets of one client that wait for each other. The queue between clients holds more.
+const WAVE_DELIVERY_PACKETS: usize = 32;
+
 pub(super) fn record_live_tun_fault(
     fault_slot: &Arc<Mutex<Option<DataPlaneFault>>>,
     notify: &Arc<tokio::sync::Notify>,
@@ -1497,6 +1500,12 @@ pub(super) async fn process_live_server_client_datagram(
 
     let stream_response_queue = conn.masque_downlink_queue();
 
+    // The packets of a logged-in client wait for the end of the wave, see `flush_received_clients`.
+    conn.hold_masque_datagrams(
+        migration_from.is_none()
+            && auth_gate.load(AtomicOrdering::Relaxed)
+            && conn.conn.dgram_recv_queue_len() < WAVE_DELIVERY_PACKETS,
+    );
     if let Err(error) = conn.poll_http3_with_headers(
         |_sid, headers| match evaluate_qkey_http3_headers(
             headers,
@@ -1731,6 +1740,7 @@ pub(super) async fn process_live_server_client_datagram(
             flush_pending: true,
         });
     }
+    conn.deliver_masque_datagrams();
 
     flush_live_server_outgoing(
         socket,

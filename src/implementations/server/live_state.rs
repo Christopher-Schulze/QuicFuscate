@@ -1086,7 +1086,7 @@ impl LiveServerState {
         Ok(packets)
     }
 
-    /// Send what a receive burst left to answer, once per client that took part in it.
+    /// Deliver what a receive burst brought and send the answers, once per client in it.
     pub(super) async fn flush_received_clients(
         &mut self,
         received: &mut ReceivedClients,
@@ -1094,6 +1094,12 @@ impl LiveServerState {
         out: &mut [u8],
         metrics: &Metrics,
     ) -> Result<(), qf_engine_types::DataPlaneFault> {
+        for (addr, _) in received.iter() {
+            if let Some(conn) = self.get_mut(addr) {
+                conn.deliver_masque_datagrams();
+                self.drain_client_fanout(metrics);
+            }
+        }
         for (addr, datagrams) in received.drain(..) {
             // Each datagram may release a full send burst, as if it had been answered alone.
             for _ in 0..datagrams {

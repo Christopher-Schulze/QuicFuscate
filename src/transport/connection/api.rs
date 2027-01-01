@@ -559,7 +559,6 @@ impl Connection {
     }
 
     /// Number of DATAGRAMs currently in the receive queue.
-    #[cfg(any(test, feature = "rust-tests"))]
     pub fn dgram_recv_queue_len(&self) -> usize {
         self.dgram_recv_queue.len()
     }
