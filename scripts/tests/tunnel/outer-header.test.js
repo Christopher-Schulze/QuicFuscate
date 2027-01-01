@@ -12,8 +12,8 @@ const LINK = clientSubnet(1);
 const PERSONAS = { windows: [128, true, "chrome"], macos: [64, true, "safari"], linux: [64, true, "firefox"], android: [64, true, "chrome"], ios: [64, false, "safari"] };
 /** What the browsers themselves send. @type {Record<string, Record<string, any>>} */
 const FIXTURES = /** @type {any} */ (Bun.TOML.parse(readFileSync(new URL("../../../crates/qf-stealth/fixtures/transport_params.toml", import.meta.url), "utf8")));
-/** Known differences: the provider has no post-quantum and no ffdhe groups and no P-521, and the project offers no ChaCha20 over QUIC. */
-const [MISSING_GROUPS, MISSING_SUITE] = [["0x11ec", "0x0019", "0x0100", "0x0101"], "0x1303"];
+/** Known differences: the provider has no ffdhe groups and no P-521, and the project offers no ChaCha20 over QUIC. */
+const [MISSING_GROUPS, MISSING_SUITE] = [["0x0019", "0x0100", "0x0101"], "0x1303"];
 
 test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (family) => withNetwork(async (net) => {
   const { server, client } = await net.standard();
@@ -64,6 +64,7 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     expect(reserved.filter(Boolean).length).toBe(1);
     if (real.reserved_version === "first") expect(reserved[0]).toBe(true);
     expect(sent.cipher_suites).toEqual(real.cipher_suites.filter((/** @type {string} */ suite) => suite !== MISSING_SUITE));
+    expect(sent.key_share_groups).toEqual(browser === "safari" ? ["0x001d"] : ["0x11ec", "0x001d"]);
     expect(sent.supported_groups).toEqual(real.supported_groups.filter((/** @type {string} */ group) => !MISSING_GROUPS.includes(group)));
     expect(sent.alpn).toEqual(real.alpn);
 
@@ -76,7 +77,12 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     const pieces = frames.filter((frame) => frame.startsWith("crypto"));
     if (real.initial_layout === "split-name") {
       const middle = (sent.server_name_at ?? 0) + (SERVER_NAME.length >> 1);
-      expect(pieces).toEqual([`crypto ${middle}+${sent.length - middle}`, `crypto 0+${middle}`]);
+      const ranges = pieces.map((piece) => piece.slice("crypto ".length).split("+").map(Number)).map(([from, length]) => [from, from + length]);
+      // Two packets, and the one with the name holds it in two halves, the later one first.
+      expect(ranges.length).toBe(3);
+      const later = ranges.findIndex(([from]) => from === middle);
+      expect(later).toBeGreaterThanOrEqual(0);
+      expect(ranges[later + 1][1]).toBe(middle);
     } else if (real.initial_layout === "shuffled") {
       expect(frames.filter((frame) => frame === "ping").length).toBeGreaterThan(0);
       expect(frames.filter((frame) => frame.startsWith("padding")).length).toBeGreaterThan(0);

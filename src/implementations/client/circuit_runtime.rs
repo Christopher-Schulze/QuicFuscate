@@ -473,6 +473,10 @@ impl ClientDataPlane {
                 hop.set_circuit_context(circuit_id, remaining);
             }
             self.hop_started_at[hop_index] = Some(hop.protocol_clock().now());
+            // Its first packets must fit into the link that carries them.
+            if let Some(carrier) = self.hops.last() {
+                hop.apply_inner_mtu_ceiling(carrier.next_hop_masque_payload_limit());
+            }
             self.hops.push(hop);
         }
         Ok(())

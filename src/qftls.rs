@@ -16,6 +16,7 @@ use qf_transport_types::QUIC_FIXED_BIT;
 use qf_transport_version::VersionInformation;
 use qf_transport_version::{PROTOCOL_VERSION, PROTOCOL_VERSION_V2};
 
+mod hybrid_key_exchange;
 mod packet_protection;
 mod private_protocol;
 
@@ -491,6 +492,8 @@ pub trait QuicTlsProvider: Send + Sync {
         level: Level,
         max_len: usize,
     ) -> Result<Option<(u64, Vec<u8>)>, ConnectionError>;
+    /// CRYPTO bytes at the selected encryption level that were never taken.
+    fn unsent_crypto(&self, level: Level) -> &[u8];
     /// Retire an acknowledged CRYPTO range at the selected encryption level.
     fn ack_crypto(&mut self, level: Level, offset: u64, length: u64)
         -> Result<(), ConnectionError>;
@@ -871,6 +874,9 @@ impl QuicTlsProvider for RustlsProvider {
         max_len: usize,
     ) -> Result<Option<(u64, Vec<u8>)>, ConnectionError> {
         self.0.next_crypto_frame(level, max_len)
+    }
+    fn unsent_crypto(&self, level: Level) -> &[u8] {
+        self.0.unsent_crypto(level)
     }
     fn ack_crypto(
         &mut self,

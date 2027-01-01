@@ -121,6 +121,8 @@ pub struct Connection {
     // TLS provider (rustls)
     pub(super) tls_provider: Option<Box<dyn crate::qftls::QuicTlsProvider>>,
     pub(super) tls_profile: Option<qf_stealth::TlsProfile>,
+    /// Where the persona cuts its ClientHello. Found when the message starts to leave, for all of its packets.
+    pub(super) client_hello_cut: Option<u64>,
     /// Immutable environment generation used by all TLS provider rebuilds for this connection.
     pub(super) environment: Arc<crate::env_utils::EnvSnapshot>,
     pub(super) conn_bytes_sent: u64,

@@ -2468,19 +2468,25 @@ fn sent_flights_carry_minimal_rfc_length_field() {
     for version in [PROTOCOL_VERSION, crate::transport::PROTOCOL_VERSION_V2] {
         let (mut client, mut server, c2s, s2c) = live_tls_client_server(version, "rfc-length-send");
         let mut packet = [0u8; 4096];
-        let (client_len, _) = client.send(&mut packet).unwrap();
-        let (client_hdr, client_pn_off) = packet::parse_header(&packet[..client_len], 0).unwrap();
-        assert_eq!(client_hdr.ty, PacketType::Initial);
-        let declared = client_hdr.length.expect("Initial carries Length") as usize;
-        assert_eq!(client_pn_off + declared, client_len);
-        let varint_width = qf_transport_pn::varint::varint_len(client_hdr.length.unwrap());
-        let (decoded, used) = crate::transport::varint::read_varint(
-            &packet[client_pn_off - varint_width..client_pn_off],
-        )
-        .unwrap();
-        assert_eq!(decoded as usize, declared);
-        assert_eq!(used, varint_width);
-        server.recv(&mut packet[..client_len], &c2s).unwrap();
+        // The key share of a browser fills more than one packet.
+        let mut client_packets = 0;
+        while let Ok((client_len, _)) = client.send(&mut packet) {
+            client_packets += 1;
+            let (client_hdr, client_pn_off) =
+                packet::parse_header(&packet[..client_len], 0).unwrap();
+            assert_eq!(client_hdr.ty, PacketType::Initial);
+            let declared = client_hdr.length.expect("Initial carries Length") as usize;
+            assert_eq!(client_pn_off + declared, client_len);
+            let varint_width = qf_transport_pn::varint::varint_len(client_hdr.length.unwrap());
+            let (decoded, used) = crate::transport::varint::read_varint(
+                &packet[client_pn_off - varint_width..client_pn_off],
+            )
+            .unwrap();
+            assert_eq!(decoded as usize, declared);
+            assert_eq!(used, varint_width);
+            server.recv(&mut packet[..client_len], &c2s).unwrap();
+        }
+        assert_eq!(client_packets, 2);
 
         let (server_len, _) = server.send(&mut packet).unwrap();
         let (server_hdr, server_pn_off) = packet::parse_header(&packet[..server_len], 0).unwrap();
@@ -2505,8 +2511,9 @@ fn coalesced_datagram_processes_each_declared_packet() {
     for version in [PROTOCOL_VERSION, crate::transport::PROTOCOL_VERSION_V2] {
         let (mut client, mut server, c2s, s2c) = live_tls_client_server(version, "rfc-coalesce");
         let mut packet = [0u8; 4096];
-        let (client_len, _) = client.send(&mut packet).unwrap();
-        server.recv(&mut packet[..client_len], &c2s).unwrap();
+        while let Ok((client_len, _)) = client.send(&mut packet) {
+            server.recv(&mut packet[..client_len], &c2s).unwrap();
+        }
         let (first_len, _) = server.send(&mut packet).unwrap();
         let first_flight = packet[..first_len].to_vec();
         let (second_len, _) = server.send(&mut packet).expect("second server flight");

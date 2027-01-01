@@ -298,6 +298,7 @@ impl Connection {
             stream_limits,
             tls_provider: None,
             tls_profile: None,
+            client_hello_cut: None,
             environment,
             conn_bytes_sent: 0,
             pending_control: VecDeque::new(),

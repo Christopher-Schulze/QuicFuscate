@@ -1809,13 +1809,13 @@ A persona sets the TLS suite order, key exchange groups, ALPN `h3`, QUIC transpo
 
 `bun scripts/qf.js capture <chrome | firefox>` shows what the installed browser sends first. It starts the browser without a window and with an empty profile, gives it one local address, opens the Initial packets and prints ClientHello, transport parameters, packet sizes and frames.
 
-A Chrome or Edge persona cuts its ClientHello into random pieces with pings and padding between them and sends datagrams of 1250 bytes. A Firefox persona cuts it in the middle of the server name, sends the later half first and uses 1252 bytes. The browsers need two packets for it, because their key share is larger, ours fits into one. A Safari persona and connections without one send it in one piece of at least 1200 bytes.
+A Chrome or Edge persona cuts its ClientHello into random pieces with pings and padding between them and sends datagrams of 1250 bytes. A Firefox persona cuts it in the middle of the server name, sends the later half first and uses 1252 bytes. It takes two packets, as in the browsers. They also mix the pieces across both packets, ours stay in order from one packet to the next. A Safari persona and connections without one send it in one piece of at least 1200 bytes.
 
 In `stealth`, `Stealth MAX` and `dynamic` the connection IDs have the length of the browser too: 0 bytes for the own one and 8 for the server with Chrome and Edge, 3 and 8 to 20 with Firefox. This also saves up to 20 bytes in every packet from the server. All other connections use 20 bytes for both.
 
 What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Firefox starts with a random packet number. Both always send the ECH extension, with or without a real key.
 
-Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no ML-KEM key share, no P-521 group, no control over all extension positions, and its own list of signature algorithms, which includes Ed25519. By a rule of this project ChaCha20 is not offered, while browsers offer it as their second or third suite. A tunnel test opens our own first packets and compares everything else with the captures. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).
+Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no P-521 group, no P-256 key share of Firefox, no control over all extension positions, and its own list of signature algorithms, which includes Ed25519. By a rule of this project ChaCha20 is not offered, while browsers offer it as their second or third suite. A tunnel test opens our own first packets and compares everything else with the captures. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).
 
 ### Session Tickets and Resumption
 
@@ -2134,9 +2134,14 @@ The negotiation runs in capsule `0x41` on the accepted MASQUE flow. It starts af
 | AEGIS-128L | `aegis` 0.9.18 through `LibAegis128L` |
 | SHA-256, HMAC, HKDF | ring |
 | TLS handshake, X25519, P-256, P-384 | rustls with ring |
+| `X25519MLKEM768`, which also resists quantum computers | `src/qftls/hybrid_key_exchange.rs`: ring for X25519, `ml-kem` for ML-KEM-768 |
 | HPKE for ECH | `crates/qf-hpke` (RustCrypto) |
 
-ring calculates GHASH internally. The project has no own AES, GHASH, ChaCha20, Poly1305, AEGIS or MORUS code, and the old `QUICFUSCATE_GHASH*` switches do not exist. Post-quantum key exchange is not available.
+ring calculates GHASH internally. The project has no own AES, GHASH, ChaCha20, Poly1305, AEGIS or MORUS code, and the old `QUICFUSCATE_GHASH*` switches do not exist. The lattice scheme ML-KEM-768 comes from the RustCrypto crate `ml-kem`.
+
+### Key Exchange
+
+A Chrome, Edge or Firefox persona offers `X25519MLKEM768` first, and every server prefers it. Traffic that somebody records today stays closed even if elliptic curves are broken later, and it stays as safe as X25519 if the lattice part is. A peer that does not know the group, such as release 0.6.1, takes the X25519 share that is sent next to it, without another round trip. A Safari persona and clients without a persona offer X25519 first and no lattice part.
 
 ### Key and Nonce Lifecycle
 

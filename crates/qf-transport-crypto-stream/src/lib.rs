@@ -39,6 +39,11 @@ impl CryptoStream {
         Self::default()
     }
 
+    /// What was queued and never sent.
+    pub fn unsent(&self) -> &[u8] {
+        &self.send_buf
+    }
+
     /// Queues data to be sent in CRYPTO frames.
     pub fn send(&mut self, data: &[u8]) -> Result<(), ConnectionError> {
         let queued = self

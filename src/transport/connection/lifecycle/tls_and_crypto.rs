@@ -478,7 +478,19 @@ impl Connection {
         max_len: usize,
     ) -> Result<Option<(u64, Vec<u8>)>, crate::error::ConnectionError> {
         if let Some(provider) = &mut self.tls_provider {
-            provider.next_crypto_frame(level, max_len)
+            let frame = provider.next_crypto_frame(level, max_len)?;
+            // A lost start is sent again, and then nothing new is waiting behind it.
+            if let (Some((0, start)), qf_transport_types::QuicEncryptionLevel::Initial, None) =
+                (&frame, level, self.client_hello_cut)
+            {
+                let layout = self.tls_profile.as_ref().filter(|_| !self.is_server).map(|profile| {
+                    let family = qf_stealth::EngineFamily::from_browser(profile.browser);
+                    qf_stealth::transport_params::transport_param_fixture(family).initial_layout()
+                });
+                let hello = [start, provider.unsent_crypto(level)].concat();
+                self.client_hello_cut = layout.and_then(|layout| layout.cut_of(&hello));
+            }
+            Ok(frame)
         } else {
             let mut crypto = self.crypto.write();
             let stream = match level {
@@ -530,6 +542,7 @@ impl Connection {
         super::super::rand::rand_bytes(&mut scid);
         super::super::rand::rand_bytes(&mut dcid);
         // New IDs, as long as before.
+        self.client_hello_cut = None;
         self.scid = ConnectionId::from_ref(&scid[..self.scid.as_ref().len()]);
         self.initial_dcid = ConnectionId::from_ref(&dcid[..self.initial_dcid.as_ref().len()]);
         self.original_dcid = self.initial_dcid;

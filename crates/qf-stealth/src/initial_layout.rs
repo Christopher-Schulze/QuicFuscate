@@ -33,23 +33,32 @@ pub enum InitialPiece {
 }
 
 impl InitialLayout {
-    /// The payload for `data`, which starts at `offset` of the handshake. It carries every byte once and takes at most
-    /// `room` bytes, unless `data` alone needs more.
+    /// Where this browser cuts a complete ClientHello, if it has a fixed place.
+    pub fn cut_of(self, hello: &[u8]) -> Option<u64> {
+        let cut = if self == Self::SplitName { middle_of_server_name(hello) } else { None };
+        cut.map(|cut| cut as u64)
+    }
+
+    /// The payload for `data`, which starts at `offset` of the handshake, with the place from [`Self::cut_of`]. It carries
+    /// every byte once and takes at most `room` bytes, unless `data` alone needs more.
     pub fn arrange(
         self,
         data: &[u8],
         offset: u64,
+        cut: Option<u64>,
         room: usize,
         random: &mut dyn RngCore,
     ) -> Vec<InitialPiece> {
         let whole = 0..data.len();
         match self {
             Self::Whole => vec![InitialPiece::Ping, InitialPiece::Crypto(whole)],
-            Self::SplitName => match middle_of_server_name(data).filter(|_| offset == 0) {
-                Some(middle) => {
-                    vec![InitialPiece::Crypto(middle..data.len()), InitialPiece::Crypto(0..middle)]
+            // The name stands in one of the packets, and its halves change places there.
+            Self::SplitName => match cut.and_then(|cut| cut.checked_sub(offset)) {
+                Some(cut) if cut > 0 && cut < data.len() as u64 => {
+                    let cut = cut as usize;
+                    vec![InitialPiece::Crypto(cut..data.len()), InitialPiece::Crypto(0..cut)]
                 }
-                None => vec![InitialPiece::Crypto(whole)],
+                _ => vec![InitialPiece::Crypto(whole)],
             },
             Self::Shuffled => shuffle(whole, offset, room, random),
         }
@@ -195,19 +204,31 @@ mod tests {
     #[test]
     fn firefox_cuts_the_server_name_and_sends_the_later_half_first() {
         let data = hello("vpn.example.org");
-        let pieces = InitialLayout::SplitName.arrange(&data, 0, 1_200, &mut rand::rng());
+        let cut = InitialLayout::SplitName.cut_of(&data);
+        let arrange = |data: &[u8], offset: usize| {
+            let (offset, random) = (offset as u64, &mut rand::rng());
+            InitialLayout::SplitName.arrange(data, offset, cut, 1_200, random)
+        };
+        let pieces = arrange(&data, 0);
         let [InitialPiece::Crypto(first), InitialPiece::Crypto(second)] = &pieces[..] else {
             panic!("two pieces expected: {pieces:?}");
         };
         assert!(data[second.clone()].ends_with(b"vpn.exa"));
         assert!(data[first.clone()].starts_with(b"mple.org"));
         assert_eq!(joined(&pieces, &data), data);
-        // Only the start of the handshake can hold the name, and a message without one stays whole.
-        for (data, offset) in [(data.clone(), 300), (hello(""), 0), (vec![2; 90], 0), (vec![1], 0)]
-        {
-            let pieces = InitialLayout::SplitName.arrange(&data, offset, 1_200, &mut rand::rng());
-            assert_eq!(pieces, [InitialPiece::Crypto(0..data.len())]);
+        // The name may stand in the second packet.
+        let middle = cut.expect("a name") as usize;
+        let (start, end) = data.split_at(middle - 20);
+        assert_eq!(arrange(start, 0), [InitialPiece::Crypto(0..start.len())]);
+        let expected = [InitialPiece::Crypto(20..end.len()), InitialPiece::Crypto(0..20)];
+        assert_eq!(arrange(end, start.len()), expected);
+        for (part, offset) in [(&data[..middle], 0), (&data[middle..], middle)] {
+            assert_eq!(arrange(part, offset), [InitialPiece::Crypto(0..part.len())]);
         }
+        for data in [hello(""), vec![2; 90], vec![1], Vec::new()] {
+            assert_eq!(InitialLayout::SplitName.cut_of(&data), None);
+        }
+        assert_eq!(InitialLayout::Shuffled.cut_of(&data), None);
     }
 
     #[test]
@@ -233,7 +254,7 @@ mod tests {
         for seed in 0..1_000 {
             let mut random = StdRng::seed_from_u64(seed);
             let room = if seed % 2 == 0 { 1_150 } else { data.len() + 20 };
-            let pieces = InitialLayout::Shuffled.arrange(&data, 1_000, room, &mut random);
+            let pieces = InitialLayout::Shuffled.arrange(&data, 1_000, None, room, &mut random);
             assert_eq!(joined(&pieces, &data), data);
             assert_eq!(length(&pieces, 1_000), room, "{pieces:?}");
             assert!(pieces.contains(&InitialPiece::Ping));
@@ -254,7 +275,7 @@ mod tests {
         assert_eq!(most_parts, SHUFFLED_EXTRA_FRAMES + 1);
         assert!(whole_names < 900, "the name often stands in more than one piece");
         // Without any room the data still leaves.
-        let pieces = InitialLayout::Shuffled.arrange(&data, 0, 0, &mut rand::rng());
+        let pieces = InitialLayout::Shuffled.arrange(&data, 0, None, 0, &mut rand::rng());
         assert_eq!(pieces, [InitialPiece::Crypto(0..data.len())]);
     }
 }

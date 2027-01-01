@@ -121,6 +121,8 @@ hex = "0.4"
 maxminddb = { version = "0.35", optional = true }
 maybenot = "2.2.2"
 maybenot-simulator = { version = "2.2.1", optional = true }
+# Lattice half of the X25519MLKEM768 key exchange that browsers offer. ring has none.
+ml-kem = { version = "0.3.8", default-features = false, features = ["getrandom", "zeroize"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring = { version = "0.7", optional = true }

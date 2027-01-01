@@ -142,6 +142,14 @@ fn crypto_provider_without_chacha() -> rustls::crypto::CryptoProvider {
     provider
 }
 
+/// What a server accepts: first the exchange that also resists quantum computers, then the groups of ring. Clients that
+/// do not know it choose as before.
+fn server_crypto_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = crypto_provider_without_chacha();
+    provider.kx_groups.insert(0, super::hybrid_key_exchange::X25519_MLKEM768);
+    provider
+}
+
 fn standard_cipher_suite(
     suite: rustls::CipherSuite,
 ) -> Result<StandardCipherSuite, ConnectionError> {
@@ -187,9 +195,10 @@ fn crypto_provider_for_profile(
 
     // supported_groups/key shares: advertise only groups rustls can mint
     // real key shares for, in captured persona order (TODO-1047). Groups the
-    // engine offers but ring cannot mint (for example X25519MLKEM768 or
-    // FFDHE) are dropped here, never faked.
-    let mintable = provider.kx_groups.clone();
+    // engine offers but nobody here can mint (P-521 and FFDHE) are dropped,
+    // never faked.
+    let mut mintable = provider.kx_groups.clone();
+    mintable.push(super::hybrid_key_exchange::X25519_MLKEM768);
     let projected_groups: Vec<_> = profile
         .groups
         .iter()
@@ -238,8 +247,7 @@ impl rustls::client::ResolvesClientCert for NoClientCertificate {
     }
 }
 
-static STANDARD_SESSION_STORE: OnceLock<Arc<rustls::client::ClientSessionMemoryCache>> =
-    OnceLock::new();
+static STANDARD_SESSION_STORE: OnceLock<Arc<SessionsWithoutHint>> = OnceLock::new();
 static EARLY_SERVER_SESSION_STORE: OnceLock<Arc<dyn rustls::server::StoresServerSessions>> =
     OnceLock::new();
 static NO_CLIENT_CERTIFICATE: OnceLock<Arc<NoClientCertificate>> = OnceLock::new();
@@ -254,9 +262,60 @@ fn no_client_certificate() -> Arc<NoClientCertificate> {
     NO_CLIENT_CERTIFICATE.get_or_init(|| Arc::new(NoClientCertificate)).clone()
 }
 
+/// The sessions of this process, without the key exchange that a server chose last time.
+///
+/// With that hint a client sends a share for this group alone. A server that learned a better one since then asks for
+/// another ClientHello, which costs a round trip, fails for a resumed session and is nothing a browser does.
+#[derive(Debug)]
+struct SessionsWithoutHint(rustls::client::ClientSessionMemoryCache);
+
+impl rustls::client::ClientSessionStore for SessionsWithoutHint {
+    fn set_kx_hint(&self, _: ServerName<'static>, _: rustls::NamedGroup) {}
+
+    fn kx_hint(&self, _: &ServerName<'_>) -> Option<rustls::NamedGroup> {
+        None
+    }
+
+    fn set_tls12_session(
+        &self,
+        server: ServerName<'static>,
+        session: rustls::client::Tls12ClientSessionValue,
+    ) {
+        self.0.set_tls12_session(server, session);
+    }
+
+    fn tls12_session(
+        &self,
+        server: &ServerName<'_>,
+    ) -> Option<rustls::client::Tls12ClientSessionValue> {
+        self.0.tls12_session(server)
+    }
+
+    fn remove_tls12_session(&self, server: &ServerName<'static>) {
+        self.0.remove_tls12_session(server);
+    }
+
+    fn insert_tls13_ticket(
+        &self,
+        server: ServerName<'static>,
+        ticket: rustls::client::Tls13ClientSessionValue,
+    ) {
+        self.0.insert_tls13_ticket(server, ticket);
+    }
+
+    fn take_tls13_ticket(
+        &self,
+        server: &ServerName<'static>,
+    ) -> Option<rustls::client::Tls13ClientSessionValue> {
+        self.0.take_tls13_ticket(server)
+    }
+}
+
 fn standard_session_resumption() -> rustls::client::Resumption {
     let store: Arc<dyn rustls::client::ClientSessionStore> = STANDARD_SESSION_STORE
-        .get_or_init(|| Arc::new(rustls::client::ClientSessionMemoryCache::new(256)))
+        .get_or_init(|| {
+            Arc::new(SessionsWithoutHint(rustls::client::ClientSessionMemoryCache::new(256)))
+        })
         .clone();
     rustls::client::Resumption::store(store)
 }
@@ -995,13 +1054,12 @@ impl RustlsProviderImpl {
             }
         };
 
-        let config =
-            ServerConfig::builder_with_provider(Arc::new(crypto_provider_without_chacha()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|e| ConnectionError::TlsError(format!("Protocol version error: {}", e)))?
-                .with_no_client_auth()
-                .with_single_cert(certs, key)
-                .map_err(|e| ConnectionError::TlsError(format!("Cert error: {}", e)))?;
+        let config = ServerConfig::builder_with_provider(Arc::new(server_crypto_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| ConnectionError::TlsError(format!("Protocol version error: {}", e)))?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|e| ConnectionError::TlsError(format!("Cert error: {}", e)))?;
 
         let mut config = config;
         #[cfg(feature = "wire-proof")]
@@ -1497,6 +1555,13 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
     ) -> Result<Option<(u64, Vec<u8>)>, ConnectionError> {
         self.flush_handshake_io()?;
         self.crypto_stream_mut(level).next_crypto_frame(max_len)
+    }
+    fn unsent_crypto(&self, level: Level) -> &[u8] {
+        match level {
+            Level::Initial => self.crypto_initial.unsent(),
+            Level::Handshake => self.crypto_handshake.unsent(),
+            _ => self.crypto_application.unsent(),
+        }
     }
     fn ack_crypto(
         &mut self,

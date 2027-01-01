@@ -182,7 +182,10 @@ impl Connection {
             .probe_target()
             .map(|target| target.min(self.dgram_send_max_size).min(out.len()))
             .filter(|target| {
+                // A probe is a packet of its own. During the handshake its size would apply
+                // to the handshake packets instead, and a narrow path would drop them all.
                 self.is_established
+                    && self.tls_handshake_complete()
                     && self.pmtu.should_send_probe(now)
                     && !self
                         .admitted_batch_frames
@@ -1280,7 +1283,7 @@ impl Connection {
             } else {
                 let layout = persona.map(|fixture| fixture.initial_layout()).unwrap_or_default();
                 let room = min_packet_len.saturating_sub(off + 16);
-                layout.arrange(&data, offset, room, &mut ::rand::rng())
+                layout.arrange(&data, offset, self.client_hello_cut, room, &mut ::rand::rng())
             };
             for piece in pieces {
                 let frame = match piece {
