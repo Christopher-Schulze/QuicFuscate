@@ -166,9 +166,10 @@ async fn recv_connected_segments(
 }
 
 /// Persistent RX slot count for the connected-socket burst receive path. On
-/// Linux every slot must hold a full `UDP_GRO` super-buffer (64 KiB); other
-/// platforms use a single slot via the `recv_connected_segments` fallback.
-const RX_BURST_SLOTS: usize = 8;
+/// Linux every slot must hold a full `UDP_GRO` super-buffer (64 KiB). A
+/// small burst makes many short writes to the tunnel device, and each of them
+/// is acknowledged on its own, which costs both ends.
+const RX_BURST_SLOTS: usize = 64;
 const RX_BURST_SLOT_CAP: usize = 1 << 16;
 
 /// One entry of a [`recv_connected_burst`] result: `buf_index` selects the
@@ -227,7 +228,7 @@ async fn recv_connected_burst(
         .await
 }
 
-/// Non-Linux fallback: one datagram per wake via `recv_connected_segments`.
+/// Non-Linux burst: waits for one datagram and takes those that are already there as well.
 #[cfg(not(target_os = "linux"))]
 async fn recv_connected_burst(
     socket: &tokio::net::UdpSocket,
@@ -236,6 +237,11 @@ async fn recv_connected_burst(
     let (len, gso_size) = recv_connected_segments(socket, &mut bufs[0]).await?;
     let mut slots = SmallVec::new();
     slots.push(ConnectedRxSlot { buf_index: 0, len, gso_size });
+    for (buf_index, buf) in bufs.iter_mut().enumerate().skip(1) {
+        // An error belongs to the next wait, which reports it again if it lasts.
+        let Ok(len) = socket.try_recv(buf) else { break };
+        slots.push(ConnectedRxSlot { buf_index, len, gso_size: 0 });
+    }
     Ok(slots)
 }
 
@@ -1365,6 +1371,29 @@ mod tokio_udp_tests {
         assert_eq!(slots[0].gso_size, 0);
         assert_eq!(gro_segment_stride(slots[0].len, slots[0].gso_size), payload.len());
         assert_eq!(&bufs[slots[0].buf_index][..slots[0].len], &payload[..]);
+        Ok(())
+    }
+
+    /// What waits is taken in one go and in order. More than fits stays for the next one.
+    #[tokio::test]
+    async fn a_burst_takes_what_is_there_up_to_its_slots() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (server, client) = bind_pair().await?;
+        for number in 0..6u8 {
+            send_connected_datagram(&client, &vec![number; 100 + usize::from(number)]).await?;
+        }
+        let mut bufs = vec![vec![0u8; RX_BURST_SLOT_CAP]; 4];
+        let mut seen = Vec::new();
+        for expected in [4, 2] {
+            let burst = recv_connected_burst(&server, &mut bufs);
+            let slots = timeout(Duration::from_secs(2), burst).await??;
+            assert_eq!(slots.len(), expected);
+            seen.extend(slots.iter().map(|slot| (bufs[slot.buf_index][0], slot.len)));
+        }
+        assert_eq!(
+            seen,
+            (0..6).map(|number| (number, 100 + usize::from(number))).collect::<Vec<_>>()
+        );
         Ok(())
     }
 

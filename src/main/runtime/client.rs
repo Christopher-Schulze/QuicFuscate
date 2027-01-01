@@ -930,12 +930,11 @@ pub(super) async fn run_client(
     // assignment paths above read via plain `recvmsg` without cmsg parsing and
     // must keep single-datagram semantics. From here on the recv branch uses
     // `recv_connected_burst`, which fills the persistent slots below in one
-    // `recvmmsg` on Linux (each slot possibly a GRO super-buffer) and falls
-    // back to a single-datagram `recv_connected_segments` elsewhere.
+    // `recvmmsg` on Linux (each slot possibly a GRO super-buffer) and one read
+    // after the other elsewhere.
     enable_client_gro(&socket);
-    let rx_slot_count = if cfg!(target_os = "linux") { RX_BURST_SLOTS } else { 1 };
     let mut rx_bufs: Vec<Vec<u8>> =
-        (0..rx_slot_count).map(|_| vec![0u8; RX_BURST_SLOT_CAP]).collect();
+        (0..RX_BURST_SLOTS).map(|_| vec![0u8; RX_BURST_SLOT_CAP]).collect();
 
     let exit_reason = 'runtime: loop {
         // Packets of the last burst must not wait for the next event.
