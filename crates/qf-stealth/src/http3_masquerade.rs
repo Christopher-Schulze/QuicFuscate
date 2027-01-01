@@ -360,7 +360,8 @@ impl Http3Masquerade {
             BrowserProfile::Chrome => {
                 let major = self.extract_major_version(ua, "Chrome").unwrap_or(126);
                 format!(
-                    "\"Chromium\";v=\"{0}\", \"Not A(Brand\";v=\"24\", \"Google Chrome\";v=\"{0}\"",
+                    // As Chrome 159 sends it. Order and wording of the unknown brand change with the version.
+                    "\"Google Chrome\";v=\"{0}\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"{0}\"",
                     major
                 )
             }

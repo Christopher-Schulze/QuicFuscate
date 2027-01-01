@@ -17,19 +17,21 @@
 #   unverified-catalog- QuicFuscate catalog values pending a real capture;
 #                       freshness gate reports these as pending verification
 
-snapshot = "2026-09"
+snapshot = "2027-01"
 
 [chrome]
 provenance = "wire-capture"
-captured_at = "2026-09-22"
-browser_version = "Google Chrome 154.0.8037.44"
-source = "lo0 capture via scripts/capture/quic_initial_listener.py, decoded with tshark 4.6.8"
+captured_at = "2027-01-01"
+browser_version = "Google Chrome 159.0.8154.113"
+source = "first connection of the installed browser on macOS, `bun scripts/qf.js capture chrome`, eight runs"
 # Chrome permutes the transport-parameter order per connection and inserts
 # one GREASE transport parameter at a random position.
 randomize_order = true
 grease_tp = true
-grease_value_len = 12
+# Seen with 0, 2, 4, 5, 10, 12 and 13 bytes.
+grease_value_len_max = 15
 version_information = true
+reserved_version = "random"
 # The captured Chrome Initial carried initial_source_connection_id with
 # length 0 (Chrome uses zero-length SCIDs). The runtime emits the real
 # per-connection SCID instead because the transport CID machinery requires
@@ -71,8 +73,8 @@ absent = [
 ]
 notes = "Chrome also sends ECH, ALPS and GREASE TLS extensions; rustls cannot emit those. supported_groups advertises X25519MLKEM768 which rustls cannot mint - mintable subset is applied at the provider."
 
-# ClientHello side of the same capture (extension ids in wire order,
-# GREASE positions kept for documentation).
+# ClientHello side of the same capture. Chrome orders the extensions anew for
+# every connection; this is the first one.
 cipher_suites = ["0x1301", "0x1302", "0x1303"]
 supported_groups = ["0x11ec", "0x001d", "0x0017", "0x0018"]
 key_share_groups = ["0x11ec", "0x001d"]
@@ -82,70 +84,71 @@ signature_algorithms = [
   "0x0501", "0x0806", "0x0601", "0x0201",
 ]
 extension_order = [
-  "0xca34", "0x0039", "0x002d", "0x44cd", "0x12e0", "0x000a",
-  "0x0010", "0x0033", "0x001b", "0x002b", "0x000d", "0xfe0d",
+  "0x44cd", "0x000a", "0x002b", "0x000d", "0x0000", "0xfe0d",
+  "0x001b", "0x0033", "0xca34", "0x0039", "0x002d", "0x0010",
 ]
 
 [firefox]
-provenance = "source-constants"
-captured_at = "2026-09-22"
-browser_version = "Mozilla Firefox 147.0.4 (neqo main)"
-source = "github.com/mozilla/neqo: neqo-transport/src/connection/params.rs, tparams.rs, cid.rs, rtt.rs, tracking.rs"
-# neqo encodes parameters in its internal enum order; the list below follows
-# TransportParameters creation order (defaults first, then configurable).
+provenance = "wire-capture"
+captured_at = "2027-01-01"
+browser_version = "Mozilla Firefox 162.0.2"
+source = "first connection of the installed browser on macOS, `bun scripts/qf.js capture firefox`, eight runs"
+# Eight runs show the same parameters in the same order.
 randomize_order = false
 grease_tp = false
 version_information = true
-active_connection_id_limit = 8
-max_ack_delay = 20
-min_ack_delay = 1000
-initial_max_data = 2097152
-initial_max_stream_data_bidi_local = 1048576
+reserved_version = "first"
+# Firefox uses source connection IDs of 3 bytes. The runtime emits its own.
+initial_source_connection_id_len = 3
+max_idle_timeout = 30000
+initial_max_data = 25165824
+initial_max_stream_data_bidi_local = 12582912
 initial_max_stream_data_bidi_remote = 1048576
 initial_max_stream_data_uni = 1048576
 initial_max_streams_bidi = 100
 initial_max_streams_uni = 100
-max_idle_timeout = 30000
+max_ack_delay = 20
+active_connection_id_limit = 8
+min_ack_delay = 1000
 max_datagram_frame_size = 65535
-grease_quic_bit = true
-reset_stream_at = true
 sends = [
-  "active_connection_id_limit",
-  "max_ack_delay",
-  "min_ack_delay",
+  "max_idle_timeout",
   "initial_max_data",
   "initial_max_stream_data_bidi_local",
   "initial_max_stream_data_bidi_remote",
   "initial_max_stream_data_uni",
   "initial_max_streams_bidi",
   "initial_max_streams_uni",
-  "max_idle_timeout",
-  "max_datagram_frame_size",
-  "grease_quic_bit",
-  "reset_stream_at",
+  "max_ack_delay",
+  "active_connection_id_limit",
   "initial_source_connection_id",
   "version_information",
+  "reset_stream_at",
+  "min_ack_delay",
+  "max_datagram_frame_size",
 ]
 absent = [
   "max_udp_payload_size",
   "ack_delay_exponent",
   "disable_active_migration",
   "preferred_address",
-  "scone",
+  "grease_quic_bit",
   "google_connection_options",
 ]
-notes = "Values are neqo defaults; Firefox does not override the flow-control defaults via prefs (all.js). min_ack_delay is GRANULARITY (1 ms) encoded in microseconds. grease_quic_bit and reset_stream_at are empty parameters neqo enables by default."
+notes = "The browser lists a reserved version first, then v2 and v1, and starts with v1. It always sends the ECH extension, real or not. rustls cannot offer X25519MLKEM768 or the ffdhe groups; the provider applies the subset that it can."
 
-# NSS-documented ClientHello values (source: NSS TLS 1.3 defaults);
-# extension order is not listed because NSS emits a different, not fully
-# documented set on h3.
+# Every run orders the extensions anew, only the last two stay. This is the first one.
 cipher_suites = ["0x1301", "0x1303", "0x1302"]
-supported_groups = ["0x001d", "0x0017", "0x0018", "0x0019", "0x0100", "0x0101"]
-key_share_groups = ["0x001d", "0x0017"]
+supported_groups = ["0x11ec", "0x001d", "0x0017", "0x0018", "0x0019"]
+key_share_groups = ["0x11ec", "0x001d", "0x0017"]
 alpn = ["h3"]
 signature_algorithms = [
-  "0x0403", "0x0503", "0x0603", "0x0804", "0x0805",
-  "0x0806", "0x0401", "0x0501", "0x0601", "0x0203", "0x0201",
+  "0x0403", "0x0503", "0x0603", "0x0203", "0x0804", "0x0805",
+  "0x0806", "0x0401", "0x0501", "0x0601", "0x0201",
+]
+extension_order = [
+  "0x000a", "0x0010", "0x0000", "0x001b", "0x002b", "0xff01", "0x001c", "0x0017",
+  "0x0005", "0x002d", "0x0022", "0x000d", "0x0033", "0x0039", "0xfe0d",
 ]
 
 [safari]

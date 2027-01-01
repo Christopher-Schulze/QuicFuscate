@@ -1100,13 +1100,12 @@ fn profile_chlo_extension_order_keeps_psk_last_when_present() {
 #[test]
 fn chrome_extension_order_matches_wire_capture() {
     let profile = TlsProfile::chrome_130();
-    // Captured Chrome 154 QUIC ClientHello extension order (TODO-1047):
-    // GREASE(0xca34), QTP(0x0039), psk_modes(0x002d), ALPS(0x44cd),
-    // GREASE(0x12e0), groups(0x000a), ALPN(0x0010), key_share(0x0033),
-    // compress_cert(0x001b), versions(0x002b), sig_algs(0x000d), ECH(0xfe0d).
+    // First of eight captures of Chrome 159: ALPS, groups, versions, sig_algs, SNI, ECH,
+    // compress_cert, key_share, trust anchors, QTP, psk_modes, ALPN. The browser orders
+    // them anew for every connection. Chrome 154 also sent 0x12e0.
     let captured = [
-        0xca34u16, 0x0039, 0x002d, 0x44cd, 0x12e0, 0x000a, 0x0010, 0x0033, 0x001b, 0x002b, 0x000d,
-        0xfe0d,
+        0x44cdu16, 0x000a, 0x002b, 0x000d, 0x0000, 0xfe0d, 0x001b, 0x0033, 0xca34, 0x0039, 0x002d,
+        0x0010,
     ];
     assert_eq!(profile.extension_order, captured);
     let mut unique = profile.extension_order.clone();
@@ -1153,14 +1152,11 @@ fn test_profile_random_produces_valid_profile() {
         let p = TlsProfile::random();
         assert!(!p.name.is_empty(), "random profile must have a name");
         // Extension order is populated only where the fixture holds a
-        // verified capture (Chromium today); Firefox/Safari stay empty until
-        // their sources are verified rather than carrying invented orders.
+        // verified capture, Chromium and Firefox. Safari stays empty until its
+        // source is verified rather than carrying an invented order.
         assert_eq!(
             !p.extension_order.is_empty(),
-            matches!(
-                p.browser,
-                qf_stealth::BrowserProfile::Chrome | qf_stealth::BrowserProfile::Edge
-            ),
+            p.browser != qf_stealth::BrowserProfile::Safari,
             "extension order presence must follow the fixture for {}",
             p.name
         );

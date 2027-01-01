@@ -107,6 +107,7 @@ test.each([
   ["undated persona catalog", PERSONAS, CATALOG.replace("SNAPSHOT", "X"), "no PROFILE_CATALOG_SNAPSHOT date"],
   ["partly updated browser", PERSONAS, CATALOG.replace("Edg/153", "Edg/152"), "Chrome [153] and Edge [152] must share"],
   ["two versions of one browser", PERSONAS, CATALOG.replace("Chrome/153", "Chrome/151"), "Chrome [151, 153]"],
+  ["constant without a value", PERSONAS, CATALOG.replaceAll('153.0"', '", chromium_version!()').replace("Chrome/153.0 ", 'Chrome/", chromium_version!(), " '), "Chrome [] and Edge [] must share"],
   ["old capture", FIXTURES, VALID[FIXTURES].replace("2026-09-22", "2026-01-02"), "[chrome] capture 2026-01-02 is older"],
   ["missing engine fixture", FIXTURES, FIXTURE_TOML, "[safari] needs a known provenance"],
   ["undeclared fuzz target", "scripts/tests/fuzz/src/targets/frames.rs", "", "target frames never runs"],

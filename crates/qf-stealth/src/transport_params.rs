@@ -79,6 +79,17 @@ pub struct TransportParamValues {
     pub max_idle_timeout_ms: u64,
 }
 
+/// Where a client lists the reserved version that keeps servers tolerant (RFC 9368).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReservedVersion {
+    First,
+    Random,
+    /// Behind the real ones, where the transport puts it.
+    #[default]
+    Last,
+}
+
 #[derive(Debug, Deserialize)]
 struct FixtureFile {
     #[allow(dead_code)]
@@ -99,9 +110,11 @@ struct FixtureEntry {
     #[serde(default)]
     grease_tp: bool,
     #[serde(default)]
-    grease_value_len: usize,
+    grease_value_len_max: usize,
     #[serde(default)]
     version_information: bool,
+    #[serde(default)]
+    reserved_version: ReservedVersion,
     #[serde(default)]
     initial_source_connection_id_len: Option<u64>,
     #[serde(flatten)]
@@ -132,8 +145,9 @@ pub struct TransportParamFixture {
     source: String,
     randomize_order: bool,
     grease_tp: bool,
-    grease_value_len: usize,
+    grease_value_len_max: usize,
     version_information: bool,
+    reserved_version: ReservedVersion,
     values: BTreeMap<String, u64>,
     google_connection_options: Option<Vec<u8>>,
     sends: Vec<String>,
@@ -392,8 +406,9 @@ fn convert_entry(entry: FixtureEntry) -> TransportParamFixture {
         source: entry.source,
         randomize_order: entry.randomize_order,
         grease_tp: entry.grease_tp,
-        grease_value_len: entry.grease_value_len,
+        grease_value_len_max: entry.grease_value_len_max,
         version_information: entry.version_information,
+        reserved_version: entry.reserved_version,
         values,
         google_connection_options,
         sends: entry.sends,
@@ -406,6 +421,27 @@ fn convert_entry(entry: FixtureEntry) -> TransportParamFixture {
         signature_algorithms,
         extension_order,
     }
+}
+
+/// Move the reserved version of a `version_information` value, which starts with the chosen version, to where the browser
+/// lists it. The order of the real versions stays.
+fn place_reserved_version(
+    value: &mut Vec<u8>,
+    place: ReservedVersion,
+    random: &mut dyn rand::RngCore,
+) {
+    let (versions, _) = value.as_chunks::<4>();
+    let mut versions = versions.to_vec();
+    let is_reserved = |version: &[u8; 4]| version.iter().all(|byte| byte & 0x0f == 0x0a);
+    let Some(from) = versions.iter().skip(1).position(is_reserved) else { return };
+    let reserved = versions.remove(from + 1);
+    let to = match place {
+        ReservedVersion::First => 1,
+        ReservedVersion::Random => 1 + random.next_u32() as usize % versions.len(),
+        ReservedVersion::Last => versions.len(),
+    };
+    versions.insert(to, reserved);
+    *value = versions.concat();
 }
 
 /// Encodes the fixture-driven transport-parameter block for one connection.
@@ -433,7 +469,7 @@ pub fn encode_transport_params(
     let mut entries: Vec<(u64, Vec<u8>)> = Vec::with_capacity(fixture.sends.len() + 3);
     let mut initial_source_emitted = false;
 
-    let version_information_value =
+    let mut version_information_value =
         if fixture.version_information && !version_information.is_empty() {
             Some(
                 framed_param_value(version_information)
@@ -443,6 +479,12 @@ pub fn encode_transport_params(
         } else {
             None
         };
+
+    if let (Some(value), HandshakeConnectionIds::Client { .. }) =
+        (&mut version_information_value, connection_ids)
+    {
+        place_reserved_version(value, fixture.reserved_version, random);
+    }
 
     for name in &fixture.sends {
         match name.as_str() {
@@ -507,7 +549,7 @@ pub fn encode_transport_params(
         let mut draw = [0u8; 8];
         random.fill_bytes(&mut draw);
         let id = grease_tp_id(u64::from_be_bytes(draw));
-        let mut value = vec![0u8; fixture.grease_value_len];
+        let mut value = vec![0u8; usize::from(draw[7]) % (fixture.grease_value_len_max + 1)];
         random.fill_bytes(&mut value);
         let position = (draw[0] as usize) % (entries.len() + 1);
         entries.insert(position, (id, value));
@@ -573,12 +615,12 @@ mod tests {
     fn fixtures_parse_and_carry_provenance() {
         let chrome = transport_param_fixture(EngineFamily::Chromium);
         assert_eq!(chrome.provenance(), "wire-capture");
-        assert_eq!(chrome.browser_version(), "Google Chrome 154.0.8037.44");
+        assert_eq!(chrome.browser_version(), "Google Chrome 159.0.8154.113");
         assert!(chrome.randomizes_order());
         assert!(chrome.sends_grease_tp());
 
         let firefox = transport_param_fixture(EngineFamily::Firefox);
-        assert_eq!(firefox.provenance(), "source-constants");
+        assert_eq!(firefox.provenance(), "wire-capture");
         assert!(!firefox.randomizes_order());
 
         let safari = transport_param_fixture(EngineFamily::WebKit);
@@ -650,6 +692,62 @@ mod tests {
                 .count();
             assert_eq!(grease_count, usize::from(fixture.grease_tp));
         }
+    }
+
+    #[test]
+    fn the_reserved_version_stands_where_the_browser_lists_it() {
+        // Chosen v2, then v2, v1 and a reserved one, as the transport writes it.
+        let [v1, v2, reserved] = [[0, 0, 0, 1], [0x6b, 0x33, 0x43, 0xcf], [0x1a, 0x2a, 0x3a, 0x4a]];
+        let framed = [&[0x11, 16][..], &[v2, v2, v1, reserved].concat()].concat();
+        let list = |family, ids: &HandshakeConnectionIds| {
+            let block = encode_transport_params(family, 1350, ids, &framed, &mut rand::rng());
+            let (_, value) =
+                decode_transport_params(&block).into_iter().find(|(id, _)| *id == 0x11).unwrap();
+            value.as_chunks::<4>().0.to_vec()
+        };
+        let client = HandshakeConnectionIds::client(&[7; 8]);
+        assert_eq!(list(EngineFamily::Firefox, &client), [v2, reserved, v2, v1]);
+        assert_eq!(list(EngineFamily::WebKit, &client), [v2, v2, v1, reserved]);
+        let places: std::collections::BTreeSet<_> = (0..100)
+            .map(|_| {
+                let mut versions = list(EngineFamily::Chromium, &client);
+                let place = versions.iter().position(|version| *version == reserved).unwrap();
+                versions.remove(place);
+                assert_eq!(versions, [v2, v2, v1]);
+                place
+            })
+            .collect();
+        assert_eq!(places.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+        // No browser shows what a server lists.
+        let server = HandshakeConnectionIds::server(&[1; 8], &[2; 8], None);
+        assert_eq!(list(EngineFamily::Firefox, &server), [v2, v2, v1, reserved]);
+    }
+
+    #[test]
+    fn the_reserved_parameter_has_a_random_length() {
+        let client = HandshakeConnectionIds::client(&[7; 8]);
+        let lengths: std::collections::BTreeSet<_> = (0..500)
+            .map(|_| {
+                let block = encode_transport_params(
+                    EngineFamily::Chromium,
+                    1350,
+                    &client,
+                    &[],
+                    &mut rand::rng(),
+                );
+                let parameters = decode_transport_params(&block);
+                let (_, value) = parameters.iter().find(|(id, _)| tp_name_is_unknown(*id)).unwrap();
+                value.len()
+            })
+            .collect();
+        assert_eq!(lengths.into_iter().collect::<Vec<_>>(), (0..16).collect::<Vec<_>>());
+    }
+
+    fn tp_name_is_unknown(id: u64) -> bool {
+        transport_param_fixture(EngineFamily::Chromium)
+            .sends()
+            .iter()
+            .all(|name| tp_wire_id(name) != Some(id))
     }
 
     #[test]

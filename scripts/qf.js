@@ -58,6 +58,10 @@ const COMMANDS = {
     summary: "Capture every state of an interface build, or compare two captures pixel by pixel",
     run: async (args) => (await import("./tooling/ui-parity.js")).runParity(args),
   },
+  capture: {
+    summary: "Show the first QUIC connection of an installed browser, `firefox` or `chrome`, for the persona fixtures",
+    run: async (args) => (await import("./tooling/capture-initial.js")).runCapture(args),
+  },
   dev: {
     summary: "Run the local UI and server in the foreground until Ctrl-C, for `admin` or `desktop`",
     run: async (args) => (await import("./tooling/dev.js")).runDev(args),

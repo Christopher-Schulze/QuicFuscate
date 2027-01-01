@@ -35,7 +35,7 @@ pub struct TlsProfile {
 }
 
 impl TlsProfile {
-    /// Chrome 154 profile, the most common browser persona.
+    /// Chrome 159 profile, the most common browser persona.
     /// ClientHello fields come from the checked-in Chromium capture fixture
     /// (TODO-1047); fields rustls cannot emit (GREASE positions, ALPS, ECH,
     /// ML-KEM key shares) are documented in the fixture and filtered at the
@@ -44,7 +44,7 @@ impl TlsProfile {
         let fixture = transport_param_fixture(EngineFamily::Chromium);
         Self {
             browser: BrowserProfile::Chrome,
-            name: "Chrome/154.0.0.0".into(),
+            name: concat!("Chrome/", chromium_version!()).into(),
             cipher_suites: fixture.cipher_suites().to_vec(),
             groups: fixture.supported_groups().to_vec(),
             signature_algorithms: fixture.signature_algorithms().to_vec(),
@@ -58,19 +58,20 @@ impl TlsProfile {
         }
     }
 
-    /// Firefox 147 profile (neqo source constants).
+    /// Firefox 162 profile. Its fields come from a capture of the installed browser, which
+    /// sends the ECH extension in every connection.
     pub fn firefox_133() -> Self {
         let fixture = transport_param_fixture(EngineFamily::Firefox);
         Self {
             browser: BrowserProfile::Firefox,
-            name: "Firefox/147.0".into(),
+            name: "Firefox/162.0".into(),
             cipher_suites: fixture.cipher_suites().to_vec(),
             groups: fixture.supported_groups().to_vec(),
             signature_algorithms: fixture.signature_algorithms().to_vec(),
             alpn_protocols: fixture.alpn().to_vec(),
             sni: None,
             enable_0rtt: false,
-            enable_ech: false,
+            enable_ech: true,
             grease_values: vec![],
             extension_order: fixture.extension_order().unwrap_or_default().to_vec(),
             timing_jitter: Some(std::time::Duration::from_millis(rand::random::<u64>() % 30)),
@@ -96,10 +97,10 @@ impl TlsProfile {
         }
     }
 
-    /// Edge 153 profile, derived from the Chromium persona.
+    /// Edge 159 profile, derived from the Chromium persona.
     pub fn edge_130() -> Self {
         let mut profile = Self::chrome_130();
-        profile.name = "Edge/153.0.0.0".into();
+        profile.name = concat!("Edge/", chromium_version!()).into();
         profile
     }
 
@@ -182,8 +183,8 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), profile.extension_order.len());
-        // Wire-captured Chrome 154 ends the extension block with ECH.
-        assert_eq!(profile.extension_order.last(), Some(&0xfe0d));
+        // Every captured ClientHello of Chrome carries ECH, at a place that changes.
+        assert!(profile.extension_order.contains(&0xfe0d));
     }
 
     #[test]
@@ -191,7 +192,7 @@ mod tests {
         let edge = TlsProfile::edge_130();
         let opera = TlsProfile::opera_115();
         let brave = TlsProfile::brave_1_73();
-        assert_eq!(edge.name, "Edge/153.0.0.0");
+        assert_eq!(edge.name, concat!("Edge/", chromium_version!()));
         assert_eq!(opera.name, "Opera/136.0.0.0");
         assert!(opera.extension_order.contains(&0x5500));
         assert!(!brave.enable_ech);
@@ -200,17 +201,19 @@ mod tests {
 
     #[test]
     fn random_profile_stays_within_supported_personas() {
+        let supported = [
+            TlsProfile::chrome_130(),
+            TlsProfile::firefox_133(),
+            TlsProfile::safari_18(),
+            TlsProfile::edge_130(),
+            TlsProfile::opera_115(),
+            TlsProfile::brave_1_73(),
+        ]
+        .map(|profile| profile.name);
+        assert_eq!(supported[0], concat!("Chrome/", chromium_version!()));
+        assert_eq!((&*supported[1], &*supported[2]), ("Firefox/162.0", "Safari/26.0"));
         for _ in 0..64 {
-            let profile = TlsProfile::random();
-            assert!(matches!(
-                profile.name.as_str(),
-                "Chrome/154.0.0.0"
-                    | "Firefox/147.0"
-                    | "Safari/26.0"
-                    | "Edge/153.0.0.0"
-                    | "Opera/136.0.0.0"
-                    | "Brave/1.95.0"
-            ));
+            assert!(supported.contains(&TlsProfile::random().name));
         }
     }
 

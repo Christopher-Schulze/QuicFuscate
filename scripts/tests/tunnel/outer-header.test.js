@@ -1,18 +1,25 @@
-// What an observer of the link reads in the outer headers, for both data paths, both families and every persona.
+// What an observer of the link reads of a persona: the outer headers of every packet, and the first packets of the
+// connection, which everybody can open.
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { clientHello, joinHandshake, openInitials } from "../../tooling/capture-initial.js";
 import { executable, SERVER_NAME } from "../../tooling/product.js";
 import { clientSubnet, PORT, qkeyParts, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 const LINK = clientSubnet(1);
-/** Expected TTL or hop limit, and the DF flag of IPv4. @type {Record<string, [number, boolean]>} */
-const PERSONAS = { windows: [128, true], macos: [64, true], linux: [64, true], android: [64, true], ios: [64, false] };
+/** Expected TTL or hop limit, the DF flag of IPv4 and a browser of that system. @type {Record<string, [number, boolean, string]>} */
+const PERSONAS = { windows: [128, true, "chrome"], macos: [64, true, "safari"], linux: [64, true, "firefox"], android: [64, true, "chrome"], ios: [64, false, "safari"] };
+/** What the browsers themselves send. @type {Record<string, Record<string, any>>} */
+const FIXTURES = /** @type {any} */ (Bun.TOML.parse(readFileSync(new URL("../../../crates/qf-stealth/fixtures/transport_params.toml", import.meta.url), "utf8")));
+/** Known differences: the provider has no post-quantum and no ffdhe groups and no P-521, and the project offers no ChaCha20 over QUIC. */
+const [MISSING_GROUPS, MISSING_SUITE] = [["0x11ec", "0x0019", "0x0100", "0x0101"], "0x1303"];
 
 test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (family) => withNetwork(async (net) => {
   const { server, client } = await net.standard();
   const host = family === "v4" ? `${LINK.v4}.1` : `[${LINK.v6}:1]`;
   const vpn = await net.startServer(server, { listen: `${host}:${PORT}` });
   const { id, token } = qkeyParts(await vpn.issueQKey());
-  for (const [os, [ttl, df]] of Object.entries(PERSONAS)) {
+  for (const [os, [ttl, df, browser]] of Object.entries(PERSONAS)) {
     const config = client.write(`${os}.toml`, `[engine]
 mode = "client"
 
@@ -22,7 +29,7 @@ tun_name = "${TUN}"
 
 [stealth]
 enable_doh = false
-initial_browser = "${os === "ios" ? "safari" : "chrome"}"
+initial_browser = "${browser}"
 initial_os = "${os}"
 
 [circuit]
@@ -49,6 +56,30 @@ role = "exit"
     const trafficClass = (/** @type {Buffer} */ bytes) => (family === "v4" ? bytes[1] : ((bytes[0] & 15) << 4) | (bytes[1] >> 4));
     expect(packets.filter((packet) => packet.ttl !== ttl || trafficClass(packet.bytes) !== 0 || (family === "v4" && packet.df !== df))).toEqual([]);
     expect(new Set(packets.map(({ sourcePort }) => sourcePort)).size).toBe(1);
+
+    // Later packets have another connection ID, which no longer tells the keys.
+    /** @type {[number, Buffer][]} */
+    const parts = [];
+    let hello = null;
+    for (const { payload } of packets) {
+      parts.push(...openInitials(payload.subarray(8)).flatMap(({ crypto }) => crypto));
+      hello = joinHandshake(parts);
+      if (hello) break;
+    }
+    if (!hello) throw new Error("no complete ClientHello in the first packets");
+    const [sent, real] = [clientHello(hello), FIXTURES[browser]];
+    const { version_information: versions, grease, ...parameters } = sent.transport_parameters;
+    const names = real.sends.filter((/** @type {string} */ name) => name !== "version_information");
+    if (real.randomize_order) expect(Object.keys(parameters).sort()).toEqual([...names].sort());
+    else expect(Object.keys(parameters)).toEqual(names);
+    for (const name of names) if (typeof real[name] === "number") expect([name, parameters[name]]).toEqual([name, name === "max_udp_payload_size" ? expect.any(Number) : real[name]]);
+    expect(grease !== undefined).toBe(real.grease_tp);
+    const reserved = (String(versions).match(/.{8}/g) ?? []).slice(1).map((version) => /^(?:.a){4}$/.test(version));
+    expect(reserved.filter(Boolean).length).toBe(1);
+    if (real.reserved_version === "first") expect(reserved[0]).toBe(true);
+    expect(sent.cipher_suites).toEqual(real.cipher_suites.filter((/** @type {string} */ suite) => suite !== MISSING_SUITE));
+    expect(sent.supported_groups).toEqual(real.supported_groups.filter((/** @type {string} */ group) => !MISSING_GROUPS.includes(group)));
+    expect(sent.alpn).toEqual(real.alpn);
     // The kernel of this computer chooses the ID, whatever the persona is: one counter per connected socket.
     if (family === "v4") expect(new Set(packets.slice(1).map(({ id }, index) => (id - packets[index].id) & 0xffff))).toEqual(new Set([1]));
   }

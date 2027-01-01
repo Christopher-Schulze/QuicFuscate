@@ -45,6 +45,14 @@ pub use chaff::{
 #[doc(hidden)]
 pub use probe_detector::{ActiveProbeDetector, ProbeResponseMode};
 
+/// Version that Chrome and Edge name. Both follow the same Chromium, and browsers keep everything behind the major version
+/// at zero.
+macro_rules! chromium_version {
+    () => {
+        concat!("159", ".0.0.0")
+    };
+}
+
 #[doc(hidden)]
 pub mod chaff;
 #[doc(hidden)]

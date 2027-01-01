@@ -677,8 +677,8 @@ fn sends_ech(browser: crate::stealth::BrowserProfile, os: crate::stealth::OsProf
     qf_stealth::profile_from_fingerprint(&fingerprint).enable_ech
 }
 
-/// Dial a hop that offers an ECH key with a persona that uses it. Firefox and Safari personas would show the name of the
-/// hop to every observer.
+/// Dial a hop that offers an ECH key with a persona that uses it. A Safari persona would show the name of the hop to every
+/// observer.
 ///
 /// A rotating persona gives way to one of the same pool. A fixed one is the choice of the operator and stays, with a
 /// warning.
@@ -691,7 +691,7 @@ fn prefer_ech_persona(stealth: &mut crate::stealth::StealthConfig, hop_name: &st
     pool.retain(|&(browser, os)| sends_ech(browser, os));
     if pool.is_empty() {
         log::warn!(
-            "ECH is not used and the name '{hop_name}' is visible: a {:?} persona never sends ECH. Use chrome or edge",
+            "ECH is not used and the name '{hop_name}' is visible: a {:?} persona never sends ECH. Use chrome, edge or firefox",
             stealth.initial_browser
         );
         return;
@@ -1233,10 +1233,10 @@ mod tests {
         let persona =
             |stealth: &crate::stealth::StealthConfig| (stealth.initial_browser, stealth.initial_os);
 
-        let mut slots = start(Browser::Firefox, Os::MacOS);
+        let mut slots = start(Browser::Safari, Os::MacOS);
         slots.fingerprint_rotation_mode = RotationMode::Slots;
         slots.fingerprint_rotation_profiles = vec![
-            (Browser::Firefox, Os::MacOS),
+            (Browser::Safari, Os::MacOS),
             (Browser::Edge, Os::Windows),
             (Browser::Safari, Os::IOS),
         ];
@@ -1251,13 +1251,13 @@ mod tests {
         for _ in 0..50 {
             (all.initial_browser, all.initial_os) = (Browser::Safari, Os::IOS);
             prefer_ech_persona(&mut all, "hop");
-            assert!(matches!(all.initial_browser, Browser::Chrome | Browser::Edge));
+            assert_ne!(all.initial_browser, Browser::Safari);
         }
 
         // No other choice: no rotation, no capable slot, or already capable.
         let mut alone = fixed.clone();
         alone.enable_fingerprint_rotation = false;
-        (alone.initial_browser, alone.initial_os) = (Browser::Firefox, Os::Linux);
+        (alone.initial_browser, alone.initial_os) = (Browser::Safari, Os::MacOS);
         let mut incapable = before.clone();
         incapable.fingerprint_rotation_profiles.remove(1);
         let capable = start(Browser::Chrome, Os::Linux);

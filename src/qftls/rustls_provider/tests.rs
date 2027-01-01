@@ -163,8 +163,8 @@ fn firefox_transport_params_match_neqo_fixture_order_and_values() {
         }
     }
     assert_eq!(decoded_map[&0x0f], scid.to_vec());
-    // neqo emits empty grease_quic_bit and reset_stream_at parameters.
-    assert_eq!(decoded_map[&0x2ab2], Vec::<u8>::new());
+    // Firefox 162 sends an empty reset_stream_at, and grease_quic_bit no longer.
+    assert!(!decoded_map.contains_key(&0x2ab2));
     assert_eq!(decoded_map[&0x1d], Vec::<u8>::new());
 }
 

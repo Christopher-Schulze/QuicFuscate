@@ -42,6 +42,7 @@ const NEVER_SHIPPED = /^(?:benches|dev-certs|engine-probe|experimental|internal_
 const CPU_FEATURE = /^(?:aes|amx.*|avx.*|bmi\d|crc|fma|gfni|neon|sha\d*|simd-all|sse.*|sve\d?|vaes|vpclmulqdq)$/;
 
 const PERSONAS = "crates/qf-stealth/src/fingerprint_profile.rs";
+const PERSONA_VERSIONS = "crates/qf-stealth/src/lib.rs";
 const PERSONA_FIXTURES = "crates/qf-stealth/fixtures/transport_params.toml";
 const PERSONA_MAX_AGE_MONTHS = 6;
 
@@ -168,7 +169,9 @@ function ageInMonths(yearMonth, now) {
 function personaProblems(sources, now) {
   /** @type {string[]} */
   const problems = [];
-  const catalog = sources.get(PERSONAS) ?? "";
+  // Chrome and Edge share one constant.
+  const chromium = /macro_rules! chromium_version\b[^"]*"(\d+)"/.exec(sources.get(PERSONA_VERSIONS) ?? "")?.[1] ?? "";
+  const catalog = (sources.get(PERSONAS) ?? "").replaceAll(/",\s*chromium_version!\(\)(?:,\s*")?/g, `${chromium}.`);
   const snapshot = /PROFILE_CATALOG_SNAPSHOT:\s*&str\s*=\s*"(\d{4}-\d{2})"/.exec(catalog)?.[1];
   if (!snapshot) problems.push(`${PERSONAS}: no PROFILE_CATALOG_SNAPSHOT date`);
   else if (now && ageInMonths(snapshot, now) > PERSONA_MAX_AGE_MONTHS) problems.push(`${PERSONAS}: persona catalog ${snapshot} is older than ${PERSONA_MAX_AGE_MONTHS} months`);

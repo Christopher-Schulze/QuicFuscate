@@ -1570,7 +1570,7 @@ Old names still parse: `random`, `adaptive` and `browser_mimic` map to `persona-
 
 The ledger and the free space in the datagram are the only limits of padding.
 
-Size sources: Chromium is a wire capture, Firefox uses documented source constants, Safari is unverified. Cover of the HTTP/3 layer is charged by an estimate and not refunded when it fails (TODO-1105).
+Size sources: Chromium is a wire capture, Firefox uses documented source constants for the packets after its handshake, Safari is unverified. Cover of the HTTP/3 layer is charged by an estimate and not refunded when it fails (TODO-1105).
 
 Metrics: `quicfuscate_fec_repairs_budget_dropped_total`, `quicfuscate_cover_ping_budget_skipped_total`.
 
@@ -1803,11 +1803,15 @@ A persona sets the TLS suite order, key exchange groups, ALPN `h3`, QUIC transpo
 
 | Engine family | Used by | Source |
 |---|---|---|
-| Chromium | Chrome, Edge | Wire capture |
-| Firefox | Firefox | neqo source constants |
+| Chromium | Chrome, Edge | Capture of Chrome 159 on macOS, 2027-01-01 |
+| Firefox | Firefox | Capture of Firefox 162 on macOS, 2027-01-01 |
 | WebKit | Safari | Unverified catalog |
 
-Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no ML-KEM key share, and no control over all extension positions. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).
+`bun scripts/qf.js capture <chrome | firefox>` shows what the installed browser sends first. It starts the browser without a window and with an empty profile, gives it one local address, opens the Initial packets and prints ClientHello, transport parameters, packet sizes and frames.
+
+What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Chrome uses source connection IDs of 0 bytes and Firefox of 3. Firefox starts with a random packet number. Chrome cuts its ClientHello into many pieces with pings between them, Firefox splits it at the server name. Both always send the ECH extension, with or without a real key.
+
+Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no ML-KEM key share, no P-521 group, no control over all extension positions, and its own list of signature algorithms, which includes Ed25519. By a rule of this project ChaCha20 is not offered, while browsers offer it as their second or third suite. A tunnel test opens our own first packets and compares everything else with the captures. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).
 
 ### Session Tickets and Resumption
 
@@ -1824,7 +1828,7 @@ Conditions, all required:
 1. The CLI client, the engine or the desktop app connects with a `[circuit]` or with `connection.outer_hop = "masque"`.
 2. DoH works. The client asks for the `HTTPS` record of the entry hop, up to 3 times with 250 ms between tries.
 3. The record contains an `ech` parameter.
-4. The persona allows ECH. Only Chrome and Edge do. If `[fingerprint_rotation]` is on and the hop offers a key, the dial takes a persona of the same pool that allows it. A fixed Firefox or Safari persona stays and sends no ECH, and the log warns that the name is visible.
+4. The persona allows ECH. Chrome, Edge and Firefox do. If `[fingerprint_rotation]` is on and the hop offers a key, the dial takes a persona of the same pool that allows it. A fixed Safari persona stays and sends no ECH, and the log warns that the name is visible.
 
 The HTTPS record is read as RFC 9460 demands. Only records of the hop name count, or of a name that it is an alias for (CNAME and AliasMode, up to three further questions). The record with the lowest priority wins, those without HTTP/3 come last, and records with an unknown mandatory parameter are skipped. A response that breaks a rule anywhere supplies nothing.
 
