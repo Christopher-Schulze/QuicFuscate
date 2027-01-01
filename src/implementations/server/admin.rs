@@ -810,12 +810,9 @@ mod tests {
 
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let suffix = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "quicfuscate-admin-test-{}-{}-{}",
-            std::process::id(),
-            suffix,
-            label
-        ));
+        // A Unix socket path ends at about 104 bytes, and the temporary directory may already be long.
+        let path =
+            std::env::temp_dir().join(format!("qa-{}-{}-{}", std::process::id(), suffix, label));
         std::fs::create_dir(&path).expect("create unique admin test directory");
         path
     }
