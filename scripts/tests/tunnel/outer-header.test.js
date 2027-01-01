@@ -26,7 +26,7 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     const owned = client.start([executable(), "client", "--remote", `${host}:${PORT}`, "--config", config], { QF_HOP: token });
     net.products.push({ node: client, role: "client", process: owned });
     await net.tunnelReady(client, [`${TUNNEL.v4}.2/24`, `${TUNNEL.v6}:2/64`], [`${TUNNEL.v4}.1`], [owned, vpn.process]);
-    expect((await client.ping(`${TUNNEL.v4}.1`, 20)).loss).toBe(0);
+    expect((await client.ping(`${TUNNEL.v4}.1`, 20, [], 0.02)).loss).toBe(0);
     await owned.stop();
     const packets = await link.stop();
     expect(packets.length).toBeGreaterThan(20);

@@ -8,6 +8,8 @@ const CYCLES = 100;
 /** Everything has been loaded and every pool has its size by then. */
 const WARM = 20;
 const DEVICE = "quicfuse0";
+/** In ms, 30 seconds by default. */
+const HEARTBEAT = 5_000;
 
 test("a hundred connections leave no file, thread, memory, route or device behind", () => withNetwork(async (net) => {
   const { server, client } = await net.standard();
@@ -39,13 +41,13 @@ test("a server that disappears gives the host back while the application keeps r
   const vpn = await net.startServer(server);
   const host = async () => [(await client.run(["ip", "route", "show", "table", "all"])).output.replace(/^local fe80:.*\n/gm, ""), await client.resolver()];
   const before = await host();
-  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "60000"], { QF_E2E_CA_FILE: net.path("ca.crt"), QF_E2E_STAY: "1" });
+  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "60000"], { QF_E2E_CA_FILE: net.path("ca.crt"), QF_E2E_STAY: "1", QF_E2E_HEARTBEAT_MS: String(HEARTBEAT) });
   net.products.push({ node: client, role: "engine", process: engine });
   await waitFor("the tunnel", () => client.reaches(`${TUNNEL.v4}.1`, ["-I", DEVICE]), { timeout: 30_000, needs: [engine, vpn.process] });
   expect(await host()).not.toEqual(before);
   vpn.process.killTree();
-  // The server says nothing for the time of the heartbeat, 30 seconds.
-  await waitFor("the end of the connection", async () => engine.output.includes("stays"), { timeout: 40_000, needs: [engine] });
+  // The server says nothing for the time of the heartbeat.
+  await waitFor("the end of the connection", async () => engine.output.includes("stays"), { timeout: HEARTBEAT + 10_000, needs: [engine] });
   expect(engine.output).toContain("lost Timeout, state Running, message the server no longer answers");
   expect(engine.child.exitCode).toBeNull();
   expect(await host()).toEqual(before);

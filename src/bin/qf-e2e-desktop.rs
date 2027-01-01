@@ -260,6 +260,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(path) = std::env::var("QF_E2E_CA_FILE") {
         cfg.connection.ca_file = path;
     }
+    if let Ok(timeout) = std::env::var("QF_E2E_HEARTBEAT_MS") {
+        cfg.security.heartbeat_timeout_ms = timeout.parse()?;
+    }
 
     if let Some(ref stealth) = qk.stealth {
         cfg.stealth.mode = map_stealth_mode(stealth);

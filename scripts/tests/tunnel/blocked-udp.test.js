@@ -1,6 +1,6 @@
 // A network that lets the client reach a relay but not its server: one detour through the relay, and only for that reason.
 import { expect, test } from "bun:test";
-import { CIRCUIT_EXIT as EXIT, CIRCUIT_LINKS as LINKS, relayTo } from "../../tooling/circuit.js";
+import { CIRCUIT_EXIT as EXIT, CIRCUIT_LINKS as LINKS, NO_RESOLVER, relayTo } from "../../tooling/circuit.js";
 import { executable, SERVER_NAME } from "../../tooling/product.js";
 import { PORT, qkeyParts, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
@@ -25,8 +25,8 @@ async function network(net) {
   const gate = await net.startServer(relay, { listen: `${RELAY}:${PORT}`, tunnel: false, env: relayTo(LINKS[1]) });
   const vpn = await net.startServer(exit, { listen: `${SERVER}:${PORT}`, args: ["--vpn-dns", EXIT.v4] });
   const [own, hop] = [qkeyParts(await vpn.issueQKey()), qkeyParts(await gate.issueQKey())];
-  /** @param {string} [name] that the certificate of the server must have @param {boolean} [killSwitch] */
-  const connect = (name = SERVER_NAME, killSwitch = true) => {
+  /** @param {string} [name] that the certificate of the server must have @param {boolean} [killSwitch] @param {string} [resolver] stealth settings */
+  const connect = (name = SERVER_NAME, killSwitch = true, resolver = NO_RESOLVER) => {
     const config = client.write(`${name}.toml`, `[engine]
 mode = "client"
 
@@ -36,7 +36,7 @@ tun_name = "${TUN}"
 dns_servers = ["${EXIT.v4}"]
 
 [stealth]
-enable_doh = false
+${resolver}
 
 [security]
 kill_switch = ${killSwitch}
@@ -76,12 +76,13 @@ test("blocked UDP takes one detour that carries traffic both ways, an open path 
   const { client, exit, gate, vpn, connect, censor } = await network(net);
   const before = await client.hostState();
   await exit.serve([EXIT.v4], "192.0.2.53");
-  // With a kill switch the key of the relay must be looked up before it closes, for at most 4 s. This network has no
-  // resolver. Without one a path that is open costs nothing extra.
-  for (const [verdict, killSwitch, detours, limit] of /** @type {[string, boolean, number, number][]} */ ([["accept", false, 0, 3], ["accept", true, 0, 7], ["reject", true, 1, 8], ["drop", false, 1, 20], ["drop", true, 1, 20]])) {
+  // With a kill switch the key of the relay must be looked up before it closes, for at most 4 s. One case has a silent
+  // resolver to prove that limit. Without a kill switch a path that is open costs nothing extra.
+  const silent = "enable_doh = false";
+  for (const [verdict, killSwitch, detours, limit, resolver] of /** @type {[string, boolean, number, number, string?][]} */ ([["accept", false, 0, 3, silent], ["accept", true, 0, 7, silent], ["reject", true, 1, 5], ["drop", false, 1, 16], ["drop", true, 1, 16]])) {
     await censor(verdict);
     const started = performance.now();
-    const owned = connect(SERVER_NAME, killSwitch);
+    const owned = connect(SERVER_NAME, killSwitch, resolver);
     await net.tunnelReady(client, [`${TUNNEL.v4}.2/24`, `${TUNNEL.v6}:2/64`], [EXIT.v4], [owned, gate.process, vpn.process], 40_000);
     const seconds = (performance.now() - started) / 1000;
     console.log(`${verdict}, kill switch ${killSwitch}: connected after ${seconds.toFixed(1)} s`);

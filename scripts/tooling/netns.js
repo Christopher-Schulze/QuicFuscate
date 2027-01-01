@@ -384,7 +384,8 @@ export class Node {
 
   /** Whether one echo request gets an answer. @param {string} host @param {string[]} [options] */
   async reaches(host, options = []) {
-    return this.succeeds(["ping", "-n", "-c", "1", "-W", "1", ...options, host]);
+    // Asks again right away within the same second, because the first packets of a new tunnel may be lost.
+    return this.succeeds(["ping", "-n", "-c", "1", "-w", "1", "-i", "0.1", ...options, host]);
   }
 
   /** Start the test service on these addresses. @param {string[]} hosts @param {string} [dns] address in every DNS answer, enables DNS */
@@ -855,8 +856,8 @@ export async function runTunnelTests(args) {
   if (!existsSync("/dev/net/tun")) throw new CheckFailure(["UNAVAILABLE: /dev/net/tun is missing"]);
   let binary = process.env.QF_BINARY;
   if (!binary) {
-    await runHeavy(["cargo", "build", "--locked", "--features", "wire-proof,engine-probe", "--bin", "quicfuscate", "--bin", "qf-aead-wire-proof", "--bin", "qf-e2e-desktop"]);
-    binary = join(REPO_ROOT, "target/debug/quicfuscate");
+    await runHeavy(["cargo", "build", "--locked", "--profile", "tunnel", "--features", "wire-proof,engine-probe", "--bin", "quicfuscate", "--bin", "qf-aead-wire-proof", "--bin", "qf-e2e-desktop"]);
+    binary = join(REPO_ROOT, "target/tunnel/quicfuscate");
   }
   const files = (args.length > 0 ? args : names).map((name) => join(TESTS, `${name}.test.js`));
   // Named tests are being worked on, so the first failure is all that matters. The whole suite shows every failure.

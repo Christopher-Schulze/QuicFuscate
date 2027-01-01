@@ -7,6 +7,13 @@ export const CIRCUIT_LINKS = [41, 42, 43].map((part) => ({ v4: `10.${part}.0`, v
 /** The exit inside of the tunnel. */
 export const CIRCUIT_EXIT = { v4: `${TUNNEL.v4}.1`, v6: `${TUNNEL.v6}:1` };
 
+/**
+ * Settings for a network without name service. The engine asks for the ECH key of its first hop, and this address
+ * refuses at once. The real service would be silence here, which delays every dial by 4 s.
+ */
+export const NO_RESOLVER = `enable_doh = false
+doh_provider = "https://127.0.0.1:1/dns-query"`;
+
 /** Permission to pass traffic on to exactly one neighbor. @param {import("./netns.js").Subnet} next */
 export const relayTo = (next) => ({
   QUICFUSCATE_MASQUE_RELAY_ENABLED: "1",
@@ -50,7 +57,7 @@ tun_name = "${TUN}"
 dns_servers = ["${CIRCUIT_EXIT.v4}"]
 
 [stealth]
-enable_doh = false
+${NO_RESOLVER}
 
 [security]
 kill_switch = true
@@ -76,7 +83,7 @@ type = "tun"
 tun_name = "${TUN}"
 
 [stealth]
-enable_doh = false
+${NO_RESOLVER}
 initial_browser = "${browser}"
 initial_os = "${os}"
 
