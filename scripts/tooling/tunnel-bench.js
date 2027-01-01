@@ -6,7 +6,7 @@ import { CheckFailure, UsageError } from "./errors.js";
 import { runHeavy } from "./heavy.js";
 import { CIRCUIT_EXIT, CIRCUIT_LINKS, circuit, relayTo } from "./circuit.js";
 import { PORT, SERVER_ADDRESS, TUNNEL, withNetwork } from "./netns.js";
-import { executable, waitFor } from "./product.js";
+import { executable, parseMetrics, waitFor } from "./product.js";
 
 /** @typedef {{ args?: string[], env?: Record<string, string> }} Arm */
 /** @typedef {{ mbits: number, client: number, server: number, median: number, p99: number }} Sample CPU in seconds per gigabyte, round trips in ms */
@@ -184,11 +184,12 @@ async function hops() {
 /**
  * A server and the engine of the desktop application with an open tunnel.
  * @param {import("./netns.js").Network} net @param {Record<string, string>} [env] of the engine @param {Record<string, string>} [serverEnv]
+ * @param {number} [holdMs]
  */
-async function engineTunnel(net, env = {}, serverEnv = {}) {
+async function engineTunnel(net, env = {}, serverEnv = {}, holdMs = 120_000) {
   const { server, client } = await net.standard();
   const vpn = await net.startServer(server, { env: serverEnv });
-  const connection = { process: client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "120000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...env }) };
+  const connection = { process: client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", String(holdMs)], { QF_E2E_CA_FILE: net.path("ca.crt"), ...env }) };
   net.products.push({ node: client, role: "engine", ...connection });
   const needs = [connection.process];
   await waitFor("the engine", async () => connection.process.output.includes("connected bytes_sent="), { timeout: 30_000, needs });
@@ -239,6 +240,35 @@ async function engine() {
   }
 }
 
+/**
+ * One connection that carries traffic in both directions until its keys changed twice, which takes 2^22 packets each
+ * time, about 12 GB in all. Reports speed and resources after every gigabyte, so that a leak or a stall is visible.
+ */
+async function soak() {
+  const [UPDATES, STEP_BYTES, MOST_STEPS] = [2, 1_000_000_000, 40];
+  await withNetwork(async (net) => {
+    const { server, client, vpn, connection } = await engineTunnel(net, {}, {}, 3_600_000);
+    const [gateway, address] = [`${TUNNEL.v4}.1`, `${TUNNEL.v4}.2`];
+    await Promise.all([client.serve([address]), server.serve([gateway])]);
+    /** @param {number} pid */
+    const resources = (pid) => `${readdirSync(`/proc/${pid}/fd`).length} files, ${readdirSync(`/proc/${pid}/task`).length} threads, ${/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]} KiB`;
+    for (let step = 1, updates = 0; updates < UPDATES; step++) {
+      if (step > MOST_STEPS) throw new CheckFailure([`only ${updates} key updates after ${MOST_STEPS} GB`]);
+      // Every third gigabyte goes up, so that both ends send data with their new keys.
+      const [name, sender, target] = step % 3 === 0 ? /** @type {const} */ (["up", client, gateway]) : /** @type {const} */ (["down", server, address]);
+      const { seconds } = await sender.tcp(target, STEP_BYTES, 300_000);
+      for (const { process } of [connection, vpn]) if (process.ended) throw new CheckFailure([`a process ended after ${step} GB`]);
+      const counters = parseMetrics(await server.probe("http", { url: "http://127.0.0.1:9898/telemetry" }));
+      const [started, exceeded] = ["updates_started", "limit_exceeded"].map((name) => counters.get(`quicfuscate_quic_key_${name}_total`));
+      if (started === undefined || exceeded !== 0) throw new CheckFailure([`key updates ${started}, keys over their limit ${exceeded}`]);
+      updates = started;
+      const [engine, gate] = [connection, vpn].map(({ process }) => resources(process.child.pid));
+      console.log(`${step} GB ${name}: ${((STEP_BYTES * 8) / 1e6 / seconds).toFixed(0)} Mbit/s, ${updates} key updates; engine ${engine}; server ${gate}`);
+    }
+    if (!(await client.reaches(gateway))) throw new CheckFailure(["the tunnel carries nothing after the last key update"]);
+  });
+}
+
 /** How often a server without clients wakes up. */
 async function idle() {
   for (const shards of ["1", "4"]) {
@@ -285,7 +315,7 @@ async function clients() {
 }
 
 /** Measurements that compare no arms. @type {Record<string, () => Promise<void>>} */
-const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), "profile-engine-upload": () => profile("upload", true), hops, idle, clients, engine };
+const SINGLE = { profile: () => profile("download"), "profile-upload": () => profile("upload"), "profile-engine-upload": () => profile("upload", true), hops, idle, clients, engine, "engine-soak": soak };
 
 /** @param {string[]} args */
 export async function runTunnelBenchmark(args) {
