@@ -13,7 +13,10 @@ const BUNDLES = {
   x64: ["0.6.1-20261216_034239", "4af815d9924c3d418dc4ffcb153ea81b44e60b90f4fc2c7dd0db572b45084615"],
 };
 
-test("every persona reaches the last released server", () => withNetwork(async (net) => {
+/** The release needs glibc 2.39 and does not start on older systems. Newer builds do. */
+const GLIBC = Number(/(\d+\.\d+)\s*$/m.exec(Bun.spawnSync(["ldd", "--version"]).stdout.toString().split("\n")[0])?.[1] ?? 0);
+
+test.skipIf(GLIBC < 2.39)("every persona reaches the last released server (the release needs glibc 2.39)", () => withNetwork(async (net) => {
   const [name, checksum] = BUNDLES[process.arch];
   const bundle = `quicfuscate-server-bundle-${name}`;
   const response = await fetch(`https://github.com/Christopher-Schulze/QuicFuscate/releases/download/v${RELEASE}/${bundle}.tar.gz`);
