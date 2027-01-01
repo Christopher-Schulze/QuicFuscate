@@ -610,7 +610,12 @@ impl QuicFuscateEngine {
 
         // ECH applies only to the shared outer hop, the entry TLS handshake an observer on the
         // client uplink can see (TODO-1064). The kill switch below also blocks the resolver.
-        refresh_outer_hop_ech(&mut self.config);
+        // A relay that is only the way around a blocked network may never be dialed. Without a kill switch it is asked
+        // about when it is, so that it does not hold up every ordinary connection.
+        let is_first_dial = self.config.circuit.is_some();
+        if is_first_dial || self.kill_switch.is_some() {
+            refresh_outer_hop_ech(&mut self.config);
+        }
 
         // Resolve once and pin the exact entry shared by firewall and socket construction.
         let remote = resolve_and_pin_client_entry(&mut self.config)?;
@@ -716,6 +721,9 @@ impl QuicFuscateEngine {
             };
             if runtime.is_connected() {
                 runtime.disconnect()?;
+            }
+            if self.kill_switch.is_none() {
+                refresh_outer_hop_ech(&mut fallback_config);
             }
             remote = resolve_and_pin_client_entry(&mut fallback_config)?;
             runtime.update_next_config(&fallback_config)?;

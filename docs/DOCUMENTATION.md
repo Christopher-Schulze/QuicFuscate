@@ -1827,7 +1827,7 @@ Conditions, all required:
 
 The HTTPS record is read as RFC 9460 demands. Only records of the hop name count, or of a name that it is an alias for (CNAME and AliasMode, up to three further questions). The record with the lowest priority wins, those without HTTP/3 come last, and records with an unknown mandatory parameter are skipped. A response that breaks a rule anywhere supplies nothing.
 
-The key is looked up before every connection, before a kill switch can block the resolver, and for at most 4 seconds. A key whose TTL has not passed needs no lookup. If a lookup fails, the last known key of this process stays in use: a hop that no longer accepts it refuses the handshake, while a dial without it would show the name. A hop that answers without a key is dialed without ECH.
+The key is looked up before the hop is dialed, before a kill switch can block the resolver, and for at most 4 seconds. A key whose TTL has not passed needs no lookup. If a lookup fails, the last known key of this process stays in use: a hop that no longer accepts it refuses the handshake, while a dial without it would show the name. A hop that answers without a key is dialed without ECH.
 
 If a condition fails, the client dials without ECH and logs the reason. A list that rustls rejects fails the dial. ECH GREASE is not sent.
 
@@ -2326,7 +2326,9 @@ Limits today:
 - An outer hop does not hide a dedicated IP address. It helps only if the relay address is shared with other traffic.
 - Each relay layer costs 87 bytes, and the inner QUIC packet needs at least 1,200 bytes.
 
-The fallback is not proven end to end on a network that blocks UDP. The failure is recognized from error text, so an assignment timeout after a finished handshake also counts as unreachable. Some error paths leave the engine in the connecting state (TODO-1083).
+- Only silence or an unreachable message counts. A server that answered is never avoided: a wrong certificate, a refused credential or an unfinished login end the attempt.
+- Direct UDP that is rejected costs almost no time, direct UDP that is dropped 10 seconds. Without a kill switch the ECH key of the relay is looked up only when it is dialed, with one before every connection that needs it.
+- The engine and the CLI with `--config` have this. The desktop app has no setting for it.
 
 ### Zero-RTT Early Data
 

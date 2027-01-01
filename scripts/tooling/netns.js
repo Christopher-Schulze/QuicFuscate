@@ -445,10 +445,14 @@ export class Node {
     return /^nameserver (\S+)$/m.exec((await this.run(["cat", "/etc/resolv.conf"])).output)?.[1] ?? "";
   }
 
-  /** Everything a client changes on its host, byte for byte. */
+  /**
+   * Everything a client changes on its host, byte for byte. Without the link-local route of the wire itself, which the
+   * kernel adds on its own a moment after the start.
+   */
   async hostState() {
     const [ipv4, ipv6, dns] = await Promise.all([["ip", "route"], ["ip", "-6", "route"], ["cat", "/etc/resolv.conf"]].map((command) => this.run(command)));
-    return { ipv4: ipv4.output, ipv6: ipv6.output, dns: dns.output };
+    const ownWire = `fe80::/64 dev ${this.device} `;
+    return { ipv4: ipv4.output, ipv6: ipv6.output.split("\n").filter((route) => !route.startsWith(ownWire)).join("\n"), dns: dns.output };
   }
 
   async forwarding() {
