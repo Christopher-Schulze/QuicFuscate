@@ -12,7 +12,9 @@ const WAYS = { "with a descriptor": {}, "without io_uring": { QUICFUSCATE_IO_URI
 
 test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => withNetwork(async (net) => {
   const { server, client } = await net.standard();
-  const vpn = await net.startServer(server);
+  // A fast machine sends more than the server accepts from one address by default, and the loss would look like one of
+  // the engine.
+  const vpn = await net.startServer(server, { env: { QUICFUSCATE_RATE_LIMIT_PPS: "1000000" } });
   const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "90000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...way });
   net.products.push({ node: client, role: "engine", process: engine });
   const needs = [engine, vpn.process];
@@ -29,6 +31,7 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   console.log(`30 MB up in ${up.seconds.toFixed(2)} s, down in ${down.seconds.toFixed(2)} s`);
   // Traffic of the other direction makes the second loop of the engine send at the same time.
   const [{ loss, corrupted, duplicates, reordered }] = await Promise.all([client.udp(SERVER, { count: 3000, rate: 3000 }), server.tcp(CLIENT, 5_000_000, 60_000)]);
+  expect((await vpn.metrics()).get("quicfuscate_rate_limited_total")).toBe(0);
   expect([loss, corrupted, duplicates, reordered]).toEqual([0, 0, 0, 0]);
 
   // A packet that the tunnel cannot carry is answered, and everything goes on.
