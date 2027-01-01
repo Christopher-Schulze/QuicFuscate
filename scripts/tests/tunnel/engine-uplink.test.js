@@ -1,6 +1,7 @@
 // The engine of the desktop application takes packets from every kind of device. On Linux and macOS the event loop watches a
 // descriptor, on Windows a thread waits for the driver. Both ways carry the same traffic here.
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { executable, parseMetrics, waitFor } from "../../tooling/product.js";
 import { TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
@@ -15,7 +16,7 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
   // A fast machine sends more than the server accepts from one address by default, and the loss would look like one of
   // the engine.
   const vpn = await net.startServer(server, { env: { QUICFUSCATE_RATE_LIMIT_PPS: "1000000" } });
-  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "90000"], { QF_E2E_CA_FILE: net.path("ca.crt"), ...way });
+  const engine = client.start([executable("qf-e2e-desktop"), "--qkey", await vpn.issueQKey(), "--hold-ms", "90000"], { QF_E2E_CA_FILE: net.path("ca.crt"), QUICFUSCATE_MASQUE_TRACE: "1", QF_E2E_LOG: client.path("engine.log"), ...way });
   net.products.push({ node: client, role: "engine", process: engine });
   const needs = [engine, vpn.process];
   await waitFor("the engine", async () => engine.output.includes("connected bytes_sent="), { timeout: 30_000, needs });
@@ -54,6 +55,8 @@ test.each(Object.entries(WAYS))("the engine carries traffic %s", (_, way) => wit
       if (place !== "leaves at the client") continue;
       // The length of a test packet on the wire tells its number modulo 8.
       for (const { time } of order.filter(({ sequence }, at) => at > 0 && sequence < order[at - 1].sequence)) {
+        const lines = readFileSync(client.path("engine.log"), "utf8").split("\n");
+        console.log(`trace:\n${lines.filter((line) => Math.abs(Number.parseFloat(line) - time) < 0.0015).join("\n")}`);
         console.log(`wire: ${onWire.filter((packet) => Math.abs(packet.time - time) < 0.004).map((packet) => `${packet.payload.length - 8}@${(packet.time % 100).toFixed(6)}`).join(" ")}`);
       }
     }

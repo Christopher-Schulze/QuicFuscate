@@ -764,6 +764,7 @@ const PROBES = {
     let last = started;
     // Datagrams on the way or lost. A slow host delays them, and sending on regardless would only overflow its queues.
     let answered = 0;
+    let newest = -1;
     const socket = await udpClient(host, SERVICE_PORT, (data) => {
       last = performance.now();
       const sequence = data.length < 4 ? count : data.readUInt32BE();
@@ -771,7 +772,8 @@ const PROBES = {
       else if (seen.has(sequence)) duplicates++;
       else {
         seen.add(sequence);
-        if (sequence < answered) reordered++;
+        if (sequence < newest) reordered++;
+        newest = Math.max(newest, sequence);
       }
       answered = Math.max(answered, sequence + 1);
     });

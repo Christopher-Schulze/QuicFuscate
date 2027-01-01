@@ -3,6 +3,7 @@
 //! Uses the EngineConfig path (same as GUI) to validate QKey parsing,
 //! token propagation, connect, stats snapshot, and clean disconnect.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,6 +14,27 @@ use quicfuscate::engine::{
 use quicfuscate::interface::{
     open_native_tun, register_tun_factory, TunConfig, TunDevice, TunReadContract,
 };
+
+/// Writes the log to the file `QF_E2E_LOG` with the time in seconds and the thread.
+struct TraceLog(Mutex<std::fs::File>);
+
+impl log::Log for TraceLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            let time = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
+            if let Ok(mut file) = self.0.lock() {
+                let thread = std::thread::current().id();
+                let _ = writeln!(file, "{time:.6} {thread:?} {}", record.args());
+            }
+        }
+    }
+
+    fn flush(&self) {}
+}
 
 fn parse_args() -> Result<(String, u64, u64, bool), String> {
     match parse_args_from(std::env::args().skip(1))? {
@@ -207,6 +229,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("{e}");
         e
     })?;
+
+    if let Some(path) = std::env::var_os("QF_E2E_LOG") {
+        let log = TraceLog(Mutex::new(std::fs::File::create(path)?));
+        log::set_boxed_logger(Box::new(log))?;
+        log::set_max_level(log::LevelFilter::Info);
+    }
 
     if no_tun {
         let _ = register_tun_factory(Box::new(|cfg: &TunConfig| {
