@@ -37,9 +37,10 @@ export function treeMemory(rows, members) {
 /**
  * @param {string[]} command
  * @param {{ cwd?: string, env?: Record<string, string | undefined> }} [options]
+ * @param {typeof samplePause} [pause]
  * The kernel adds the CPU time of every descendant that was waited for. Memory is sampled, so a short peak can be missed.
  */
-export async function measure(command, options = {}) {
+export async function measure(command, options = {}, pause = samplePause) {
   const start = performance.now();
   const child = Bun.spawn(command, { ...options, stdio: ["inherit", "inherit", "inherit"] });
   const members = new Set([child.pid]);
@@ -50,7 +51,7 @@ export async function measure(command, options = {}) {
   const sample = () => {
     const begin = performance.now();
     peakBytes = Math.max(peakBytes, treeMemory(processTable(), members));
-    timer = setTimeout(sample, samplePause(samples += 1, performance.now() - begin));
+    timer = setTimeout(sample, pause(samples += 1, performance.now() - begin));
   };
   sample();
   await child.exited;

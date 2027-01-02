@@ -17,7 +17,8 @@ test.skipIf(process.platform === "win32")("counts the work and memory of a grand
   // Reading the CPU time is a system call, so the work runs in batches between two reads. It changes every page of the
   // block, and the content is random: a system that is short of memory compresses idle or uniform pages, and then they do not count.
   const work = "const block = new Uint8Array(120 << 20); for (let i = 0; i < block.length; i += 65536) crypto.getRandomValues(block.subarray(i, i + 65536)); const use = () => { for (let i = 0; i < block.length; i += 4096) block[i] += 1; }; const end = process.cpuUsage().user + 700_000; while (process.cpuUsage().user < end) use(); for (let i = 0; i < 12; i += 1) { use(); await Bun.sleep(50); }";
-  const { exitCode, cpu, elapsedSeconds, peakBytes } = await measure(js(spawn(spawn(work))));
+  // On a busy computer the block may appear only after the dense samples of a normal measurement.
+  const { exitCode, cpu, elapsedSeconds, peakBytes } = await measure(js(spawn(spawn(work))), {}, () => 200);
   expect(exitCode).toBe(0);
   expect(cpu?.userSeconds).toBeGreaterThan(0.6);
   expect(elapsedSeconds).toBeGreaterThan(1.2);
