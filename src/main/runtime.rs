@@ -994,10 +994,12 @@ async fn cleanup_client_startup_failure(
     close_reason: &[u8],
 ) -> std::io::Error {
     let mut cleanup_errors = Vec::new();
+    // A closed connection does not count as established any more.
+    let server_knows_client = conn.conn.is_established();
     if let Err(error) = conn.conn.close(true, 0, close_reason) {
         cleanup_errors.push(format!("QUIC close failed: {error:?}"));
     }
-    if conn.conn.is_established() {
+    if server_knows_client {
         // The server would keep the session and its address until the idle timeout.
         let mut out = vec![0u8; 65_535];
         if let Err(fault) = flush_connected_outgoing(socket, conn, &mut out, None).await {

@@ -95,6 +95,8 @@ test("a termination request while the routes are being installed removes them ag
   client.write("resume", "");
   expect(await owned.waitForExit()).not.toBe(0);
   expect(owned.output).toContain("shutdown requested during client TUN provisioning");
+  // It would keep the session and its place in the limits of this address until the idle timeout.
+  await waitFor("the end at the server", () => vpn.process.output.includes("ended: Peer application closed: code=0 reason=client TUN setup failed"), { timeout: 3000, needs: [vpn.process] });
   expect(await client.hasTunnel()).toBe(false);
   expect(await client.hostState()).toEqual(before);
 }));
