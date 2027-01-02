@@ -23,7 +23,7 @@ test("a hundred connections leave no file, thread, memory, route or device behin
   expect(engine.output).toContain("finished");
   // Every end was announced, so the server does not wait for its idle timeout.
   await waitFor("a server without clients", async () => (await vpn.metrics()).get("quicfuscate_clients_active") === 0, { timeout: 3_000, needs: [vpn.process] });
-  const samples = [...engine.output.matchAll(/^cycle \d+ files=(\d+) threads=(\d+) kib=(\d+)$/gm)].map(([, ...values]) => values.map(Number));
+  const samples = [...engine.output.matchAll(/^cycle \d+ files=(\d+) threads=(\d+) kib=(\d+) /gm)].map(([, ...values]) => values.map(Number));
   expect(samples.length).toBe(CYCLES);
   /** @param {number[][]} part @param {number} column */
   const highest = (part, column) => Math.max(...part.map((sample) => sample[column]));

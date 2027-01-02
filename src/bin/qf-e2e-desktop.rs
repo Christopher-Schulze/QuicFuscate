@@ -215,13 +215,21 @@ fn connect_repeatedly(
     Ok(())
 }
 
-/// Open files, threads and resident memory of this process.
+/// Open files, threads and resident memory of this process, and how many threads have which name.
 fn held_resources() -> std::io::Result<String> {
     let files = std::fs::read_dir("/proc/self/fd")?.count();
-    let threads = std::fs::read_dir("/proc/self/task")?.count();
+    let mut names = std::collections::BTreeMap::<String, usize>::new();
+    for task in std::fs::read_dir("/proc/self/task")? {
+        // A thread may end between the two reads.
+        if let Ok(name) = std::fs::read_to_string(task?.path().join("comm")) {
+            *names.entry(name.trim().to_string()).or_default() += 1;
+        }
+    }
+    let threads: usize = names.values().sum();
     let status = std::fs::read_to_string("/proc/self/status")?;
     let resident = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).unwrap_or_default();
-    Ok(format!("files={files} threads={threads} kib={}", resident.trim().trim_end_matches(" kB")))
+    let resident = resident.trim().trim_end_matches(" kB");
+    Ok(format!("files={files} threads={threads} kib={resident} {names:?}"))
 }
 
 /// Connects with the configuration file `QF_E2E_CONFIG` and changes as often as asked between its two circuits, as the
