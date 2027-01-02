@@ -2,7 +2,8 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { PORT, SERVER_ADDRESS, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { waitFor } from "../../tooling/product.js";
 /** @typedef {import("../../tooling/netns.js").Network} Network */
 /** @typedef {import("../../tooling/netns.js").Packet} Packet */
 
@@ -108,4 +109,19 @@ test("the operator limits the rate and the daily volume of one client", () => wi
   expect(bytes).toBeGreaterThan(20_000);
   const denials = [...(await vpn.metrics())].filter(([series]) => series.startsWith("quicfuscate_bandwidth_denials_total{") && series.includes('outcome="daily_quota_exceeded"'));
   expect(denials.reduce((sum, [, count]) => sum + count, 0)).toBeGreaterThan(0);
+}));
+
+// The alarm once dropped the end of every handshake, so a flood kept all clients out.
+test("a client still gets in while strangers flood the server", () => withNetwork(async (net) => {
+  const { server, clients: [client, stranger] } = await net.standard(2);
+  const vpn = await net.startServer(server, { env: { QUICFUSCATE_DDOS_ACTIVATION_WINDOW_MS: "1000", QUICFUSCATE_DDOS_SAMPLE_INTERVAL_MS: "500" } });
+  const flood = stranger.start([process.execPath, stranger.write("flood.mjs", `const socket = await Bun.udpSocket({ connect: { hostname: "${SERVER_ADDRESS}", port: ${PORT} } });
+for (;;) { for (let n = 0; n < 5; n += 1) socket.send(crypto.getRandomValues(new Uint8Array(1200))); await Bun.sleep(5); }`)]);
+  const metric = async (/** @type {string} */ name) => (await vpn.metrics()).get(name) ?? 0;
+  await waitFor("the alarm", async () => await metric("quicfuscate_ddos_active") === 1, { timeout: 15_000, needs: [vpn.process, flood] });
+  await net.connect(vpn, client);
+  expect(await metric("quicfuscate_ddos_active")).toBe(1);
+  expect(await metric('quicfuscate_ddos_retry_total{outcome="validated"}')).toBeGreaterThan(0);
+  expect((await client.ping(`${TUNNEL.v4}.1`, 20)).loss).toBeLessThan(0.1);
+  await flood.stop();
 }));

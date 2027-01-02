@@ -174,11 +174,11 @@ impl LiveServerDomain {
         &self,
         from: SocketAddr,
         packet: &[u8],
-        established: bool,
+        owner: crate::implementations::server::ddos::DatagramOwner,
         retry_eligible: bool,
         metrics: &Metrics,
     ) -> crate::implementations::server::ddos::IncomingDatagramAdmission {
-        self.shared.admit_incoming_datagram(from, packet, established, retry_eligible, metrics)
+        self.shared.admit_incoming_datagram(from, packet, owner, retry_eligible, metrics)
     }
 
     #[cfg(feature = "rate_limiter")]

@@ -551,6 +551,36 @@ fn test_ewma_spike_triggers_anomaly() {
     assert_eq!(det.enhanced_packet_cost(), 2);
 }
 
+/// Seven packets per second once raised the alarm, because the server had been quiet before.
+#[test]
+fn a_few_logins_on_a_quiet_server_are_no_flood() {
+    let det = EwmaAnomalyDetector::with_config(deterministic_ddos_config()).unwrap();
+    for (second, pps) in [0, 1, 7, 40, 100, 90, 100, 100, 60].into_iter().enumerate() {
+        det.record_pps_at(pps, Duration::from_secs(second as u64));
+        assert!(!det.is_anomaly(), "{pps} at {second} s");
+    }
+}
+
+/// A server without any traffic took the first flood for its normal load.
+#[test]
+fn a_flood_on_an_idle_server_raises_the_alarm_and_ends() {
+    let det = EwmaAnomalyDetector::with_config(deterministic_ddos_config()).unwrap();
+    for second in 0..10 {
+        det.record_pps_at(0, Duration::from_secs(second));
+    }
+    for second in 10..13 {
+        assert_eq!(
+            det.record_pps_at(5_000, Duration::from_secs(second)),
+            DdosTransition::Unchanged
+        );
+    }
+    assert_eq!(det.record_pps_at(5_000, Duration::from_secs(13)), DdosTransition::Activated);
+    for second in 14..18 {
+        assert_eq!(det.record_pps_at(3, Duration::from_secs(second)), DdosTransition::Unchanged);
+    }
+    assert_eq!(det.record_pps_at(3, Duration::from_secs(18)), DdosTransition::Cleared);
+}
+
 #[test]
 fn test_ewma_auto_clears_when_rate_settles() {
     let det = EwmaAnomalyDetector::with_config(deterministic_ddos_config()).unwrap();

@@ -232,7 +232,9 @@ fn server_runtime_rejects_invalid_geoip_before_live_resources() {
 #[cfg(feature = "rate_limiter")]
 #[test]
 fn sustained_admission_retries_new_initials_and_preserves_established_traffic() {
-    use crate::implementations::server::ddos::{DdosDropReason, IncomingDatagramAdmission};
+    use crate::implementations::server::ddos::{
+        DatagramOwner, DdosDropReason, IncomingDatagramAdmission,
+    };
     use crate::implementations::server::limits::DdosPolicyConfig;
     use crate::transport::packet::{format_header, parse_header, verify_retry_tag, Header};
 
@@ -284,8 +286,13 @@ fn sustained_admission_retries_new_initials_and_preserves_established_traffic() 
     let client_scid = vec![5, 6, 7, 8];
     let credential = b"a1b2c3d4e5f6".to_vec();
     let initial = initial_packet(original_dcid.clone(), client_scid.clone(), credential.clone());
-    let retry_packet = match domain.admit_incoming_datagram(remote, &initial, false, true, &metrics)
-    {
+    let retry_packet = match domain.admit_incoming_datagram(
+        remote,
+        &initial,
+        DatagramOwner::Nobody,
+        true,
+        &metrics,
+    ) {
         IncomingDatagramAdmission::Retry(packet) => packet,
         _ => panic!("enhanced admission did not issue Retry"),
     };
@@ -296,16 +303,46 @@ fn sustained_admission_retries_new_initials_and_preserves_established_traffic() 
     let retried_initial = initial_packet(retry.scid.clone(), client_scid, retry_token.clone());
 
     assert!(matches!(
-        domain.admit_incoming_datagram(remote, &retried_initial, false, true, &metrics),
+        domain.admit_incoming_datagram(
+            remote,
+            &retried_initial,
+            DatagramOwner::Nobody,
+            true,
+            &metrics
+        ),
         IncomingDatagramAdmission::RetryValidated
     ));
     assert!(matches!(
-        domain.admit_incoming_datagram(remote, &initial, true, true, &metrics),
+        domain.admit_incoming_datagram(
+            remote,
+            &initial,
+            DatagramOwner::Established,
+            true,
+            &metrics
+        ),
         IncomingDatagramAdmission::Allow
     ));
     assert!(matches!(
-        domain.admit_incoming_datagram(remote, &initial, false, false, &metrics),
+        domain.admit_incoming_datagram(remote, &initial, DatagramOwner::Nobody, false, &metrics),
         IncomingDatagramAdmission::Allow
+    ));
+
+    // The rest of the handshake is no Initial. Dropped as malformed, it kept everybody out while the alarm lasted.
+    let mut handshake = initial.clone();
+    handshake[0] = 0xf0;
+    assert!(matches!(
+        domain.admit_incoming_datagram(
+            remote,
+            &handshake,
+            DatagramOwner::Connecting,
+            true,
+            &metrics
+        ),
+        IncomingDatagramAdmission::Allow
+    ));
+    assert!(matches!(
+        domain.admit_incoming_datagram(remote, &handshake, DatagramOwner::Nobody, true, &metrics),
+        IncomingDatagramAdmission::Drop(DdosDropReason::MalformedInitial)
     ));
 
     let mut tampered_token = retry_token;
@@ -313,7 +350,7 @@ fn sustained_admission_retries_new_initials_and_preserves_established_traffic() 
     tampered_token[last] ^= 1;
     let tampered = initial_packet(retry.scid, vec![9, 10], tampered_token);
     assert!(matches!(
-        domain.admit_incoming_datagram(remote, &tampered, false, true, &metrics),
+        domain.admit_incoming_datagram(remote, &tampered, DatagramOwner::Nobody, true, &metrics),
         IncomingDatagramAdmission::Drop(DdosDropReason::InvalidRetry)
     ));
 }

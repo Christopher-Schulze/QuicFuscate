@@ -8,6 +8,9 @@ pub const DEFAULT_EWMA_ALPHA: f64 = 0.1;
 /// Default spike multiplier: current rate must exceed 3x the EWMA.
 pub const DEFAULT_SPIKE_MULTIPLIER: f64 = 3.0;
 
+/// About 15 logins per second.
+pub const DEFAULT_HARMLESS_PPS: u64 = 100;
+
 /// Validated sustained-anomaly and enhanced-admission policy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DdosPolicyConfig {
@@ -17,6 +20,8 @@ pub struct DdosPolicyConfig {
     pub clear_window: Duration,
     pub ewma_alpha: f64,
     pub spike_multiplier: f64,
+    /// Packets per second of new clients that no server needs protection from, however quiet it was before.
+    pub harmless_pps: u64,
     pub clear_factor: f64,
     pub enhanced_packet_cost: u64,
     pub retry_enabled: bool,
@@ -32,6 +37,7 @@ impl Default for DdosPolicyConfig {
             clear_window: Duration::from_secs(15),
             ewma_alpha: DEFAULT_EWMA_ALPHA,
             spike_multiplier: DEFAULT_SPIKE_MULTIPLIER,
+            harmless_pps: DEFAULT_HARMLESS_PPS,
             clear_factor: 1.5,
             enhanced_packet_cost: 2,
             retry_enabled: true,
@@ -186,7 +192,10 @@ impl EwmaAnomalyDetector {
         }
 
         if self.anomaly_active.load(Ordering::Acquire) {
-            let clear_threshold = self.config.clear_factor * timing.activation_baseline;
+            // The same share of the limit that raised the alarm.
+            let clear_threshold = self.activation_limit(timing.activation_baseline)
+                * self.config.clear_factor
+                / self.config.spike_multiplier;
             if pps as f64 <= clear_threshold {
                 let clear_since = *timing.clear_since.get_or_insert(now);
                 if now.saturating_sub(clear_since) >= self.config.clear_window {
@@ -204,7 +213,7 @@ impl EwmaAnomalyDetector {
 
         let baseline =
             if timing.activation_since.is_some() { timing.activation_baseline } else { prev_ewma };
-        let spike = baseline > 0.0 && pps as f64 > self.config.spike_multiplier * baseline;
+        let spike = pps as f64 > self.activation_limit(baseline);
         if !spike {
             timing.activation_since = None;
             timing.activation_baseline = 0.0;
@@ -222,6 +231,10 @@ impl EwmaAnomalyDetector {
             return DdosTransition::Activated;
         }
         DdosTransition::Unchanged
+    }
+
+    fn activation_limit(&self, baseline: f64) -> f64 {
+        (self.config.spike_multiplier * baseline).max(self.config.harmless_pps as f64)
     }
 
     pub fn sample_interval(&self) -> Duration {

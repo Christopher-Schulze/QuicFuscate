@@ -193,6 +193,9 @@ pub(super) struct SharedServerDomain {
     /// limit. Checked before per-IP limiting on the accept hot path.
     #[cfg(feature = "rate_limiter")]
     global_rate_limiter: Arc<GlobalRateLimiter>,
+    /// Datagrams of clients that are not established, since the last sample of the flood detector.
+    #[cfg(feature = "rate_limiter")]
+    new_client_datagrams: Arc<AtomicU64>,
     /// EWMA-based DDoS anomaly detector (TODO-459). When a traffic spike is
     /// detected, per-IP limits are temporarily halved via `limit_multiplier`.
     #[cfg(feature = "rate_limiter")]
@@ -478,6 +481,8 @@ impl SharedServerDomain {
             #[cfg(feature = "rate_limiter")]
             global_rate_limiter: Arc::new(GlobalRateLimiter::with_default_cap_with_clock(clock)),
             #[cfg(feature = "rate_limiter")]
+            new_client_datagrams: Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "rate_limiter")]
             ddos_detector: Arc::new(
                 crate::implementations::server::limits::EwmaAnomalyDetector::with_config_and_clock(
                     server_config.ddos_policy.clone(),
@@ -578,11 +583,13 @@ impl SharedServerDomain {
         &self,
         from: SocketAddr,
         packet: &[u8],
-        established: bool,
+        owner: crate::implementations::server::ddos::DatagramOwner,
         retry_eligible: bool,
         metrics: &Metrics,
     ) -> crate::implementations::server::ddos::IncomingDatagramAdmission {
-        use crate::implementations::server::ddos::{DdosDropReason, IncomingDatagramAdmission};
+        use crate::implementations::server::ddos::{
+            DatagramOwner, DdosDropReason, IncomingDatagramAdmission,
+        };
 
         // 1. Global server-wide cap: drop if aggregate PPS exceeds the cap,
         //    regardless of source IP. This is checked first so a flood from
@@ -590,6 +597,10 @@ impl SharedServerDomain {
         //    per-IP limit.
         if !self.global_rate_limiter.check() {
             return IncomingDatagramAdmission::Drop(DdosDropReason::GlobalLimit);
+        }
+        let established = owner == DatagramOwner::Established;
+        if !established {
+            self.new_client_datagrams.fetch_add(1, Ordering::Relaxed);
         }
         // 2. GeoIP blocking (TODO-459): a disabled policy is a zero-cost allow
         //    path. An active policy fails closed on lookup/decode errors.
@@ -633,7 +644,11 @@ impl SharedServerDomain {
         let Some(retry_tokens) = self
             .retry_token_manager
             .as_ref()
-            .filter(|_| retry_eligible && !established && self.ddos_detector.is_anomaly())
+            // A client that is already accepted goes on with its handshake. Its packets are no Initials any more, and
+            // without them nobody could log in for as long as the alarm lasts.
+            .filter(|_| {
+                retry_eligible && owner == DatagramOwner::Nobody && self.ddos_detector.is_anomaly()
+            })
         else {
             return IncomingDatagramAdmission::Allow;
         };
@@ -663,27 +678,29 @@ impl SharedServerDomain {
 
     #[cfg(feature = "rate_limiter")]
     pub(super) fn prune_rate_limits_if_due(&self, metrics: &Metrics) {
-        let should_sample = {
+        let sampled = {
             let mut limiter = self.packet_rate_limiter.lock();
             if self.clock.elapsed_since(limiter.last_prune) >= Duration::from_secs(30) {
                 limiter.limiter.prune_idle(Duration::from_secs(120));
                 limiter.last_prune = self.clock.now();
                 self.blacklist.prune_expired();
             }
-            let due = self.clock.elapsed_since(limiter.last_sample)
-                >= self.ddos_detector.sample_interval();
-            if due {
+            let passed = self.clock.elapsed_since(limiter.last_sample);
+            (passed >= self.ddos_detector.sample_interval()).then(|| {
                 limiter.last_sample = self.clock.now();
-            }
-            due
+                passed
+            })
         };
-        if should_sample {
-            let pps = self.global_rate_limiter.current_pps();
+        if let Some(passed) = sampled {
+            // Only strangers can be a flood. The downloads of clients would hide one, and the first download on a quiet
+            // server would look like one.
+            let count = self.new_client_datagrams.swap(0, Ordering::Relaxed);
+            let pps = (count as f64 / passed.as_secs_f64()).round() as u64;
             let transition = self.ddos_detector.record_pps(pps);
             metrics.record_ddos_sample(pps, transition);
             match transition {
                 crate::implementations::server::limits::DdosTransition::Activated => {
-                    log::warn!("Enhanced DDoS admission activated at {pps} accepted PPS");
+                    log::warn!("Enhanced DDoS admission activated at {pps} packets per second of new clients");
                     crate::audit::audit_typed(
                         crate::audit::AuditEventType::DdosAnomaly,
                         crate::audit::AuditSeverity::Warning,
@@ -695,11 +712,11 @@ impl SharedServerDomain {
                             outcome: crate::audit::AuditOutcome::Detected,
                             reason: Some("sustained_pps_activation"),
                         },
-                        &format!("Enhanced DDoS admission activated at {pps} accepted PPS"),
+                        &format!("Enhanced DDoS admission activated at {pps} packets per second of new clients"),
                     );
                 }
                 crate::implementations::server::limits::DdosTransition::Cleared => {
-                    log::info!("Enhanced DDoS admission cleared at {pps} accepted PPS");
+                    log::info!("Enhanced DDoS admission cleared at {pps} packets per second of new clients");
                     crate::audit::audit_typed(
                         crate::audit::AuditEventType::DdosAnomaly,
                         crate::audit::AuditSeverity::Info,
@@ -711,7 +728,7 @@ impl SharedServerDomain {
                             outcome: crate::audit::AuditOutcome::Stopped,
                             reason: Some("sustained_pps_recovery"),
                         },
-                        &format!("Enhanced DDoS admission cleared at {pps} accepted PPS"),
+                        &format!("Enhanced DDoS admission cleared at {pps} packets per second of new clients"),
                     );
                 }
                 crate::implementations::server::limits::DdosTransition::Unchanged => {}

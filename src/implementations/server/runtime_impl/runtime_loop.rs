@@ -308,13 +308,13 @@ impl ServerRuntime {
                                 #[cfg(feature = "rate_limiter")]
                                 {
                                     use crate::implementations::server::ddos::IncomingDatagramAdmission;
-                                    let established = runtime_parts
+                                    let owner = runtime_parts
                                         .live_state
-                                        .is_established_datagram(from, &datagram[..len]);
+                                        .datagram_owner(from, &datagram[..len]);
                                     match runtime_parts.live_state.admit_incoming_datagram(
                                         from,
                                         &datagram[..len],
-                                        established,
+                                        owner,
                                         version_negotiation.is_none(),
                                         &metrics,
                                     ) {

@@ -12,6 +12,15 @@ use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
+/// Whom an incoming datagram belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DatagramOwner {
+    Established,
+    /// A client that the server has accepted and whose handshake still runs.
+    Connecting,
+    Nobody,
+}
+
 const RETRY_TOKEN_MAGIC: &[u8; 4] = b"QFRT";
 const RETRY_TOKEN_VERSION: u8 = 1;
 const RETRY_TOKEN_TAG_LEN: usize = 32;

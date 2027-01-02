@@ -739,6 +739,10 @@ fn load_ddos_policy_config_from_env() -> Result<limits::DdosPolicyConfig, String
             "QUICFUSCATE_DDOS_SPIKE_MULTIPLIER",
             defaults.spike_multiplier,
         )?,
+        harmless_pps: parse_auth_policy_env_u64(
+            "QUICFUSCATE_DDOS_HARMLESS_PPS",
+            defaults.harmless_pps,
+        )?,
         clear_factor: parse_policy_env_f64("QUICFUSCATE_DDOS_CLEAR_FACTOR", defaults.clear_factor)?,
         enhanced_packet_cost: parse_auth_policy_env_u64(
             "QUICFUSCATE_DDOS_ENHANCED_PACKET_COST",

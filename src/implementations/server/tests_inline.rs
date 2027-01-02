@@ -17,7 +17,13 @@ fn begin_test_auth_attempt(
 fn admission_allowed(domain: &LiveServerDomain, remote_addr: SocketAddr, packet: &[u8]) -> bool {
     let metrics = Metrics::new();
     matches!(
-        domain.admit_incoming_datagram(remote_addr, packet, true, true, &metrics),
+        domain.admit_incoming_datagram(
+            remote_addr,
+            packet,
+            crate::implementations::server::ddos::DatagramOwner::Established,
+            true,
+            &metrics,
+        ),
         crate::implementations::server::ddos::IncomingDatagramAdmission::Allow
     )
 }

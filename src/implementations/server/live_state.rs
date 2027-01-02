@@ -623,11 +623,11 @@ impl LiveServerState {
         &self,
         from: SocketAddr,
         packet: &[u8],
-        established: bool,
+        owner: crate::implementations::server::ddos::DatagramOwner,
         retry_eligible: bool,
         metrics: &Metrics,
     ) -> crate::implementations::server::ddos::IncomingDatagramAdmission {
-        self.domain.admit_incoming_datagram(from, packet, established, retry_eligible, metrics)
+        self.domain.admit_incoming_datagram(from, packet, owner, retry_eligible, metrics)
     }
 
     #[cfg(feature = "rate_limiter")]
@@ -697,12 +697,25 @@ impl LiveServerState {
 
     #[cfg(feature = "rate_limiter")]
     pub fn is_established_datagram(&self, from: SocketAddr, packet: &[u8]) -> bool {
-        if let Some(connection) = self.clients.get(&from) {
-            return connection.conn.is_established();
+        self.datagram_owner(from, packet)
+            == crate::implementations::server::ddos::DatagramOwner::Established
+    }
+
+    pub(crate) fn datagram_owner(
+        &self,
+        from: SocketAddr,
+        packet: &[u8],
+    ) -> crate::implementations::server::ddos::DatagramOwner {
+        use crate::implementations::server::ddos::DatagramOwner;
+        let owner = self.clients.get(&from).or_else(|| {
+            let address = find_live_client_by_dcid(&self.clients, from, packet)?;
+            self.clients.get(&address)
+        });
+        match owner {
+            Some(client) if client.conn.is_established() => DatagramOwner::Established,
+            Some(client) if !client.conn.is_closed() => DatagramOwner::Connecting,
+            _ => DatagramOwner::Nobody,
         }
-        find_live_client_by_dcid(&self.clients, from, packet)
-            .and_then(|address| self.clients.get(&address))
-            .is_some_and(|connection| connection.conn.is_established())
     }
 
     #[cfg(feature = "rate_limiter")]

@@ -369,11 +369,11 @@ async fn process_shard_datagram(
     #[cfg(feature = "rate_limiter")]
     {
         use crate::implementations::server::ddos::IncomingDatagramAdmission;
-        let established = state.is_established_datagram(from, &datagram[..len]);
+        let owner = state.datagram_owner(from, &datagram[..len]);
         match state.admit_incoming_datagram(
             from,
             &datagram[..len],
-            established,
+            owner,
             version_negotiation.is_none(),
             metrics,
         ) {
