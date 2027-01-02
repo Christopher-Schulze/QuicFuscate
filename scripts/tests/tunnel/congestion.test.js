@@ -48,6 +48,37 @@ test.each(["bbr2", "bbr3"])("%s uses a fast link to a server on another continen
   expect(160 / seconds).toBeGreaterThan(10);
 }), 90_000);
 
+// Datagrams that nothing slows down, so only the tunnel decides what gets through: 16 Mbit/s for 8 s.
+const FLOOD = `const socket = await Bun.udpSocket({ connect: { hostname: "${SERVER}", port: 9 } });
+const begin = performance.now();
+for (let sent = 0; performance.now() - begin < 8000; await Bun.sleep(2)) {
+  for (const due = (performance.now() - begin) * 1.6; sent < due; sent += 1) try { socket.send(new Uint8Array(1250)); } catch { /* the queue is full */ }
+}
+process.exit(0);`;
+
+// BBR2 once kept a third of such a link. A lost path probe sent the packets over a stream, and a full stream ended the client.
+test.each(["bbr2", "bbr3"])("%s keeps its speed on a link that loses every seventh packet", (algorithm) => withNetwork(async (net) => {
+  const args = ["--cc-algorithm", algorithm, "--fec-mode", "off"];
+  const { server, client, gateways } = await net.standard();
+  await server.run(["tc", "qdisc", "replace", "dev", gateways[0], "root", "netem", "delay", "50ms", "rate", "20mbit"]);
+  const vpn = await net.startServer(server, { args });
+  await client.impair("delay", "50ms", "loss", "14%", "rate", "20mbit", "limit", "3000");
+  await net.connect(vpn, client, { args });
+  const flood = client.start([process.execPath, client.write("flood.mjs", FLOOD)]);
+  const received = async () => {
+    /** @type {{ link_type: string, stats64: { rx: { bytes: number } } }[]} */
+    const links = JSON.parse((await server.run(["ip", "-s", "-j", "link"])).output);
+    return Number(links.find((link) => link.link_type === "none")?.stats64.rx.bytes);
+  };
+  await Bun.sleep(2000);
+  const [before, begin] = [await received(), performance.now()];
+  await Bun.sleep(5000);
+  const rate = ((await received()) - before) * 8 / 1000 / (performance.now() - begin);
+  console.log(`${algorithm}: ${rate.toFixed(1)} of 16 Mbit/s arrive`);
+  expect(rate).toBeGreaterThan(11);
+  await flood.waitForExit(10_000);
+}), 60_000);
+
 test("stays usable on a bad mobile path", () => withNetwork(async (net) => {
   const { client } = await net.tunnel();
   await client.impair("delay", "100ms", "10ms", "25%", "loss", "5%", "rate", "10mbit");

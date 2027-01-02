@@ -695,6 +695,41 @@ fn held_tunnel_packets_leave_together_and_in_order() {
     assert_eq!(received.lock().unwrap().len(), 3, "a duplicate is not delivered twice");
 }
 
+/// A packet that does not fit into a datagram travels on a stream. Once that was full, the client took it for an internal
+/// error and ended the whole tunnel.
+#[test]
+fn a_full_tunnel_stream_lets_the_next_packet_wait() {
+    let mut pair = FecPair::new(StealthConfig::stealth());
+    pair.client.ensure_http3_initialized().expect("HTTP/3");
+    pair.server.ensure_http3_initialized().expect("HTTP/3");
+    pair.settle();
+    let stream = pair.client.open_http3_stream_post("/tun").expect("tunnel stream");
+    pair.settle();
+    pair.server.poll_http3().expect("request");
+    pair.client.apply_inner_mtu_ceiling(1280);
+    let mut packet = vec![0u8; 1280];
+    packet[0] = 0x45;
+    packet[2..4].copy_from_slice(&1280u16.to_be_bytes());
+    packet[9] = 17;
+    assert!(packet.len() > pair.client.effective_masque_mtu());
+
+    let refused = (0..100_000).find_map(|_| pair.client.send_tunnel_packet(stream, &packet).err());
+    assert!(matches!(refused, Some(crate::error::ConnectionError::DgramQueueFull)), "{refused:?}");
+
+    // The server reads and grants more room.
+    let mut accepted = false;
+    for _ in 0..2_000 {
+        pair.settle();
+        pair.server.poll_http3().expect("poll");
+        pair.settle();
+        accepted = pair.client.send_tunnel_packet(stream, &packet).is_ok();
+        if accepted {
+            break;
+        }
+    }
+    assert!(accepted, "the stream has room again");
+}
+
 #[test]
 fn outer_hop_persona_header_delta_debits_wire_budget() {
     for connect_ip in [false, true] {

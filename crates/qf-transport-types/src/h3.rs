@@ -178,6 +178,8 @@ pub enum Error {
     /// The underlying QUIC DATAGRAM send queue is at capacity; the caller
     /// should apply backpressure and retry rather than fall back to framed H3.
     DgramQueueFull,
+    /// The peer grants no more room on the stream or the connection for now. Nothing was written, so the caller can retry.
+    StreamBlocked,
     ExcessiveLoad,
     IdError,
     StreamCreationError,
@@ -211,6 +213,7 @@ impl From<Error> for qf_error::ConnectionError {
     fn from(error: Error) -> Self {
         match error {
             Error::Done => Self::Done,
+            Error::StreamBlocked => Self::FlowControl,
             other => Self::Transport(format!("H3 error: {other:?}")),
         }
     }

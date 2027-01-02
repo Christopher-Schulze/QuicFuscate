@@ -2282,7 +2282,7 @@ Packets of the tunnel that wait for the congestion window stand in a fair queue 
 
 `bbr3` measures the minimum RTT again when it is older than its filter window and the queue has not emptied by itself since. The window shrinks to half a bandwidth-delay product until the known round trip shows up, for at most 200 ms or two round trips.
 
-A quiet application does not lower the bandwidth estimate of `bbr2` and `bbr3` and does not end their Startup. `bbr3` also keeps it under random loss. It lowers the estimate only when a queue never empties during a gain cycle or more than half of all packets are lost. After persistent congestion its window grows back to the initial window.
+A quiet application does not lower the bandwidth estimate of `bbr2` and `bbr3` and does not end their Startup. `bbr3` also keeps it under random loss. `bbr2` lowers its rate a little with the loss. Both make up for lost packets when they probe: `bbr2` only for what the path also loses at a steady speed. Startup ends when the loss of a round jumps by more than 20 points, which is a queue that overflows. It lowers the estimate only when a queue never empties during a gain cycle or more than half of all packets are lost. After persistent congestion its window grows back to the initial window.
 
 If the round trip stays longer for several cycles, for example after a change of the route, `bbr2` and `bbr3` measure the minimum RTT again at once. They do not wait for the end of its filter window.
 
@@ -2290,7 +2290,7 @@ The variable `QUICFUSCATE_BBR_MIN_RTT_WINDOW_MS` sets the minimum-RTT filter win
 
 ### Path MTU Discovery
 
-DPLPMTUD (RFC 8899) is on by default.
+DPLPMTUD (RFC 8899) is on by default. The first search sends one probe per second and gives up a size after three lost probes, so a lossy path does not look like a narrow one. Later probes keep to `pmtu_probe_interval_ms`. Until a larger size is known, packets that do not fit into a datagram travel on a stream.
 
 | Key in `[transport]` | Default | Rule |
 | --- | --- | --- |

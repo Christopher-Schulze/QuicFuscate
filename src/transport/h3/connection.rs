@@ -546,8 +546,10 @@ impl Connection {
             1 + qf_transport_pn::varint::write_varint(body.len() as u64, &mut frame_hdr[1..])
                 .map_err(|_| Error::InternalError)?;
         let parts: [&[u8]; 2] = [&frame_hdr[..hdr_len], body];
-        let sent =
-            conn.stream_send_parts(stream_id, &parts, fin).map_err(|_| Error::InternalError)?;
+        let sent = conn.stream_send_parts(stream_id, &parts, fin).map_err(|error| match error {
+            crate::error::ConnectionError::FlowControl => Error::StreamBlocked,
+            _ => Error::InternalError,
+        })?;
         // Telemetry
         crate::optimize::telemetry::H3_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         crate::optimize::telemetry::H3_DATA_BYTES
@@ -632,6 +634,7 @@ impl Connection {
             | Error::BufferTooShort
             | Error::InternalError
             | Error::DgramQueueFull
+            | Error::StreamBlocked
             | Error::TransportError(_) => return None,
         })
     }

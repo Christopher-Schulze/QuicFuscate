@@ -1176,6 +1176,12 @@ fn pmtu_loss_bisects_configured_bounds() {
     let now = Instant::now();
     let mut state = pmtu_state(true, PmtuPolicy::default());
 
+    // A lossy path drops probes of every size, so one loss proves nothing (RFC 8899, MAX_PROBES).
+    for _ in 0..2 {
+        state.on_probe_sent(1500, now);
+        state.on_probe_lost();
+        assert_eq!(state.probe_size(), Some(1500));
+    }
     state.on_probe_sent(1500, now);
     state.on_probe_lost();
 

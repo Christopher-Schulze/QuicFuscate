@@ -5,6 +5,14 @@ fn masque_trace_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("QUICFUSCATE_MASQUE_TRACE").is_some())
 }
 
+/// A stream without room is full like a datagram queue: the packet waits and the tunnel stays up.
+fn tunnel_stream_error(error: crate::transport::h3::Error) -> crate::error::ConnectionError {
+    match error {
+        crate::transport::h3::Error::StreamBlocked => crate::error::ConnectionError::DgramQueueFull,
+        error => error.into(),
+    }
+}
+
 impl QuicFuscateConnection {
     fn ensure_http3_ready_for_poll(&mut self, context: &str) -> bool {
         if self.h3_conn.is_none()
@@ -873,7 +881,8 @@ impl QuicFuscateConnection {
 
         self.prepare_h3_tunnel_frame(packet)?;
         if let Some(ref mut h3) = self.h3_conn {
-            h3.send_body(&mut self.conn, stream_id, &self.h3_tunnel_tx_frame, false)?;
+            h3.send_body(&mut self.conn, stream_id, &self.h3_tunnel_tx_frame, false)
+                .map_err(tunnel_stream_error)?;
             if !self.h3_tunnel_uplink_fallback_reported {
                 info!(
                     "framed H3 tunnel uplink active: sid={} packet={}B masque_limit={}B",
@@ -1059,7 +1068,8 @@ impl QuicFuscateConnection {
             h3.send_response(&mut self.conn, stream_id, &headers, false)?;
             self.h3_tunnel_response_started.insert(stream_id);
         }
-        h3.send_body(&mut self.conn, stream_id, &self.h3_tunnel_tx_frame, false)?;
+        h3.send_body(&mut self.conn, stream_id, &self.h3_tunnel_tx_frame, false)
+            .map_err(tunnel_stream_error)?;
         if !self.h3_tunnel_downlink_fallback_reported {
             info!(
                 "framed H3 tunnel downlink active: sid={} packet={}B masque_limit={}B",

@@ -4,6 +4,12 @@ use std::time::{Duration, Instant};
 
 use super::PmtuPolicy;
 
+/// Time between two probes of the first search. A single lost packet would otherwise cost a whole probe interval, in which
+/// full-size packets of a tunnel do not fit into a datagram.
+const SEARCH_INTERVAL: Duration = Duration::from_secs(1);
+/// Lost probes of one size that prove it too large (MAX_PROBES in RFC 8899, section 5.1.2).
+const MOST_LOST_PROBES: u32 = 3;
+
 /// DPLPMTUD (RFC 8899) state for packetization-layer MTU discovery.
 ///
 /// Probes the path MTU by sending padded PING packets at increasing sizes.
@@ -22,6 +28,12 @@ pub struct PmtuState {
     /// First unacknowledged packet above the safe floor. Later sends must not
     /// move this timestamp or a continuously black-holed path would never age.
     above_floor_unacked_since: Option<Instant>,
+    /// Lost probes of the current size.
+    lost_probes: u32,
+    /// The first search, until it has found the limit of the path.
+    searching: bool,
+    /// Smallest size that failed in it.
+    too_large: Option<usize>,
     /// Whether DPLPMTUD is enabled.
     enabled: bool,
     min_mtu: usize,
@@ -40,6 +52,9 @@ impl PmtuState {
             probe_in_flight: None,
             last_probe_sent: None,
             above_floor_unacked_since: None,
+            lost_probes: 0,
+            searching: true,
+            too_large: None,
             enabled,
             min_mtu: policy.min_mtu,
             max_mtu: policy.max_mtu,
@@ -77,8 +92,16 @@ impl PmtuState {
             return false;
         }
         match self.last_probe_sent {
-            Some(last) => now.saturating_duration_since(last) >= self.probe_interval,
+            Some(last) => now.saturating_duration_since(last) >= self.probe_spacing(),
             None => true,
+        }
+    }
+
+    fn probe_spacing(&self) -> Duration {
+        if self.searching {
+            self.probe_interval.min(SEARCH_INTERVAL)
+        } else {
+            self.probe_interval
         }
     }
 
@@ -89,7 +112,7 @@ impl PmtuState {
     /// as ack-eliciting, but only this interval makes the bypass safe.
     #[doc(hidden)]
     pub fn can_bypass_congestion(&self, rtt: Duration) -> bool {
-        self.probe_interval >= rtt
+        self.probe_spacing() >= rtt
     }
 
     /// Record that a probe of `size` bytes was sent.
@@ -105,20 +128,35 @@ impl PmtuState {
     pub fn on_probe_acked(&mut self, _now: Instant) {
         if let Some(size) = self.probe_in_flight.take() {
             self.confirmed_mtu = size.clamp(self.min_mtu, self.max_mtu);
-            self.probe_target = midpoint(self.confirmed_mtu, self.max_mtu);
+            // A larger path may appear later, so only the first search trusts what has failed.
+            let upper = self.too_large.filter(|_| self.searching).unwrap_or(self.max_mtu);
+            self.probe_target = midpoint(self.confirmed_mtu, upper);
+            self.lost_probes = 0;
             if self.probe_target == self.confirmed_mtu {
                 self.probe_target = self.max_mtu;
+                self.searching = false;
             }
         }
         self.above_floor_unacked_since = None;
     }
 
-    /// Record that a probe was lost - reduce probe target.
+    /// Record that a probe was lost. In the first search a size has to fail several times before a smaller one is tried,
+    /// because a lossy path drops probes of every size.
     pub fn on_probe_lost(&mut self) {
         if let Some(size) = self.probe_in_flight.take() {
+            self.lost_probes += 1;
+            if self.searching && self.lost_probes < MOST_LOST_PROBES {
+                return;
+            }
+            self.lost_probes = 0;
+            self.too_large = Some(size);
             let next_target = midpoint(self.confirmed_mtu, size.min(self.max_mtu));
-            self.probe_target =
-                if next_target <= self.confirmed_mtu { self.max_mtu } else { next_target };
+            self.probe_target = if next_target <= self.confirmed_mtu {
+                self.searching = false;
+                self.max_mtu
+            } else {
+                next_target
+            };
         }
     }
 
@@ -161,6 +199,7 @@ impl PmtuState {
         self.probe_target =
             self.min_mtu.saturating_add(self.max_mtu.saturating_sub(self.min_mtu) / 4);
         self.probe_in_flight = None;
+        self.searching = false;
         self.last_probe_sent = Some(now);
         self.above_floor_unacked_since = None;
     }
@@ -247,6 +286,49 @@ mod tests {
         assert!(state
             .probe_target()
             .is_some_and(|target| { target >= policy.min_mtu && target <= policy.max_mtu }));
+    }
+
+    /// Runs the first minute over a path that carries `limit` bytes and loses the probes that `is_lost` names.
+    fn search(limit: usize, is_lost: impl Fn(u32) -> bool) -> (PmtuState, u32, Duration) {
+        let policy = PmtuPolicy { min_mtu: 1280, max_mtu: 1500, ..PmtuPolicy::default() };
+        let start = Instant::now();
+        let mut state = PmtuState::new(true, policy).expect("valid PMTU policy");
+        let (mut probes, mut found) = (0, Duration::ZERO);
+        for step in 0..590 {
+            let passed = Duration::from_millis(step * 100);
+            if !state.should_send_probe(start + passed) {
+                continue;
+            }
+            let size = state.probe_size().expect("a due probe has a size");
+            state.on_probe_sent(size, start + passed);
+            if size > limit || is_lost(probes) {
+                state.on_probe_lost();
+            } else {
+                state.on_probe_acked(start + passed);
+                found = passed;
+            }
+            probes += 1;
+        }
+        (state, probes, found)
+    }
+
+    #[test]
+    fn a_lost_probe_costs_a_second_and_not_the_whole_interval() {
+        let (state, probes, found) = search(1500, |_| false);
+        assert_eq!((state.effective_mtu(), probes, found), (1500, 1, Duration::ZERO));
+        let (state, probes, found) = search(1500, |probe| probe < 2);
+        assert_eq!((state.effective_mtu(), probes, found), (1500, 3, Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn the_first_search_finds_the_limit_within_a_minute_and_then_rests() {
+        for limit in [1280, 1350, 1400, 1492] {
+            let (state, probes, found) = search(limit, |_| false);
+            assert_eq!(state.effective_mtu(), limit);
+            assert!(found < Duration::from_secs(30), "{limit}: {found:?}");
+            assert!(probes <= 27, "{limit}: {probes}");
+            assert!(!state.searching, "{limit}");
+        }
     }
 
     #[test]
