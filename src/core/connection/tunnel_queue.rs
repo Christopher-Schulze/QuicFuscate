@@ -128,7 +128,7 @@ impl TunnelQueue {
         while self.packets >= limit.max(1) {
             self.drop_from_longest();
         }
-        let index = (self.hasher.hash_one(flow_key(packet)) % FLOWS as u64) as usize;
+        let index = self.place_of(packet);
         let mut buffer = self.spare.pop().unwrap_or_default();
         buffer.extend_from_slice(packet);
         let flow = &mut self.flows[index];
@@ -140,6 +140,10 @@ impl TunnelQueue {
             self.fresh.push_back(index);
         }
         self.packets += 1;
+    }
+
+    fn place_of(&self, packet: &[u8]) -> usize {
+        (self.hasher.hash_one(flow_key(packet)) % FLOWS as u64) as usize
     }
 
     /// The packet whose turn it is.
@@ -280,6 +284,15 @@ mod tests {
         packet
     }
 
+    /// A queue in which the flows 1 and 2 do not share a place. One of 256 would put them together.
+    fn queue_for_two() -> TunnelQueue {
+        std::iter::repeat_with(TunnelQueue::default)
+            .find(|queue| {
+                queue.place_of(&packet(1, 0, 100, 0)) != queue.place_of(&packet(2, 0, 100, 0))
+            })
+            .expect("endless")
+    }
+
     fn number(packet: &[u8]) -> u32 {
         u32::from_be_bytes(packet[packet.len() - 4..].try_into().unwrap())
     }
@@ -311,7 +324,7 @@ mod tests {
     #[test]
     fn a_quiet_flow_never_waits_behind_a_busy_one() {
         let now = Instant::now();
-        let mut queue = TunnelQueue::default();
+        let mut queue = queue_for_two();
         for index in 0..500 {
             queue.push(&packet(1, index, 1400, 0), LIMIT, now);
         }
@@ -328,7 +341,7 @@ mod tests {
     #[test]
     fn busy_flows_share_by_bytes_not_by_packets() {
         let now = Instant::now();
-        let mut queue = TunnelQueue::default();
+        let mut queue = queue_for_two();
         for index in 0..400 {
             queue.push(&packet(1, index, 1400, 0), 4096, now);
             for part in 0..4 {
@@ -400,7 +413,7 @@ mod tests {
     #[test]
     fn a_flood_only_costs_its_own_packets() {
         let now = Instant::now();
-        let mut queue = TunnelQueue::default();
+        let mut queue = queue_for_two();
         queue.push(&packet(2, 7, 100, 0), LIMIT, now);
         for index in 0..5_000 {
             queue.push(&packet(1, index, 1400, 0), LIMIT, now);

@@ -1655,4 +1655,75 @@ mod simultaneous_path_validation_tests {
             Frame::PathResponse { data } if data == peer_challenge
         ));
     }
+
+    /// A connection on its first path, without any migration of its own.
+    fn resting_connection(config: impl FnOnce(&mut Config)) -> (Connection, SocketAddr) {
+        let mut settings =
+            Config::new_with_version(crate::transport::PROTOCOL_VERSION).expect("transport config");
+        config(&mut settings);
+        let local: SocketAddr = "127.0.0.1:41000".parse().expect("local address");
+        let peer: SocketAddr = "127.0.0.1:4433".parse().expect("peer address");
+        let scid = ConnectionId::from_ref(b"path-rest");
+        let connection =
+            packet::connect(None, scid.as_ref(), local, peer, &mut settings).expect("connection");
+        (connection, local)
+    }
+
+    /// Anybody can send from a forged address. The victim there must not get more than three times as much.
+    #[test]
+    fn an_unproven_address_gets_at_most_three_times_what_it_sent() {
+        let (mut connection, local) = resting_connection(|_| {});
+        let claimed: SocketAddr = "198.51.100.7:4433".parse().expect("claimed address");
+        // Header byte, connection ID, packet number, PATH_CHALLENGE and authentication tag.
+        let challenge = 1 + connection.dcid.as_ref().len() + 4 + 9 + connection.tag_reserve_1rtt();
+        let needed = challenge.div_ceil(3);
+        connection.observe_incoming_path(local, claimed, needed - 1);
+        assert!(!connection.has_sendable_path_control());
+        assert!(connection.pop_targeted_path_frame_for_send().is_none());
+        connection.observe_incoming_path(local, claimed, 1);
+        assert!(connection.has_sendable_path_control());
+        assert!(connection.pop_targeted_path_frame_for_send().is_some());
+
+        connection.mark_unvalidated_path_send(local, claimed, challenge);
+        connection.enqueue_path_response(local, claimed, [7; 8]);
+        assert!(!connection.has_sendable_path_control(), "the allowance is used up");
+        connection.observe_incoming_path(local, claimed, needed);
+        assert!(connection.has_sendable_path_control());
+    }
+
+    #[test]
+    fn a_flood_of_challenges_queues_a_bounded_number_of_answers() {
+        let (mut connection, local) =
+            resting_connection(|config| config.path_challenge_recv_max_queue_len = 3);
+        let peer = connection.peer_addr;
+        for value in 0..50 {
+            connection.enqueue_path_response(local, peer, [value; 8]);
+        }
+        assert_eq!(connection.count_pending_path_responses(local, peer), 3);
+    }
+
+    #[test]
+    fn the_right_answer_from_another_address_proves_nothing() {
+        let (mut connection, migrated_local, peer, challenge) = migrating_connection();
+        let elsewhere: SocketAddr = "198.51.100.7:4433".parse().expect("another address");
+        connection.handle_path_response_frame(migrated_local, elsewhere, challenge);
+        assert!(connection.is_path_validation_pending(migrated_local, peer));
+        assert_ne!(connection.local_addr, migrated_local);
+        connection.handle_path_response_frame(migrated_local, peer, challenge);
+        assert_eq!((connection.local_addr, connection.peer_addr), (migrated_local, peer));
+    }
+
+    #[test]
+    fn a_new_address_is_ignored_if_migration_is_off_or_was_just_done() {
+        let moved: SocketAddr = "198.51.100.7:4433".parse().expect("new address");
+        for (disabled, just_moved) in [(false, false), (true, false), (false, true)] {
+            let (mut connection, local) =
+                resting_connection(|config| config.disable_active_migration = disabled);
+            assert!(connection.config.migration_policy.cooldown > Duration::ZERO);
+            connection.last_migration_at = just_moved.then(|| connection.clock.now());
+            connection.observe_incoming_path(local, moved, 1_200);
+            let is_followed = connection.is_path_validation_pending(local, moved);
+            assert_eq!(is_followed, !disabled && !just_moved, "{disabled} {just_moved}");
+        }
+    }
 }
