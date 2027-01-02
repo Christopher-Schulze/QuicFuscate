@@ -280,9 +280,7 @@ impl IoDriver {
                                 break;
                             }
                             Ok(written) => *written,
-                            Err(EngineError::Connection(msg))
-                                if msg == "Connection done" || msg == "Buffer too short" =>
-                            {
+                            Err(EngineError::NotReady(_)) => {
                                 // Transient under netem impairment - see the
                                 // portable arm below.
                                 drained = true;
@@ -376,9 +374,7 @@ impl IoDriver {
                 match &send_result {
                     Ok(0) => break,
                     Ok(written) => *written,
-                    Err(EngineError::Connection(msg))
-                        if msg == "Connection done" || msg == "Buffer too short" =>
-                    {
+                    Err(EngineError::NotReady(_)) => {
                         // Under netem impairment the QUIC packet builder may not have
                         // enough congestion window or MTU budget to produce a packet in
                         // this iteration. This is transient: break and retry on the next
@@ -581,9 +577,7 @@ impl IoDriver {
                     } else {
                         match &recv_result {
                             Ok(_) => {}
-                            Err(EngineError::Connection(msg))
-                                if msg == "Connection done" || msg == "Buffer too short" =>
-                            {
+                            Err(EngineError::NotReady(_)) => {
                                 // Under netem impairment (loss + reorder) a truncated or
                                 // coalesced packet fragment can reach the QUIC parser before
                                 // the complete datagram arrives. Both are transient while open.
@@ -854,9 +848,7 @@ impl IoDriver {
                 }
                 // Too little room in the congestion window, the path MTU or the rest of the buffer. The next turn
                 // tries again.
-                Err(EngineError::Connection(reason))
-                    if reason == "Connection done" || reason == "Buffer too short" =>
-                {
+                Err(EngineError::NotReady(_)) => {
                     is_drained = staging.spans.is_empty();
                     break;
                 }

@@ -56,6 +56,15 @@ struct InnerIngressState {
     bytes: usize,
 }
 
+/// An error of one hop for the caller. What only has to wait is told apart here, by its type and never by its text.
+fn connection_error(error: crate::error::ConnectionError) -> EngineError {
+    use crate::error::ConnectionError::{BufferTooShort, Done};
+    match error {
+        Done | BufferTooShort => EngineError::NotReady(error.to_string()),
+        error => EngineError::Connection(error.to_string()),
+    }
+}
+
 #[derive(Clone, Default)]
 struct InnerIngress {
     state: Arc<parking_lot::Mutex<InnerIngressState>>,
@@ -275,8 +284,7 @@ impl ClientDataPlane {
                     "authenticated MASQUE flow has no usable QKey transcript".to_string(),
                 ));
             }
-            hop.private_packet_protection_control_tick()
-                .map_err(|error| EngineError::Connection(error.to_string()))?;
+            hop.private_packet_protection_control_tick().map_err(connection_error)?;
         }
         Ok(())
     }
@@ -363,7 +371,7 @@ impl ClientDataPlane {
                 continue;
             }
             if hop.conn.is_established() {
-                hop.poll_http3().map_err(|error| EngineError::Connection(error.to_string()))?;
+                hop.poll_http3().map_err(connection_error)?;
             }
         }
         Ok(())
@@ -395,10 +403,9 @@ impl ClientDataPlane {
                     hop.peer_addr,
                     payload_len
                 );
-                hop.recv_mut(&mut self.inner_ingress_scratch)
-                    .map_err(|error| EngineError::Connection(error.to_string()))?;
+                hop.recv_mut(&mut self.inner_ingress_scratch).map_err(connection_error)?;
                 if hop.conn.is_established() {
-                    hop.poll_http3().map_err(|error| EngineError::Connection(error.to_string()))?;
+                    hop.poll_http3().map_err(connection_error)?;
                 }
             }
         }
@@ -442,7 +449,7 @@ impl ClientDataPlane {
             ))));
             let stream_id = self.hops[link_index]
                 .begin_next_hop_masque_tunnel(&proxy, &target)
-                .map_err(|error| EngineError::Connection(error.to_string()))?;
+                .map_err(connection_error)?;
             self.link_streams[link_index] = Some(stream_id);
             self.link_started_at[link_index] = Some(self.hops[link_index].protocol_clock().now());
         }
@@ -511,7 +518,7 @@ impl ClientDataPlane {
                     Err(crate::error::ConnectionError::BufferTooShort) => {
                         self.apply_nested_ptb(link_index, hop_index, payload.len());
                     }
-                    Err(error) => return Err(EngineError::Connection(error.to_string())),
+                    Err(error) => return Err(connection_error(error)),
                 }
             }
             while sent_datagrams < MAX_INNER_DATAGRAMS_PER_DRIVE
@@ -520,7 +527,7 @@ impl ClientDataPlane {
                 let written = match self.hops[hop_index].send(&mut self.packet_scratch) {
                     Ok(0) | Err(crate::error::ConnectionError::Done) => break,
                     Ok(written) => written,
-                    Err(error) => return Err(EngineError::Connection(error.to_string())),
+                    Err(error) => return Err(connection_error(error)),
                 };
                 let payload = &self.packet_scratch[..written];
                 match self.hops[link_index].send_next_hop_masque_datagram(stream_id, payload) {
@@ -536,7 +543,7 @@ impl ClientDataPlane {
                         self.apply_nested_ptb(link_index, hop_index, written);
                         break;
                     }
-                    Err(error) => return Err(EngineError::Connection(error.to_string())),
+                    Err(error) => return Err(connection_error(error)),
                 }
             }
         }
@@ -561,9 +568,7 @@ impl ClientDataPlane {
     }
 
     pub fn recv_physical(&mut self, payload: &[u8]) -> Result<usize, EngineError> {
-        let received = self.hops[0]
-            .recv(payload)
-            .map_err(|error| EngineError::Connection(error.to_string()))?;
+        let received = self.hops[0].recv(payload).map_err(connection_error)?;
         self.drive()?;
         Ok(received)
     }
@@ -571,9 +576,7 @@ impl ClientDataPlane {
     /// Mutable-buffer receive: systematic FEC payloads and raw datagrams are
     /// delivered in place (zero-copy) instead of through pool copies.
     pub fn recv_physical_mut(&mut self, payload: &mut [u8]) -> Result<usize, EngineError> {
-        let received = self.hops[0]
-            .recv_mut(payload)
-            .map_err(|error| EngineError::Connection(error.to_string()))?;
+        let received = self.hops[0].recv_mut(payload).map_err(connection_error)?;
         self.drive()?;
         Ok(received)
     }
@@ -583,7 +586,7 @@ impl ClientDataPlane {
         match self.hops[0].send(output) {
             Ok(written) => Ok(written),
             Err(crate::error::ConnectionError::Done) => Ok(0),
-            Err(error) => Err(EngineError::Connection(error.to_string())),
+            Err(error) => Err(connection_error(error)),
         }
     }
 
@@ -598,7 +601,7 @@ impl ClientDataPlane {
         match self.hops[0].send(output) {
             Ok(written) => Ok(written),
             Err(crate::error::ConnectionError::Done) => Ok(0),
-            Err(error) => Err(EngineError::Connection(error.to_string())),
+            Err(error) => Err(connection_error(error)),
         }
     }
 
@@ -615,10 +618,8 @@ impl ClientDataPlane {
         block: crate::optimize::AlignedBox<[u8]>,
         length: usize,
     ) -> Result<usize, EngineError> {
-        let received = self
-            .physical_mut()
-            .recv_pooled_block(block, length)
-            .map_err(|error| EngineError::Connection(error.to_string()))?;
+        let received =
+            self.physical_mut().recv_pooled_block(block, length).map_err(connection_error)?;
         self.drive()?;
         Ok(received)
     }
@@ -790,8 +791,7 @@ impl ClientDataPlane {
     /// Prime every active hop's private control owner after authenticated assignment.
     pub fn private_packet_protection_control_tick(&mut self) -> Result<(), EngineError> {
         for hop in &mut self.hops {
-            hop.private_packet_protection_control_tick()
-                .map_err(|error| EngineError::Connection(error.to_string()))?;
+            hop.private_packet_protection_control_tick().map_err(connection_error)?;
         }
         Ok(())
     }
@@ -831,7 +831,7 @@ impl ClientDataPlane {
 
     pub fn poll_http3(&mut self) -> Result<(), EngineError> {
         self.drive()?;
-        self.exit_mut().poll_http3().map_err(|error| EngineError::Connection(error.to_string()))
+        self.exit_mut().poll_http3().map_err(connection_error)
     }
 
     pub fn poll_http3_with<F>(&mut self, callback: F) -> Result<(), EngineError>
@@ -839,9 +839,7 @@ impl ClientDataPlane {
         F: FnMut(&[u8]),
     {
         self.drive()?;
-        self.exit_mut()
-            .poll_http3_with(callback)
-            .map_err(|error| EngineError::Connection(error.to_string()))
+        self.exit_mut().poll_http3_with(callback).map_err(connection_error)
     }
 
     /// rust-tests only: enqueue one DATAGRAM frame on the exit hop so
@@ -849,10 +847,7 @@ impl ClientDataPlane {
     /// MASQUE link rather than a second UDP 5-tuple.
     #[cfg(feature = "rust-tests")]
     pub fn send_exit_datagram(&mut self, payload: &[u8]) -> Result<(), EngineError> {
-        self.exit_mut()
-            .conn
-            .dgram_send(payload)
-            .map_err(|error| EngineError::Connection(error.to_string()))?;
+        self.exit_mut().conn.dgram_send(payload).map_err(connection_error)?;
         self.flush_inner_outbound()
     }
 
@@ -860,15 +855,13 @@ impl ClientDataPlane {
         self.exit_mut().send_tunnel_packet(stream_id, packet).map_err(|error| match error {
             crate::error::ConnectionError::DgramQueueFull
             | crate::error::ConnectionError::PrivatePayloadGateClosed => EngineError::Backpressure,
-            error => EngineError::Connection(error.to_string()),
+            error => connection_error(error),
         })?;
         self.flush_inner_outbound()
     }
 
     pub fn open_http3_stream_post(&mut self, path: &str) -> Result<u64, EngineError> {
-        self.exit_mut()
-            .open_http3_stream_post(path)
-            .map_err(|error| EngineError::Connection(error.to_string()))
+        self.exit_mut().open_http3_stream_post(path).map_err(connection_error)
     }
 
     pub fn set_masque_datagram_cb(&mut self, callback: crate::core::DatagramHandler) {
@@ -920,6 +913,18 @@ impl ClientDataPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_type_of_an_error_says_that_it_passes() {
+        use crate::error::ConnectionError;
+        for error in [ConnectionError::Done, ConnectionError::BufferTooShort] {
+            assert!(matches!(connection_error(error), EngineError::NotReady(_)));
+        }
+        let same_words = ConnectionError::TlsError("Connection done".to_string());
+        for error in [same_words, ConnectionError::InvalidState] {
+            assert!(matches!(connection_error(error), EngineError::Connection(_)));
+        }
+    }
 
     #[test]
     fn inner_ingress_enforces_datagram_and_byte_bounds_without_losing_order() {

@@ -1252,6 +1252,8 @@ pub enum EngineError {
     NoAnswer(String),
     /// A bounded connection queue is full and the caller may retry.
     Backpressure,
+    /// The connection is fine and has nothing to do right now, or too little room for it. The next turn tries again.
+    NotReady(String),
     /// Transport error.
     Transport(String),
     /// Terminal TUN/QUIC data-plane error.
@@ -1275,6 +1277,7 @@ impl std::fmt::Display for EngineError {
             Self::Connection(error) => write!(formatter, "Connection error: {error}"),
             Self::NoAnswer(error) => write!(formatter, "No answer from the server: {error}"),
             Self::Backpressure => formatter.write_str("Connection backpressure"),
+            Self::NotReady(reason) => write!(formatter, "Connection not ready: {reason}"),
             Self::Transport(error) => write!(formatter, "Transport error: {error}"),
             Self::DataPlane(error) => write!(formatter, "Data-plane error: {error}"),
             Self::Crypto(error) => write!(formatter, "Crypto error: {error}"),
