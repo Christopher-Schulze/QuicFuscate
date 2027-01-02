@@ -689,6 +689,10 @@ impl Bbr2 {
 // ---------------------------------------------------------------------------
 
 impl CongestionController for Bbr2 {
+    fn seeks_bandwidth(&self) -> bool {
+        matches!(self.state, State::Startup)
+    }
+
     fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, now: Instant) {
         self.flights.on_sent(pkt_num, self.bytes_in_flight == 0, now);
         self.bytes_in_flight = self.bytes_in_flight.saturating_add(sent_bytes);

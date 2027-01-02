@@ -873,6 +873,11 @@ impl Recovery {
         self.latest_rtt
     }
 
+    /// Whether the congestion controller still doubles its speed to find the bandwidth of the path.
+    pub fn seeks_bandwidth(&self) -> bool {
+        self.cc.seeks_bandwidth()
+    }
+
     /// Returns the minimum observed RTT (for diagnostics/testing).
     pub fn min_rtt(&self) -> Duration {
         self.min_rtt

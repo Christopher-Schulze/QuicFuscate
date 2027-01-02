@@ -50,6 +50,10 @@ impl Reno {
 }
 
 impl CongestionController for Reno {
+    fn seeks_bandwidth(&self) -> bool {
+        self.in_slow_start()
+    }
+
     fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, _now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_add(sent_bytes);
         self.largest_sent_packet = self.largest_sent_packet.max(pkt_num);

@@ -197,6 +197,11 @@ pub trait CongestionController: Send {
         self.on_ack(acked_bytes, now);
     }
 
+    /// Whether the controller still doubles its speed to find the bandwidth of the path.
+    fn seeks_bandwidth(&self) -> bool {
+        false
+    }
+
     /// Record a loss event (unknown packet number).
     fn on_loss(&mut self, lost_bytes: usize, now: Instant);
 
@@ -367,6 +372,9 @@ impl CongestionController for CcImpl {
     }
     fn pacing_rate(&self) -> Option<u64> {
         cc_dispatch!(self, pacing_rate)
+    }
+    fn seeks_bandwidth(&self) -> bool {
+        cc_dispatch!(self, seeks_bandwidth)
     }
     fn loss_rate(&self) -> f32 {
         cc_dispatch!(self, loss_rate)

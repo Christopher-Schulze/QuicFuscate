@@ -129,6 +129,7 @@ impl QuicFuscateConnection {
         if self.tunnel_queue.len() == 0 {
             return;
         }
+        self.tunnel_queue.set_round_trip(self.conn.settled_round_trip());
         let ready = self.ready_datagrams();
         while self.conn.dgram_send_queue_len() < ready {
             let Some(packet) = self.tunnel_queue.pop(now) else { break };

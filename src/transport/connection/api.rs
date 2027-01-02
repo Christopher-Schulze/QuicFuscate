@@ -830,6 +830,11 @@ impl Connection {
         self.bytes_in_flight.saturating_add(sz) <= self.cwnd
     }
 
+    /// Shortest measured round trip of the path, none while the speed still doubles to find its bandwidth.
+    pub(crate) fn settled_round_trip(&self) -> Option<Duration> {
+        (!self.recovery.seeks_bandwidth()).then(|| self.recovery.min_rtt())
+    }
+
     /// Current RTT estimate
     pub fn rtt(&self) -> Duration {
         self.rtt

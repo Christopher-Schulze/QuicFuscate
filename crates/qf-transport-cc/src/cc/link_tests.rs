@@ -503,3 +503,30 @@ fn model_based_controllers_reach_a_far_server_at_full_rate() {
         }
     }
 }
+
+#[test]
+fn every_controller_says_when_it_has_found_the_bandwidth() {
+    for algorithm in [Algorithm::Reno, Algorithm::Cubic, Algorithm::Bbr2, Algorithm::Bbr3] {
+        let clock = ProtocolClock::default();
+        let env = EnvSnapshot::from_pairs([]);
+        let mut cc = create_with_snapshot_and_clock(algorithm, 10 * PACKET, PACKET, &env, &clock);
+        assert!(cc.seeks_bandwidth(), "{algorithm:?} at the start");
+        // 100 packets per round trip of 20 ms, however large the window is, and a loss in every tenth.
+        let mut now = clock.now();
+        for round in 0..100u64 {
+            for n in 0..100 {
+                cc.on_packet_sent(round * 100 + n, PACKET, now + Duration::from_micros(n * 200));
+            }
+            now += Duration::from_millis(20);
+            cc.update_rtt_at(Duration::from_millis(20), now);
+            if round % 10 == 9 {
+                cc.on_loss_packet(round * 100, PACKET, now);
+            }
+            for n in 0..25 {
+                let at = now + Duration::from_micros(n * 800);
+                cc.on_ack_of(round * 100 + n * 4 + 3, 4 * PACKET, at);
+            }
+        }
+        assert!(!cc.seeks_bandwidth(), "{algorithm:?} on a path that is full");
+    }
+}

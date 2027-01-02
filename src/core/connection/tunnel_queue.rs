@@ -10,10 +10,13 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};
 
-/// Waiting time that a queue may keep for longer than [`INTERVAL`].
-const TARGET: Duration = Duration::from_millis(5);
-/// A sender needs about a round trip to react.
-const INTERVAL: Duration = Duration::from_millis(100);
+/// Shortest time that a queue may stand before its sender hears about it. A sender needs about a round trip to react, so a
+/// longer one takes its place.
+const SHORTEST_INTERVAL: Duration = Duration::from_millis(100);
+/// Beyond this a queue would stand for too long if the round trip was measured wrong.
+const LONGEST_INTERVAL: Duration = Duration::from_millis(500);
+/// Part of the interval that packets may wait without standing, from RFC 8289, section 4.4.
+const TARGET_SHARE: u32 = 20;
 /// Bytes that a queue sends before the next one has its turn.
 const QUANTUM: i64 = 1514;
 /// Less than a packet of waiting data is no standing queue, however slow the link is.
@@ -39,40 +42,48 @@ struct Control {
 
 impl Control {
     /// Whether the packet that waited since `since` belongs to a queue that has stood too long.
-    fn stands(&mut self, since: Instant, backlog: usize, now: Instant) -> bool {
-        if now.saturating_duration_since(since) < TARGET || backlog <= SMALLEST_BACKLOG {
+    fn stands(&mut self, since: Instant, backlog: usize, interval: Duration, now: Instant) -> bool {
+        if now.saturating_duration_since(since) < interval / TARGET_SHARE
+            || backlog <= SMALLEST_BACKLOG
+        {
             self.first_above = None;
             return false;
         }
         match self.first_above {
             Some(deadline) => now >= deadline,
             None => {
-                self.first_above = Some(now + INTERVAL);
+                self.first_above = Some(now + interval);
                 false
             }
         }
     }
 
     /// The signals come faster the longer the queue stands.
-    fn after(&self, last: Instant) -> Instant {
-        last + INTERVAL.div_f64(f64::from(self.count.max(1)).sqrt())
+    fn after(&self, last: Instant, interval: Duration) -> Instant {
+        last + interval.div_f64(f64::from(self.count.max(1)).sqrt())
     }
 
     /// Whether the sender of this packet should hear about congestion.
-    fn signals(&mut self, since: Instant, backlog: usize, now: Instant) -> bool {
-        let stands = self.stands(since, backlog, now);
+    fn signals(
+        &mut self,
+        since: Instant,
+        backlog: usize,
+        interval: Duration,
+        now: Instant,
+    ) -> bool {
+        let stands = self.stands(since, backlog, interval, now);
         if !self.dropping {
             if !stands {
                 return false;
             }
             // A queue that stands again soon continues where it left off.
             let recent =
-                self.next.is_some_and(|next| now.saturating_duration_since(next) < INTERVAL * 16);
+                self.next.is_some_and(|next| now.saturating_duration_since(next) < interval * 16);
             let known = self.count.saturating_sub(self.last_count);
             self.count = if recent && known > 1 { known } else { 1 };
             self.last_count = self.count;
             self.dropping = true;
-            self.next = Some(self.after(now));
+            self.next = Some(self.after(now, interval));
             return true;
         }
         if !stands {
@@ -81,7 +92,7 @@ impl Control {
         }
         let Some(next) = self.next.filter(|next| now >= *next) else { return false };
         self.count = self.count.saturating_add(1);
-        self.next = Some(self.after(next));
+        self.next = Some(self.after(next, interval));
         true
     }
 }
@@ -102,7 +113,6 @@ pub(crate) struct Signals {
     pub dropped: u64,
 }
 
-#[derive(Default)]
 pub(crate) struct TunnelQueue {
     /// Allocated with the first packet that has to wait.
     flows: Vec<Flow>,
@@ -113,9 +123,33 @@ pub(crate) struct TunnelQueue {
     /// Secret of this queue, so nobody can choose addresses that share a flow.
     hasher: RandomState,
     signals: Signals,
+    /// Time that the senders get to react.
+    interval: Duration,
+}
+
+impl Default for TunnelQueue {
+    fn default() -> Self {
+        Self {
+            flows: Vec::new(),
+            fresh: VecDeque::new(),
+            served: VecDeque::new(),
+            packets: 0,
+            spare: Vec::new(),
+            hasher: RandomState::new(),
+            signals: Signals::default(),
+            interval: SHORTEST_INTERVAL,
+        }
+    }
 }
 
 impl TunnelQueue {
+    /// Tells the round trip of the tunnel. No connection inside of it has a shorter one. There is none yet while the tunnel
+    /// itself looks for its bandwidth: what waits then says nothing about the path, only that both grow at the same time.
+    pub(crate) fn set_round_trip(&mut self, round_trip: Option<Duration>) {
+        self.interval =
+            round_trip.unwrap_or(LONGEST_INTERVAL).clamp(SHORTEST_INTERVAL, LONGEST_INTERVAL);
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.packets
     }
@@ -198,7 +232,7 @@ impl TunnelQueue {
             };
             flow.bytes -= packet.len();
             self.packets -= 1;
-            if !flow.control.signals(since, backlog, now) {
+            if !flow.control.signals(since, backlog, self.interval, now) {
                 return Some(packet);
             }
             if mark_congestion(&mut packet) {
@@ -408,6 +442,29 @@ mod tests {
         // Proof that the simulated sender would fill the queue without a reaction.
         let ignored = overload(&mut TunnelQueue::default(), 2, false);
         assert!(ignored > Duration::from_millis(60), "{ignored:?}");
+    }
+
+    #[test]
+    fn a_sender_hears_about_a_queue_only_after_it_could_react() {
+        let ms = Duration::from_millis;
+        let cases =
+            [(Some(ms(20)), 100), (Some(ms(200)), 200), (Some(ms(9_000)), 500), (None, 500)];
+        for (round_trip, patience) in cases {
+            let start = Instant::now();
+            let mut queue = TunnelQueue::default();
+            queue.set_round_trip(round_trip);
+            // Every packet waits for 50 ms, always with others behind it.
+            let first = (0..600u32).find(|step| {
+                let now = start + ms(u64::from(*step));
+                queue.push(&packet(1, *step, 1400, 0), LIMIT, now);
+                if *step >= 50 {
+                    queue.pop(now).unwrap();
+                }
+                queue.take_signals().dropped > 0
+            });
+            let after = first.unwrap() - 50;
+            assert!((patience..patience + 5).contains(&after), "{round_trip:?}: {after} ms");
+        }
     }
 
     #[test]

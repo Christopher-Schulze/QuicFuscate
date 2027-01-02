@@ -388,6 +388,10 @@ impl Cubic {
 }
 
 impl CongestionController for Cubic {
+    fn seeks_bandwidth(&self) -> bool {
+        self.in_slow_start()
+    }
+
     fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, now: Instant) {
         if self.bytes_in_flight == 0 {
             if let Some(idle_started_at) = self.idle_started_at.take() {
