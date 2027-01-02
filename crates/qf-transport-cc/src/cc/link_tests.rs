@@ -568,3 +568,21 @@ fn model_based_controllers_notice_the_overflow_of_a_short_queue() {
         }
     }
 }
+
+/// The losses of an outage once counted for the search that follows it and ended it with the first round. BBR2 then stayed
+/// below 1% of the path.
+#[test]
+fn model_based_controllers_return_to_full_speed_after_an_outage() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for (rate, round_trip, seconds) in [(20.0, 40, 1.0), (100.0, 40, 1.0), (50.0, 150, 3.0)] {
+            let before = Phase { seconds: 5.0, ..steady(rate, 0.0) };
+            let outage = Phase { seconds: 3.0, ..steady(rate, 100.0) };
+            let search = Phase { seconds, restart: true, ..steady(rate, 0.0) };
+            let after = Phase { seconds: 2.0, ..steady(rate, 0.0) };
+            let path = Link { settle: 0.0, ..link(round_trip, 100.0, 4) };
+            let outcomes = path.run(algorithm, &[before, outage, search, after]);
+            let place = format!("{algorithm:?}, {rate} Mbit/s, {round_trip} ms");
+            assert!(outcomes[3].used > 0.9, "{place}: {outcomes:#?}");
+        }
+    }
+}

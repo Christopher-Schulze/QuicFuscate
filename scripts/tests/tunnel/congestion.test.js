@@ -48,10 +48,10 @@ test.each(["bbr2", "bbr3"])("%s uses a fast link to a server on another continen
   expect(160 / seconds).toBeGreaterThan(10);
 }), 90_000);
 
-// Datagrams that nothing slows down, so only the tunnel decides what gets through: 16 Mbit/s for 8 s.
+// Datagrams that nothing slows down, so only the tunnel decides what gets through: 16 Mbit/s for 20 s.
 const FLOOD = `const socket = await Bun.udpSocket({ connect: { hostname: "${SERVER}", port: 9 } });
 const begin = performance.now();
-for (let sent = 0; performance.now() - begin < 8000; await Bun.sleep(2)) {
+for (let sent = 0; performance.now() - begin < 20_000; await Bun.sleep(2)) {
   for (const due = (performance.now() - begin) * 1.6; sent < due; sent += 1) try { socket.send(new Uint8Array(1250)); } catch { /* the queue is full */ }
 }
 process.exit(0);`;
@@ -70,12 +70,23 @@ test.each(["bbr2", "bbr3"])("%s keeps its speed on a link that loses every seven
     const links = JSON.parse((await server.run(["ip", "-s", "-j", "link"])).output);
     return Number(links.find((link) => link.link_type === "none")?.stats64.rx.bytes);
   };
+  /** Mbit/s that arrive within this time. @param {number} ms */
+  const arriving = async (ms) => {
+    const [before, begin] = [await received(), performance.now()];
+    await Bun.sleep(ms);
+    return ((await received()) - before) * 8 / 1000 / (performance.now() - begin);
+  };
   await Bun.sleep(2000);
-  const [before, begin] = [await received(), performance.now()];
-  await Bun.sleep(5000);
-  const rate = ((await received()) - before) * 8 / 1000 / (performance.now() - begin);
-  console.log(`${algorithm}: ${rate.toFixed(1)} of 16 Mbit/s arrive`);
-  expect(rate).toBeGreaterThan(11);
+  const lossy = await arriving(5000);
+  await client.impair("delay", "50ms", "loss", "100%", "rate", "20mbit", "limit", "3000");
+  await Bun.sleep(4000);
+  await client.impair("delay", "50ms", "rate", "20mbit", "limit", "3000");
+  // The next probe leaves at most as late as the outage lasted.
+  await Bun.sleep(4500);
+  const after = await arriving(3000);
+  console.log(`${algorithm}: ${lossy.toFixed(1)} of 16 Mbit/s arrive, ${after.toFixed(1)} after an outage of 4 s`);
+  expect(lossy).toBeGreaterThan(11);
+  expect(after).toBeGreaterThan(12);
   await flood.waitForExit(10_000);
 }), 60_000);
 

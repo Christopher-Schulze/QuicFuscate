@@ -508,6 +508,8 @@ impl Bbr3 {
 
     /// Look for the bandwidth of a changed path from the current estimate on.
     fn restart_startup(&mut self) {
+        // What was lost before says nothing about the new search, and would end it at once.
+        self.round_loss = RoundLoss::default();
         self.state = State::Startup;
         self.pacing_gain = STARTUP_PACING_GAIN;
         self.cwnd_gain = 2.0;
@@ -633,6 +635,7 @@ impl CongestionController for Bbr3 {
         self.sent_since_restart = 0;
         self.btlbw = 0;
         self.path_cycle = PathCycle::default();
+        self.round_loss = RoundLoss::default();
         self.full_bw = 0;
         self.full_bw_reached = false;
         self.full_bw_count = 0;

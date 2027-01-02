@@ -590,6 +590,8 @@ impl Bbr2 {
 
     /// Look for the bandwidth of a changed path from the current estimate on.
     fn restart_startup(&mut self) {
+        // What was lost before says nothing about the new search, and would end it at once.
+        self.round_loss = RoundLoss::default();
         self.state = State::Startup;
         self.pacing_gain = STARTUP_PACING_GAIN;
         self.cwnd_gain = STARTUP_CWND_GAIN;
