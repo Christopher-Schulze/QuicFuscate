@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
-use crate::implementations::client::circuit_runtime::ClientDataPlane;
+use crate::implementations::client::circuit_runtime::{ClientDataPlane, CloseStep};
 use crate::implementations::client::uplink::{packet_too_big_response, TunUplink, WAVE_PACKETS};
 use crate::implementations::service_shutdown::ServiceShutdown;
 use crate::interface::{TunInterface, TunWriteBatch};

@@ -1,7 +1,7 @@
 //! Authenticated, bounded RFC 9298 UDP relay ownership for intermediate circuit hops.
 
 use crate::core::{MasqueRelayHandler, MasqueRelayResponseQueue, MasqueUdpTarget};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -405,6 +405,8 @@ async fn run_relay_manager(
     let mut circuits: HashMap<[u8; 16], (u64, u8)> = HashMap::new();
     let mut dns_resolution_windows: HashMap<u64, DnsResolutionWindow> = HashMap::new();
     let (exit_sender, mut exit_receiver) = mpsc::unbounded_channel();
+    // Admissions that stood between the last datagrams of a session and its end.
+    let mut postponed = VecDeque::new();
     loop {
         let command = tokio::select! {
             biased;
@@ -413,10 +415,22 @@ async fn run_relay_manager(
                 continue;
             }
             Some(session_id) = close_receiver.recv() => {
+                // What the session sent before it ended goes first. Its last datagram tells the next hop that it ends.
+                for _ in 0..receiver.len() {
+                    let Ok(command) = receiver.try_recv() else { break };
+                    match command {
+                        RelayCommand::Datagram(datagram) => {
+                            forward_relay_datagram(&policy, &associations, datagram);
+                        }
+                        admission @ RelayCommand::Admit(_) => postponed.push_back(admission),
+                    }
+                }
                 close_relay_session(&mut associations, &mut circuits, session_id).await;
                 dns_resolution_windows.remove(&session_id);
                 continue;
             }
+            // Taken only when this branch runs, or an admission would be lost to a branch above.
+            command = async { postponed.pop_front() }, if !postponed.is_empty() => command,
             command = receiver.recv() => command,
         };
         let Some(command) = command else { break };
@@ -445,26 +459,8 @@ async fn run_relay_manager(
                 }
                 let _ = admission.result.send(outcome);
             }
-            RelayCommand::Datagram(command) => {
-                if command.payload.is_empty() || command.payload.len() > policy.max_datagram_bytes {
-                    log::warn!("rejecting MASQUE relay datagram outside configured size bounds");
-                    continue;
-                }
-                let key = (command.session_id, command.flow_id);
-                let Some(association) = associations.get(&key) else {
-                    log::warn!("rejecting MASQUE relay datagram without admitted association");
-                    continue;
-                };
-                if association.sender.try_send(command.payload).is_err() {
-                    audit_relay_event(
-                        crate::audit::AuditEventType::DdosAnomaly,
-                        crate::audit::AuditSeverity::Warning,
-                        command.session_id,
-                        crate::audit::AuditOutcome::Denied,
-                        "masque_relay_ingress_queue_saturated",
-                        "Authenticated MASQUE relay ingress quota exceeded",
-                    );
-                }
+            RelayCommand::Datagram(datagram) => {
+                forward_relay_datagram(&policy, &associations, datagram);
             }
         }
     }
@@ -479,6 +475,31 @@ async fn run_relay_manager(
         if let Err(error) = task.await {
             log::warn!("MASQUE relay association task failed during shutdown: {error}");
         }
+    }
+}
+
+fn forward_relay_datagram(
+    policy: &MasqueRelayPolicy,
+    associations: &HashMap<AssociationKey, RelayAssociation>,
+    datagram: RelayDatagram,
+) {
+    if datagram.payload.is_empty() || datagram.payload.len() > policy.max_datagram_bytes {
+        log::warn!("rejecting MASQUE relay datagram outside configured size bounds");
+        return;
+    }
+    let Some(association) = associations.get(&(datagram.session_id, datagram.flow_id)) else {
+        log::warn!("rejecting MASQUE relay datagram without admitted association");
+        return;
+    };
+    if association.sender.try_send(datagram.payload).is_err() {
+        audit_relay_event(
+            crate::audit::AuditEventType::DdosAnomaly,
+            crate::audit::AuditSeverity::Warning,
+            datagram.session_id,
+            crate::audit::AuditOutcome::Denied,
+            "masque_relay_ingress_queue_saturated",
+            "Authenticated MASQUE relay ingress quota exceeded",
+        );
     }
 }
 
@@ -973,6 +994,52 @@ mod tests {
             .expect("receive");
         assert_eq!(&buffer[..length], b"just fit");
         drop(handler);
+        owner.shutdown().await.expect("relay shutdown");
+    }
+
+    #[tokio::test]
+    async fn the_last_datagrams_of_a_session_leave_before_it_ends() {
+        let sink = UdpSocket::bind("127.0.0.1:0").await.expect("bind relay sink");
+        let sink_address = sink.local_addr().expect("sink address");
+        let mut policy = MasqueRelayPolicy {
+            enabled: true,
+            allow_non_global_targets: true,
+            ..MasqueRelayPolicy::default()
+        };
+        policy.allowed_hosts.insert("127.0.0.1".to_string());
+        policy.allowed_cidrs.push(RelayCidr::parse("127.0.0.0/8").expect("CIDR"));
+        policy.allowed_ports.insert(sink_address.port());
+        let owner = MasqueRelayOwner::start(policy).expect("start relay owner");
+        let target = MasqueUdpTarget::parse_authority(&sink_address.to_string()).expect("target");
+        let responses = RelayResponseSink {
+            queue: Arc::new(Mutex::new(MasqueRelayResponseQueue::new(4, 256))),
+            wake: Arc::new(tokio::sync::Notify::new()),
+        };
+        owner
+            .authorize_flow(5, 1, target.clone(), [5; 16], 1, responses.clone())
+            .await
+            .expect("admission");
+        let handler = owner.handler(5);
+        for payload in [b"data", b"last"] {
+            let mut handler = handler.lock().expect("handler lock");
+            (handler)(1, &target, payload);
+        }
+        // The manager has not run since then, so it finds the datagrams and the end at the same time.
+        drop(handler);
+        let mut buffer = [0u8; 64];
+        for payload in [b"data", b"last"] {
+            let receiving = sink.recv_from(&mut buffer);
+            let (length, _) = tokio::time::timeout(Duration::from_secs(1), receiving)
+                .await
+                .expect("a datagram in time")
+                .expect("receive");
+            assert_eq!(&buffer[..length], payload);
+        }
+        // The end itself is not lost either.
+        owner
+            .authorize_flow(6, 1, target.clone(), [5; 16], 1, responses)
+            .await
+            .expect("the circuit is free again");
         owner.shutdown().await.expect("relay shutdown");
     }
 

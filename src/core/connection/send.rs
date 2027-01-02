@@ -97,6 +97,11 @@ impl QuicFuscateConnection {
         self.conn.dgram_send_queue_len() + self.tunnel_queue.len()
     }
 
+    /// Something already handed over still waits for its turn to leave.
+    pub(crate) fn has_waiting_datagrams(&self) -> bool {
+        self.queued_datagrams() > 0 || !self.outgoing_fec_packets.is_empty()
+    }
+
     /// Datagrams that the transport holds ready: two bursts, so it never runs dry. What waits
     /// longer stays in the tunnel queue, where the order can still change.
     fn ready_datagrams(&self) -> usize {
@@ -619,7 +624,7 @@ impl QuicFuscateConnection {
         // PTO and read as loss (measured ~30% on the test host). The train size is
         // bounded by the drain budget, not the pacer; sends are still
         // recorded so the pacer debt shapes the inter-train gap.
-        let has_data = self.queued_datagrams() > 0 || !self.outgoing_fec_packets.is_empty();
+        let has_data = self.has_waiting_datagrams();
         if established
             && !path_control_pending
             && !self.burst_draining.get()

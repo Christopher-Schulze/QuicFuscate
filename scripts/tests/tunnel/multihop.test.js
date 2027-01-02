@@ -85,4 +85,6 @@ test("the exit learns through the relay why the client gave up", () => withNetwo
   expect(await owned.waitForExit()).not.toBe(0);
   expect(owned.output).toMatch(/hop 2: .*certificate/i);
   await waitFor("close at the exit", () => servers[1].process.output.includes("ended: Peer connection closed: code=256"), { timeout: 3000, needs: [servers[1].process] });
+  // The relay carried that reason, so it hears about the end last. It once kept the session until the idle timeout.
+  await waitFor("close at the relay", () => servers[0].process.output.includes("ended: Peer application closed"), { timeout: 3000, needs: [servers[0].process] });
 }));

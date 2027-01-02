@@ -135,10 +135,30 @@ pub struct ClientDataPlane {
     generation: u64,
     circuit_id: Option<[u8; 16]>,
     next_update: std::time::Instant,
+    /// What the hops that are still open get to hear once the close of the hop behind them is on its way.
+    farewell: Option<Farewell>,
+}
+
+struct Farewell {
+    app: bool,
+    error_code: u64,
+    reason: Vec<u8>,
+}
+
+/// What a closing circuit has to do next.
+pub(super) enum CloseStep {
+    /// Send this many bytes of the output.
+    Send(usize),
+    /// A close waits inside of a hop that may not send before this time.
+    WaitUntil(std::time::Instant),
+    Done,
 }
 
 /// The connections adapt to losses, probes and path changes this often, as the standalone client does.
 const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// Shortest wait for a hop that holds back a close, for deadlines that have passed without a packet.
+const CLOSE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1);
 
 impl ClientDataPlane {
     pub(super) fn single(connection: QuicFuscateConnection) -> Self {
@@ -158,6 +178,7 @@ impl ClientDataPlane {
             generation: 0,
             circuit_id: None,
             next_update: started_at,
+            farewell: None,
         }
     }
 
@@ -199,6 +220,7 @@ impl ClientDataPlane {
             generation: 0,
             circuit_id: Some(circuit_id),
             next_update: started_at,
+            farewell: None,
         })
     }
 
@@ -591,18 +613,32 @@ impl ClientDataPlane {
         }
     }
 
-    /// Next physical datagram that carries a close some hop has queued, 0 if there is
-    /// none left. A close of an inner hop travels through every hop before it. After a
-    /// failure the circuit is not driven any more, so nothing new is started here.
-    pub fn send_queued_close(&mut self, output: &mut [u8]) -> Result<usize, EngineError> {
-        if !self.is_closed() {
-            return Ok(0);
+    /// Next step to tell the servers that the circuit ends. The close of an inner hop travels through every hop before
+    /// it, and those may hold it back for a moment, so each of them closes only after it has passed on all it had. After
+    /// a failure the circuit is not driven any more, so nothing new is started here.
+    pub(super) fn next_close_step(&mut self, output: &mut [u8]) -> Result<CloseStep, EngineError> {
+        if !self.is_closed() && self.farewell.is_none() {
+            return Ok(CloseStep::Done);
         }
-        self.flush_inner_outbound()?;
-        match self.hops[0].send(output) {
-            Ok(written) => Ok(written),
-            Err(crate::error::ConnectionError::Done) => Ok(0),
-            Err(error) => Err(connection_error(error)),
+        loop {
+            self.flush_inner_outbound()?;
+            match self.hops[0].send(output) {
+                Ok(0) | Err(crate::error::ConnectionError::Done) => {}
+                Ok(written) => return Ok(CloseStep::Send(written)),
+                Err(error) => return Err(connection_error(error)),
+            }
+            let links = &self.hops[..self.hops.len() - 1];
+            let waits = |(hop, pending): (&QuicFuscateConnection, &Option<Vec<u8>>)| {
+                !hop.conn.is_closed() && (pending.is_some() || hop.has_waiting_datagrams())
+            };
+            if links.iter().zip(&self.pending_inner_egress).any(waits) {
+                let soon = self.hops[0].protocol_clock().now() + CLOSE_RETRY_INTERVAL;
+                let deadline = links.iter().filter_map(QuicFuscateConnection::next_send_deadline);
+                return Ok(CloseStep::WaitUntil(deadline.min().map_or(soon, |at| at.max(soon))));
+            }
+            if !self.close_next_hop() {
+                return Ok(CloseStep::Done);
+            }
         }
     }
 
@@ -665,14 +701,38 @@ impl ClientDataPlane {
         self.hops.iter().find_map(|hop| hop.conn.remote_error().cloned())
     }
 
+    /// Close the circuit, beginning at its far end. A hop that is closed carries nothing any more, so the others follow
+    /// while [`Self::next_close_step`] sends what is queued.
     pub fn close_all(&mut self, app: bool, error_code: u64, reason: &[u8]) {
         self.state = CircuitLifecycleState::Draining;
-        for hop in self.hops.iter_mut().rev() {
-            if let Err(error) = hop.conn.close(app, error_code, reason) {
-                log::debug!("circuit hop close returned: {error}");
-            }
+        if let Err(error) = self.exit_mut().conn.close(app, error_code, reason) {
+            log::debug!("circuit hop close returned: {error}");
         }
+        self.take_leave(app, error_code, reason);
         self.state = CircuitLifecycleState::Closed;
+    }
+
+    /// Tell every server that has accepted this client that it goes. The first reason counts.
+    pub(super) fn take_leave(&mut self, app: bool, error_code: u64, reason: &[u8]) {
+        self.farewell.get_or_insert_with(|| Farewell { app, error_code, reason: reason.to_vec() });
+    }
+
+    /// Close the last hop that is still open. Returns false if there is none.
+    fn close_next_hop(&mut self) -> bool {
+        let Some(farewell) = &self.farewell else { return false };
+        let open =
+            |hop: &&mut QuicFuscateConnection| !hop.conn.is_closed() && hop.conn.is_established();
+        let Some(hop) = self.hops.iter_mut().rev().find(open) else { return false };
+        if let Err(error) = hop.conn.close(farewell.app, farewell.error_code, &farewell.reason) {
+            log::debug!("circuit hop close returned: {error}");
+            return false;
+        }
+        true
+    }
+
+    /// The time for an orderly end is over: close every hop, whatever still waits in it.
+    pub(super) fn close_remaining_hops(&mut self) {
+        while self.close_next_hop() {}
     }
 
     pub fn mark_draining(&mut self) {

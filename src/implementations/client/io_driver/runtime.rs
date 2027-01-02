@@ -1,6 +1,8 @@
 use super::*;
 
 const ASSIGNMENT_CLOSE_SEND_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a close of an inner hop may wait for its turn in the hops that carry it.
+const ORDERLY_CLOSE_TIME: Duration = Duration::from_millis(300);
 /// Most packets of one wave whose contents wait for each other. The tunnel ingress holds 256.
 const DELIVERY_PACKETS: u64 = 64;
 
@@ -399,36 +401,47 @@ impl IoDriver {
         Ok(())
     }
 
-    /// Send the close that a failed connection has queued, at most once per hop and
-    /// within one time limit. Returns the number of datagrams.
+    /// Send every close of a connection that has ended, within one time limit. Returns the number of datagrams.
     async fn flush_queued_close(
         &self,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
         socket: &Arc<UdpSocket>,
         out: &mut [u8],
     ) -> Result<usize, EngineError> {
-        // A close passes at most three relays, each of which may have a few datagrams
-        // waiting in front of it.
-        const MAX_DATAGRAMS: usize = 16;
         const COMPONENT: &str = "client assignment close UDP send";
         let sending = async {
-            for sent in 0..MAX_DATAGRAMS {
-                let length = conn.lock().send_queued_close(out).map_err(|error| {
+            let orderly_until = tokio::time::Instant::now() + ORDERLY_CLOSE_TIME;
+            let mut sent = 0;
+            loop {
+                let is_late = tokio::time::Instant::now() >= orderly_until;
+                let step = {
+                    let mut conn = conn.lock();
+                    if is_late {
+                        conn.close_remaining_hops();
+                    }
+                    conn.next_close_step(out)
+                };
+                match step.map_err(|error| {
                     self.transport_send_error("client assignment close seal", error)
-                })?;
-                if length == 0 {
-                    return Ok(sent);
+                })? {
+                    CloseStep::Done => return Ok(sent),
+                    CloseStep::WaitUntil(_) if is_late => return Ok(sent),
+                    CloseStep::WaitUntil(at) => {
+                        tokio::time::sleep_until(orderly_until.min(at.into())).await;
+                    }
+                    CloseStep::Send(length) => {
+                        socket
+                            .send(&out[..length])
+                            .await
+                            .map_err(|error| self.transport_send_error(COMPONENT, error))?;
+                        sent += 1;
+                        self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
+                        let global = crate::instrumentation::global();
+                        global.transport.record_bytes_out(length as u64);
+                        global.transport.record_packet_out();
+                    }
                 }
-                socket
-                    .send(&out[..length])
-                    .await
-                    .map_err(|error| self.transport_send_error(COMPONENT, error))?;
-                self.stats.udp_packets_sent.fetch_add(1, Ordering::Relaxed);
-                let global = crate::instrumentation::global();
-                global.transport.record_bytes_out(length as u64);
-                global.transport.record_packet_out();
             }
-            Ok(MAX_DATAGRAMS)
         };
         tokio::time::timeout(ASSIGNMENT_CLOSE_SEND_TIMEOUT, sending)
             .await
@@ -452,7 +465,8 @@ impl IoDriver {
     /// Drive QUIC and H3 until the authenticated server assignment arrives.
     /// No TUN handle is needed or opened during this phase.
     ///
-    /// Whatever ends the attempt, a close that is already queued reaches its peer.
+    /// Whatever ends the attempt, a close that is already queued reaches its peer, and every server that has accepted
+    /// this client learns that it goes.
     pub async fn negotiate_assignment(
         &self,
         conn: &Arc<parking_lot::Mutex<ClientDataPlane>>,
@@ -464,7 +478,11 @@ impl IoDriver {
         let result =
             self.receive_assignment(conn, socket, generation, deadline, &mut send_buf).await;
         let Err(original) = result else { return result };
-        conn.lock().mark_failed();
+        {
+            let mut conn = conn.lock();
+            conn.mark_failed();
+            conn.take_leave(true, 0, b"Transport preparation failed");
+        }
         match self.flush_queued_close(conn, socket, &mut send_buf).await {
             Ok(_) => Err(original),
             Err(send_error) => Err(self.transport_send_error(
