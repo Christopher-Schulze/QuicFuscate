@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createCipheriv } from "node:crypto";
-import { captureInitial, clientHello, joinHandshake, openInitials, transportParameters } from "./capture-initial.js";
+import { captureInitial, clientHello, joinHandshake, openInitials, readTlsRecords, transportParameters } from "./capture-initial.js";
 
 /** Client keys of RFC 9001, appendix A.1, for the destination connection ID 8394c8f03e515708. */
 const [DCID, KEY, IV, HP] = ["8394c8f03e515708", "1f369613dd76d5467730efcbe3b1a22d", "fa044b2f42a3fd3b46fb255c", "9f50449e04a0e810283a1e9933adedd2"].map((hex) => Buffer.from(hex, "hex"));
@@ -29,6 +29,15 @@ test("opens an Initial of the standard, also behind another one, and no changed 
   packet[60] ^= 1;
   expect(() => openInitials(packet)).toThrow();
   expect(openInitials(Buffer.from("4012345678", "hex"))).toEqual([]);
+});
+
+test("reads a handshake from the records of a TCP stream, however they are cut", () => {
+  const message = Buffer.from([1, 0, 0, 4, 10, 11, 12, 13]);
+  const record = (/** @type {Buffer} */ bytes) => Buffer.concat([Buffer.from([22, 3, 1, 0, bytes.length]), bytes]);
+  const stream = Buffer.concat([record(message.subarray(0, 3)), record(message.subarray(3))]);
+  expect(readTlsRecords(stream)).toEqual(message);
+  for (let length = 0; length < stream.length; length++) expect(readTlsRecords(stream.subarray(0, length))).toBeNull();
+  expect(() => readTlsRecords(Buffer.from("GET / HTTP/1.1"))).toThrow("no TLS handshake");
 });
 
 test("joins a handshake in any order and waits for missing parts", () => {

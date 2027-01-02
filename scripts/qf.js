@@ -59,7 +59,7 @@ const COMMANDS = {
     run: async (args) => (await import("./tooling/ui-parity.js")).runParity(args),
   },
   capture: {
-    summary: "Show the first QUIC connection of an installed browser, `firefox` or `chrome`, for the persona fixtures",
+    summary: "Show the first QUIC connection of an installed browser, `firefox`, `chrome` or `safari-stack`, or with `tcp` its first TLS connection",
     run: async (args) => (await import("./tooling/capture-initial.js")).runCapture(args),
   },
   dev: {

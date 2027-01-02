@@ -1,4 +1,5 @@
-// What an installed browser sends first over QUIC: its Initial packets, opened with the keys that everybody can compute.
+// What an installed browser sends first: over QUIC its Initial packets, opened with the keys that everybody can compute, over
+// TCP its ClientHello, which is not encrypted.
 // The browser runs without a window, with an empty profile, and is given one address: a listener on this computer.
 import { createCipheriv, createDecipheriv, createHash, createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -105,6 +106,23 @@ export function joinHandshake(parts) {
   return joined.length >= 4 && joined.length >= 4 + joined.readUIntBE(1, 3) ? joined : null;
 }
 
+/** The first handshake message of a TLS connection over TCP, or nothing while a part is missing. @param {Buffer} stream @returns {Buffer | null} */
+export function readTlsRecords(stream) {
+  const reader = new Reader(stream);
+  let joined = Buffer.alloc(0);
+  while (reader.left >= 5) {
+    const type = reader.number(1);
+    if (type !== 22 || reader.number(1) !== 3) throw new CheckFailure([`a first record of type ${type} is no TLS handshake`]);
+    reader.take(1);
+    const length = reader.number(2);
+    if (length > reader.left) return null;
+    joined = Buffer.concat([joined, reader.take(length)]);
+    const hello = joinHandshake([[0, joined]]);
+    if (hello) return hello;
+  }
+  return null;
+}
+
 /** Names of RFC 9000 and its extensions. @type {Record<number, string>} */
 const PARAMETERS = {
   0x00: "original_destination_connection_id", 0x01: "max_idle_timeout", 0x03: "max_udp_payload_size", 0x04: "initial_max_data",
@@ -179,26 +197,26 @@ export function clientHello(handshake) {
   };
 }
 
-/** Asks for one address over HTTP/3 with the network stack of the system, which Safari uses as well. */
+/** Asks for one address with the network stack of the system, which Safari uses as well. */
 const SYSTEM_STACK_REQUEST = `ObjC.import("Cocoa");
-function run([address]) {
+function run([address, quic]) {
   const request = $.NSMutableURLRequest.requestWithURL($.NSURL.URLWithString(address));
-  request.assumesHTTP3Capable = true;
+  request.assumesHTTP3Capable = quic === "true";
   const session = $.NSURLSession.sessionWithConfiguration($.NSURLSessionConfiguration.ephemeralSessionConfiguration);
   session.dataTaskWithRequest(request).resume;
   $.NSRunLoop.mainRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(20));
 }
 `;
 
-/** @typedef {{ application: string, version?: string[], launch: (profile: string, port: number) => string[] }} Browser */
+/** @typedef {{ application: string, version?: string[], launch: (profile: string, port: number, quic: boolean) => string[] }} Browser */
 /** @type {Record<string, Browser>} */
 const BROWSERS = {
   firefox: {
     application: "/Applications/Firefox.app/Contents/MacOS/firefox",
-    launch(profile, port) {
+    launch(profile, port, quic) {
       // Nothing but the one address: no update, no telemetry, no start page, no captive portal check.
       const silent = ["app.update.enabled", "app.normandy.enabled", "toolkit.telemetry.enabled", "datareporting.healthreport.uploadEnabled", "datareporting.policy.dataSubmissionEnabled", "network.captive-portal-service.enabled", "network.connectivity-service.enabled", "browser.safebrowsing.malware.enabled", "browser.safebrowsing.phishing.enabled", "extensions.update.enabled", "browser.region.update.enabled"];
-      const settings = [...silent.map((name) => [name, false]), ["services.settings.server", "data:,"], ["network.http.http3.enable", true], ["network.http.http3.alt-svc-mapping-for-testing", `localhost;h3=:${port}`], ["browser.shell.checkDefaultBrowser", false]];
+      const settings = [...silent.map((name) => [name, false]), ["services.settings.server", "data:,"], ["network.http.http3.enable", quic], ...(quic ? [["network.http.http3.alt-svc-mapping-for-testing", `localhost;h3=:${port}`]] : []), ["browser.shell.checkDefaultBrowser", false]];
       writeFileSync(join(profile, "user.js"), settings.map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
       return ["--headless", "--no-remote", "--profile", profile, `https://localhost:${port}/`];
     },
@@ -207,28 +225,82 @@ const BROWSERS = {
   "safari-stack": {
     application: "/usr/bin/osascript",
     version: ["/bin/sh", "-c", "echo Safari $(defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString), URLSession of macOS $(sw_vers -productVersion)"],
-    launch(profile, port) {
+    launch(profile, port, quic) {
       const program = join(profile, "request.js");
       writeFileSync(program, SYSTEM_STACK_REQUEST);
-      return ["-l", "JavaScript", program, `https://localhost:${port}/`];
+      return ["-l", "JavaScript", program, `https://localhost:${port}/`, String(quic)];
     },
   },
   chrome: {
     application: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    launch: (profile, port) => ["--headless=new", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--use-mock-keychain", "--host-resolver-rules=MAP localhost 127.0.0.1", `--origin-to-force-quic-on=localhost:${port}`, `https://localhost:${port}/`],
+    launch: (profile, port, quic) => ["--headless=new", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--use-mock-keychain", "--host-resolver-rules=MAP localhost 127.0.0.1", quic ? `--origin-to-force-quic-on=localhost:${port}` : "--disable-quic", `https://localhost:${port}/`],
   },
 };
 
+/** @param {string} name */
+async function installedBrowser(name) {
+  const browser = BROWSERS[name];
+  if (!browser) throw new UsageError(`Usage: bun scripts/qf.js capture <${Object.keys(BROWSERS).join(" | ")}> [tcp]`);
+  if (!(await Bun.file(browser.application).exists())) throw new CheckFailure([`UNAVAILABLE: ${browser.application} is not installed`]);
+  const { stdout } = Bun.spawnSync(browser.version ?? [browser.application, "--version"]);
+  return { browser, origin: { browser: stdout.toString().trim(), os: `${process.platform} ${process.arch}`, captured_at: new Date().toISOString().slice(0, 10) } };
+}
+
 /**
- * Start the browser and read its first ClientHello.
+ * Run the browser until `answer` is there, for at most `timeout` ms.
+ * @template T @param {string} name @param {Browser} browser @param {number} port @param {boolean} quic @param {PromiseWithResolvers<T>} answer @param {number} timeout
+ */
+async function runBrowser(name, browser, port, quic, answer, timeout) {
+  const profile = mkdtempSync(join(tmpdir(), "qf-browser-"));
+  const child = Bun.spawn([browser.application, ...browser.launch(profile, port, quic)], { stdio: ["ignore", "ignore", "ignore"] });
+  const timer = setTimeout(() => answer.reject(new CheckFailure([`${name} sent no complete ClientHello within ${timeout} ms`])), timeout);
+  try {
+    return await answer.promise;
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await child.exited;
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+/** The first ClientHello over TCP. @param {string} name @param {number} [timeout] in ms */
+export async function captureTcp(name, timeout = 30_000) {
+  const { browser, origin } = await installedBrowser(name);
+  /** @type {PromiseWithResolvers<Buffer>} */
+  const answer = Promise.withResolvers();
+  /** What arrived of each connection. A browser may open several at once. @type {WeakMap<object, Buffer>} */
+  const streams = new WeakMap();
+  const listener = Bun.listen({
+    hostname: "127.0.0.1", port: 0,
+    socket: {
+      data(socket, bytes) {
+        try {
+          const stream = Buffer.concat([streams.get(socket) ?? Buffer.alloc(0), bytes]);
+          streams.set(socket, stream);
+          const hello = readTlsRecords(stream);
+          if (hello) answer.resolve(hello);
+        } catch (error) {
+          answer.reject(error);
+        }
+      },
+    },
+  });
+  try {
+    const hello = await runBrowser(name, browser, listener.port, false, answer, timeout);
+    const { transport_parameters: _, ...fields } = clientHello(hello);
+    return { ...origin, sha256: createHash("sha256").update(hello).digest("hex"), ...fields };
+  } finally {
+    listener.stop(true);
+  }
+}
+
+/**
+ * The first ClientHello over QUIC.
  * @param {string} name @param {number} [timeout] in ms
  */
 export async function captureInitial(name, timeout = 30_000) {
-  const browser = BROWSERS[name];
-  if (!browser) throw new UsageError(`Usage: bun scripts/qf.js capture <${Object.keys(BROWSERS).join(" | ")}>`);
-  if (!(await Bun.file(browser.application).exists())) throw new CheckFailure([`UNAVAILABLE: ${browser.application} is not installed`]);
-  const { stdout } = Bun.spawnSync(browser.version ?? [browser.application, "--version"]);
-  const profile = mkdtempSync(join(tmpdir(), "qf-browser-"));
+  const { browser, origin } = await installedBrowser(name);
   /** @type {Map<string, { packets: ReturnType<typeof openInitials>, hash: string }>} */
   const connections = new Map();
   /** @type {PromiseWithResolvers<{ hello: Buffer, packets: ReturnType<typeof openInitials>, hash: string }>} */
@@ -252,26 +324,22 @@ export async function captureInitial(name, timeout = 30_000) {
       },
     },
   });
-  const child = Bun.spawn([browser.application, ...browser.launch(profile, listener.port)], { stdio: ["ignore", "ignore", "ignore"] });
-  const timer = setTimeout(() => complete.reject(new CheckFailure([`${name} sent no complete ClientHello within ${timeout} ms`])), timeout);
   try {
-    const { hello, packets, hash } = await complete.promise;
+    const { hello, packets, hash } = await runBrowser(name, browser, listener.port, true, complete, timeout);
     return {
-      browser: stdout.toString().trim(), os: `${process.platform} ${process.arch}`, captured_at: new Date().toISOString().slice(0, 10), sha256: hash,
+      ...origin, sha256: hash,
       quic_version: packets[0].version, dcid_length: packets[0].dcid.length / 2, scid_length: packets[0].scid.length / 2,
       datagrams: packets.map(({ size, packetNumber, frames }) => ({ size, packet_number: packetNumber, frames: frames.join(", ") })),
       ...clientHello(hello),
     };
   } finally {
-    clearTimeout(timer);
     listener.close();
-    child.kill();
-    await child.exited;
-    rmSync(profile, { recursive: true, force: true });
   }
 }
 
 /** Print what a browser sends first, as evidence for the persona fixtures. @param {string[]} args */
 export async function runCapture(args) {
-  console.log(JSON.stringify(await captureInitial(args.length === 1 ? args[0] : ""), null, 2));
+  const [name = "", over] = args;
+  const isUsable = args.length === 1 || (args.length === 2 && over === "tcp");
+  console.log(JSON.stringify(await (over ? captureTcp : captureInitial)(isUsable ? name : ""), null, 2));
 }
