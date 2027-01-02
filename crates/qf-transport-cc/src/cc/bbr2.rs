@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, rate_window,
-    rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, SendUse,
-    ACK_ROOM_PACKETS, MIN_RATE_WINDOW,
+    rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, RoundLoss,
+    SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS, MIN_RATE_WINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -54,6 +54,8 @@ const PROBE_RTT_DURATION: Duration = Duration::from_millis(200);
 const MIN_PIPE_CWND_PKTS: usize = 4;
 /// EWMA decay for loss tracking.
 const LOSS_ALPHA: f32 = 0.1;
+/// Most loss that a probe makes up for.
+const MOST_STEADY_LOSS: f64 = 0.5;
 /// Loss discount factor for conservative BW estimate.
 const LOSS_BW_DISCOUNT: f64 = 0.3;
 const INITIAL_RTT: Duration = Duration::from_millis(100);
@@ -169,8 +171,7 @@ pub struct Bbr2 {
     // Loss tracking (dual-timescale EWMA)
     loss_acked: f32,
     loss_lost: f32,
-    loss_in_round: f32,
-    round_loss_acked: f32,
+    round_loss: RoundLoss,
     // Delivery tracking
     delivered: u64,
     delivered_time: Instant,
@@ -194,6 +195,10 @@ pub struct Bbr2 {
     round_use: SendUse,
     // ProbeBW cycling
     cycle_count: u32,
+    /// Acknowledged and lost bytes at the steady speed between two probes.
+    cruise_answers: [usize; 2],
+    /// Share of packets that the path lost there.
+    steady_loss: f64,
     cycle_stamp: Instant,
     // ProbeRTT
     probe_rtt_done_stamp: Option<Instant>,
@@ -272,8 +277,7 @@ impl Bbr2 {
             min_rtt_expired: false,
             loss_acked: 0.0,
             loss_lost: 0.0,
-            loss_in_round: 0.0,
-            round_loss_acked: 0.0,
+            round_loss: RoundLoss::default(),
             delivered: 0,
             delivered_time: now,
             rate_window_acked: 0,
@@ -290,6 +294,8 @@ impl Bbr2 {
             full_bw_check_at: 0,
             round_use: SendUse::new(now),
             cycle_count: 0,
+            cruise_answers: [0; 2],
+            steady_loss: 0.0,
             cycle_stamp: now,
             probe_rtt_done_stamp: None,
             prior_cwnd: 0,
@@ -401,8 +407,17 @@ impl Bbr2 {
         }
     }
 
+    /// Whether the loss of this round ends Startup: at once if the queue overflows, else when the bandwidth has nearly stopped
+    /// to grow.
     fn check_startup_high_loss(&self) -> bool {
-        self.current_loss_rate() > STARTUP_LOSS_THRESH
+        let loses = self.round_loss.share(self.mss).is_some_and(|loss| loss > STARTUP_LOSS_THRESH);
+        self.round_loss.overflows(self.mss) || loses && self.full_bw_count + 1 >= FULL_BW_ROUNDS
+    }
+
+    /// Gain of a probe. What the path loses at a steady speed would hide the bandwidth that the probe finds, so it sends
+    /// that on top. Loss that only the probe causes comes from a full queue and adds nothing.
+    fn probe_gain(&self) -> f64 {
+        PROBE_BW_UP_GAIN / (1.0 - self.steady_loss.min(MOST_STEADY_LOSS))
     }
 
     // -----------------------------------------------------------------------
@@ -491,6 +506,10 @@ impl Bbr2 {
                 if elapsed > self.model_rtt() {
                     self.cycle_stamp = now;
                     self.cycle_count += 1;
+                    if self.cycle_count == 1 {
+                        // Until now the answers were about the probe and the drain after it.
+                        self.cruise_answers = [0; 2];
+                    }
                 }
                 if self.cycle_count >= 6 {
                     let quiet = self.cycle_use.is_quiet(self.max_bw, now);
@@ -510,8 +529,12 @@ impl Bbr2 {
                         self.enter_probe_rtt();
                         return;
                     }
+                    let [acked, lost] = self.cruise_answers;
+                    if acked + lost >= LOSS_SAMPLE_PACKETS * self.mss {
+                        self.steady_loss = lost as f64 / (acked + lost) as f64;
+                    }
                     self.state = State::ProbeBW(ProbeBwPhase::Up);
-                    self.pacing_gain = PROBE_BW_UP_GAIN;
+                    self.pacing_gain = self.probe_gain();
                     self.cwnd_gain = PROBE_BW_UP_CWND_GAIN;
                     self.cycle_count = 0;
                 }
@@ -706,8 +729,7 @@ impl CongestionController for Bbr2 {
             self.next_round_sent_bytes = self.sent_bytes.saturating_add(self.cwnd as u64);
             self.ack_epoch_acked = 0;
             // Reset per-round loss tracking
-            self.loss_in_round = 0.0;
-            self.round_loss_acked = 0.0;
+            self.round_loss.next_round(self.mss);
         } else {
             self.round_start = false;
         }
@@ -740,11 +762,13 @@ impl CongestionController for Bbr2 {
         // computes elapsed = now - prev_delivered_time > 0.
         self.process_ack(acked_bytes, now);
 
+        self.cruise_answers[0] += acked_bytes;
+
         // EWMA loss tracking
         let decay = 1.0 - LOSS_ALPHA;
         self.loss_acked = self.loss_acked * decay + acked_bytes as f32;
         self.loss_lost *= decay;
-        self.round_loss_acked += acked_bytes as f32;
+        self.round_loss.acked += acked_bytes;
     }
 
     fn on_loss(&mut self, lost_bytes: usize, now: Instant) {
@@ -764,8 +788,10 @@ impl CongestionController for Bbr2 {
         self.loss_acked *= decay;
         self.loss_lost = self.loss_lost * decay + lost_bytes as f32;
 
+        self.cruise_answers[1] += lost_bytes;
+
         // Per-round loss
-        self.loss_in_round += lost_bytes as f32;
+        self.round_loss.lost += lost_bytes;
 
         // BBR2 loss response: reduce cwnd by lost_bytes (but not below min)
         if !matches!(self.state, State::Startup) {
@@ -837,8 +863,7 @@ impl CongestionController for Bbr2 {
             self.min_rtt_expired = false;
             self.loss_acked = 0.0;
             self.loss_lost = 0.0;
-            self.loss_in_round = 0.0;
-            self.round_loss_acked = 0.0;
+            self.round_loss = RoundLoss::default();
             self.delivered = 0;
             self.delivered_time = event.now;
             self.rate_window_acked = 0;
@@ -853,6 +878,8 @@ impl CongestionController for Bbr2 {
             self.full_bw_count = 0;
             self.full_bw = 0;
             self.cycle_count = 0;
+            self.cruise_answers = [0; 2];
+            self.steady_loss = 0.0;
             self.cycle_stamp = event.now;
             self.startup_pacing_floor =
                 Self::startup_pacing_rate(self.cwnd, self.rtt, STARTUP_PACING_GAIN);

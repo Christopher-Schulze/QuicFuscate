@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, rate_window,
-    rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, SendUse,
-    ACK_ROOM_PACKETS, MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
+    rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, RoundLoss,
+    SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS, MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +31,6 @@ const PROBE_BW_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 
 /// Loss that ends Startup if the queue has grown as well, as in the BBR draft. A radio link loses as much without a queue.
 const OVERFLOW_LOSS: f64 = 0.02;
-
-/// Fewest packets that give a usable loss share.
-const LOSS_SAMPLE_PACKETS: usize = 32;
 
 /// What one gain cycle saw of the path, and the bandwidth of the cycle before.
 ///
@@ -91,8 +88,7 @@ pub struct Bbr3 {
     cycle_use: SendUse,
     /// Since the last round of Startup.
     round_use: SendUse,
-    /// Acknowledged and lost bytes since then.
-    round_answers: [usize; 2],
+    round_loss: RoundLoss,
     queue_watch: QueueWatch,
     /// Minimum RTT that a queue of several cycles called into question.
     doubted_min_rtt: Option<Duration>,
@@ -200,7 +196,7 @@ impl Bbr3 {
             cycle_loss: 0.0,
             cycle_use: SendUse::new(now),
             round_use: SendUse::new(now),
-            round_answers: [0; 2],
+            round_loss: RoundLoss::default(),
             queue_watch: QueueWatch::new(now),
             doubted_min_rtt: None,
             trusted_until: None,
@@ -305,10 +301,10 @@ impl Bbr3 {
         if self.round_start && !self.full_bw_reached {
             let quiet = self.round_use.is_quiet(self.pacing_rate, now);
             self.round_use = SendUse::new(now);
-            let [acked, lost] = std::mem::take(&mut self.round_answers);
-            if lost as f64 > (acked + lost) as f64 * OVERFLOW_LOSS
-                && self.rtt > self.min_rtt + UNDENIABLE_QUEUE
-            {
+            let overflows = self.round_loss.overflows(self.mss);
+            let loses = self.round_loss.exceeds(OVERFLOW_LOSS);
+            self.round_loss.next_round(self.mss);
+            if overflows || loses && self.rtt > self.min_rtt + UNDENIABLE_QUEUE {
                 // The queue is full and overflows. More rounds would only lose more.
                 self.full_bw_reached = true;
             } else if quiet {
@@ -578,7 +574,7 @@ impl CongestionController for Bbr3 {
         self.flights.on_acked(newest, acked_bytes, self.min_rtt, self.mss, now);
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(acked_bytes);
         self.path_cycle.acked = self.path_cycle.acked.saturating_add(acked_bytes);
-        self.round_answers[0] += acked_bytes;
+        self.round_loss.acked += acked_bytes;
         self.bbr3_on_ack(acked_bytes, now);
 
         let decay = 1.0 - self.loss_alpha;
@@ -593,7 +589,7 @@ impl CongestionController for Bbr3 {
     fn on_loss_packet(&mut self, packet_num: u64, lost_bytes: usize, _now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(lost_bytes);
         self.path_cycle.lost = self.path_cycle.lost.saturating_add(lost_bytes);
-        self.round_answers[1] += lost_bytes;
+        self.round_loss.lost += lost_bytes;
         self.flights.on_lost(lost_bytes);
 
         if let Some(ref cb) = self.fec_on_lost {
@@ -668,6 +664,7 @@ impl CongestionController for Bbr3 {
             self.cwnd_gain = 2.0;
             self.btlbw = 0;
             self.path_cycle = PathCycle::default();
+            self.round_loss = RoundLoss::default();
             self.min_rtt = event.validation_rtt;
             self.min_rtt_assumed = true;
             self.expired_min_rtt = None;

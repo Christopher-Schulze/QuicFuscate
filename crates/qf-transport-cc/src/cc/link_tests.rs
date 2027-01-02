@@ -530,3 +530,41 @@ fn every_controller_says_when_it_has_found_the_bandwidth() {
         assert!(!cc.seeks_bandwidth(), "{algorithm:?} on a path that is full");
     }
 }
+
+/// BBR2 ended Startup with the first lost packets, and what the path lost hid the bandwidth that its probes found. It kept
+/// 9% of a link with 100 ms and 30% loss, and 18% of one with 200 ms and 1%.
+#[test]
+fn model_based_controllers_use_a_path_that_loses_packets_at_random() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for (rate, round_trip) in [(20.0, 20), (20.0, 100), (100.0, 40), (50.0, 200)] {
+            for (loss, least) in [(1.0, 0.94), (5.0, 0.92), (10.0, 0.87), (20.0, 0.78)] {
+                let outcome = link(round_trip, 100.0, 4).run(algorithm, &[steady(rate, loss)])[0];
+                let place = format!("{algorithm:?}, {rate} Mbit/s, {round_trip} ms, {loss}% loss");
+                assert!(outcome.used > least, "{place}: {outcome:?}");
+                assert!(outcome.queue_ms < 20.0, "{place}: {outcome:?}");
+            }
+        }
+    }
+}
+
+/// A queue for 2 to 10 ms overflows before the round trip shows it. Its loss has to end Startup, and the probes must not
+/// take it for the loss of the path.
+#[test]
+fn model_based_controllers_notice_the_overflow_of_a_short_queue() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for (rate, round_trip, most_at_start) in
+            [(20.0, 20, 0.16), (100.0, 40, 0.14), (20.0, 100, 0.37)]
+        {
+            for room_ms in [2.0, 5.0, 10.0] {
+                let start = Phase { seconds: 1.0, ..steady(rate, 0.0) };
+                let later = Phase { seconds: 15.0, ..steady(rate, 0.0) };
+                let path = Link { settle: 0.0, ..link(round_trip, room_ms, 4) };
+                let outcomes = path.run(algorithm, &[start, later]);
+                let place = format!("{algorithm:?}, {rate} Mbit/s, {round_trip} ms, {room_ms} ms");
+                assert!(outcomes[0].overflow < most_at_start, "{place}: {outcomes:#?}");
+                assert!(outcomes[1].overflow < 0.04, "{place}: {outcomes:#?}");
+                assert!(outcomes[1].used > 0.93, "{place}: {outcomes:#?}");
+            }
+        }
+    }
+}

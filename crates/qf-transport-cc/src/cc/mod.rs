@@ -60,6 +60,43 @@ const ACK_ROOM_PACKETS: usize = 8;
 
 /// Queue that proves a slower or longer path. Less is ordinary jitter.
 const STANDING_QUEUE: Duration = Duration::from_millis(5);
+/// Fewest packets that give a usable loss share.
+const LOSS_SAMPLE_PACKETS: usize = 32;
+
+/// Loss of the rounds of Startup. A radio link loses packets at every speed. A queue that overflows suddenly loses much more
+/// than in the round before, because Startup then sends more than twice what the path carries.
+#[derive(Debug, Default)]
+struct RoundLoss {
+    acked: usize,
+    lost: usize,
+    previous: Option<f64>,
+}
+
+impl RoundLoss {
+    /// How much more than in the round before is an overflow.
+    const JUMP: f64 = 0.2;
+
+    /// Share of lost packets in this round, none as long as too few are known.
+    fn share(&self, mss: usize) -> Option<f64> {
+        let known = self.acked + self.lost;
+        (known >= LOSS_SAMPLE_PACKETS * mss).then(|| self.lost as f64 / known as f64)
+    }
+
+    /// The same for a round of any size, if something else speaks for a full queue as well.
+    fn exceeds(&self, share: f64) -> bool {
+        self.lost as f64 > (self.acked + self.lost) as f64 * share
+    }
+
+    fn overflows(&self, mss: usize) -> bool {
+        let jumps = |loss: f64| self.previous.is_some_and(|before| loss > before + Self::JUMP);
+        self.share(mss).is_some_and(jumps)
+    }
+
+    fn next_round(&mut self, mss: usize) {
+        *self = Self { previous: self.share(mss).or(self.previous), ..Self::default() };
+    }
+}
+
 /// Queue that no delayed acknowledgement explains: the longest delay of a receiver is 25 ms.
 const UNDENIABLE_QUEUE: Duration = Duration::from_millis(30);
 /// Cycles in a row with a standing queue before the minimum RTT is measured again. A slower path
