@@ -852,4 +852,24 @@ mod tests {
         assert_eq!(tunnel_dns_servers(&assigned, &configured), assigned);
         assert_eq!(tunnel_dns_servers(&[], &configured), configured);
     }
+
+    #[test]
+    fn the_record_follows_every_change_of_the_servers() {
+        let (platform, directory) = (FakePlatform::new(), TestDirectory::new());
+        let mut state =
+            activate(&platform, &directory, DUAL_STACK, &["198.51.100.7"]).expect("routes");
+        // The session owns the record, so nobody else can open it meanwhile.
+        let recorded = |state: &mut RouteState| -> Vec<_> {
+            state.journal.recorded().expect("read journal").iter().map(describe).collect()
+        };
+        state.set_servers(&[ip("198.51.100.8")]).expect("another server");
+        assert_eq!(recorded(&mut state), ["198.51.100.8/32 via 192.0.2.1 dev en0"]);
+
+        // The second new server fails, so the first new one goes again and the old one stays.
+        let before = platform.installed();
+        platform.fail(1, "198.51.100.10/32");
+        state.set_servers(&[ip("198.51.100.9"), ip("198.51.100.10")]).expect_err("injected");
+        assert_eq!(platform.installed(), before);
+        assert_eq!(recorded(&mut state), ["198.51.100.8/32 via 192.0.2.1 dev en0"]);
+    }
 }

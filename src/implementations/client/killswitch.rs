@@ -1344,6 +1344,27 @@ mod tests {
         assert!(!rules.contains("-F OUTPUT"));
     }
 
+    /// The first rule that fits decides, so their order is the policy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn iptables_refuses_foreign_dns_before_the_tunnel_and_everything_else_at_the_end() {
+        for (ipv6, connected) in [(false, true), (true, true), (false, false), (true, false)] {
+            let rules = IptablesKillSwitch::policy_rules(&test_policy(), ipv6, connected, false);
+            let rules: Vec<_> =
+                rules.lines().filter_map(|line| line.strip_prefix("-A QUICFUSCATE_KS ")).collect();
+            assert_eq!(rules.first(), Some(&"-o lo -j ACCEPT"));
+            assert_eq!(rules.last(), Some(&"-j DROP"));
+            let place = |rule: &str| rules.iter().position(|each| *each == rule);
+            let tunnel = place("-o tun0 -j ACCEPT");
+            assert_eq!(tunnel.is_some(), connected);
+            for protocol in ["udp", "tcp"] {
+                let foreign = place(&format!("-p {protocol} --dport 53 -j DROP"));
+                assert_eq!(foreign.is_some(), connected);
+                assert!(foreign <= tunnel, "foreign DNS would leave through the tunnel");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn test_iptables_kill_switch_repeated_transaction_omits_duplicate_jump() {

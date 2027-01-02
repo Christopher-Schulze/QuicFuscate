@@ -90,6 +90,24 @@ test("the iptables backend applies the same policy and an ordered end removes it
   for (const command of serverChains) expect(await chain(server, ...command)).toBe("");
 }));
 
+test("the iptables backend blocks both families again after a lost server", () => withNetwork(async (net) => {
+  const { server, client } = await net.standard();
+  const config = client.write("firewall.toml", '[security.firewall]\nbackend = "iptables"\n');
+  const vpn = await net.startServer(server);
+  const connection = await net.connect(vpn, client, { args: ["--config", config, "--kill-switch", "--heartbeat-timeout-ms", "2000"] });
+  vpn.process.child.kill("SIGSTOP");
+  expect(await connection.process.waitForExit(12_000)).not.toBe(0);
+  for (const program of ["iptables", "ip6tables"]) {
+    const { output } = await client.run([program, "-S", "QUICFUSCATE_KS"]);
+    // Nothing of the connection is left: no server, no tunnel, only this computer itself.
+    expect([program, ...output.trim().split("\n")]).toEqual([program, "-N QUICFUSCATE_KS", "-A QUICFUSCATE_KS -o lo -j ACCEPT", "-A QUICFUSCATE_KS -j DROP"]);
+  }
+  for (const host of [SERVER_ADDRESS, `${LINK.v6}:1`]) expect(await client.reaches(host)).toBe(false);
+  const cleanup = client.start([executable(), "client", "--remote", `${SERVER_ADDRESS}:${PORT}`, "--cleanup-firewall"]);
+  expect(await cleanup.waitForExit()).toBe(0);
+  for (const host of [SERVER_ADDRESS, `${LINK.v6}:1`]) expect(await client.reaches(host)).toBe(true);
+}, { faults: true }));
+
 test("a requested firewall backend that is missing stops the server before it changes anything", () => withNetwork(async (net) => {
   const { server } = await net.standard();
   // A search path that offers address configuration but no firewall tool.
