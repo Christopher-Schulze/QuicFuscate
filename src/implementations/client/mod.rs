@@ -576,7 +576,27 @@ impl ClientRuntime {
         })
     }
 
+    /// Dial, and once more if the first server refused an outdated ECH key and sent its present ones. They come from a server
+    /// that proved its public name and count for this one try only (RFC 9849, section 6.1.6): keeping them would let it
+    /// recognize the client.
     fn prepare_transport(
+        &self,
+        config: &EngineConfig,
+        generation: u64,
+    ) -> Result<PreparedClientTransport, EngineError> {
+        let refused = match self.dial_transport(config, generation) {
+            Err(EngineError::EchRejected(Some(keys))) => keys,
+            result => return result,
+        };
+        log::info!("The first server refused its ECH key; dialing once more with the one it sent");
+        let mut retry = config.clone();
+        if !ech::offer_keys_once(&mut retry, refused) {
+            return Err(EngineError::EchRejected(None));
+        }
+        self.dial_transport(&retry, generation)
+    }
+
+    fn dial_transport(
         &self,
         config: &EngineConfig,
         generation: u64,

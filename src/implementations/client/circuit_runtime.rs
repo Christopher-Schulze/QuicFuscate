@@ -58,9 +58,10 @@ struct InnerIngressState {
 
 /// An error of one hop for the caller. What only has to wait is told apart here, by its type and never by its text.
 fn connection_error(error: crate::error::ConnectionError) -> EngineError {
-    use crate::error::ConnectionError::{BufferTooShort, Done};
+    use crate::error::ConnectionError::{BufferTooShort, Done, EchRejected};
     match error {
         Done | BufferTooShort => EngineError::NotReady(error.to_string()),
+        EchRejected(keys) => EngineError::EchRejected(keys),
         error => EngineError::Connection(error.to_string()),
     }
 }

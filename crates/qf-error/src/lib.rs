@@ -12,6 +12,9 @@ pub enum ConnectionError {
     Done,
     TlsError(String),
     TlsAlert(u64),
+    /// The server proved its public name and refused the key for the encrypted ClientHello. It may have sent the list of its
+    /// present keys.
+    EchRejected(Option<Vec<u8>>),
     BufferTooShort,
     PeerCertificateUnsupported,
     InvalidPacket,
@@ -91,6 +94,12 @@ impl fmt::Display for ConnectionError {
             Self::Timeout => write!(f, "Timeout"),
             Self::Transport(message) => write!(f, "Transport error: {message}"),
             Self::TlsAlert(code) => write!(f, "TLS alert: {code}"),
+            Self::EchRejected(None) => {
+                f.write_str("the server refused the ECH key and offers no other one")
+            }
+            Self::EchRejected(Some(_)) => {
+                f.write_str("the server refused the ECH key and offers another one")
+            }
             Self::PeerCertificateUnsupported => write!(f, "Peer certificate unsupported"),
             Self::Done => write!(f, "Connection done"),
             Self::BufferTooShort => write!(f, "Buffer too short"),

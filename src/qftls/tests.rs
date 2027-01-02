@@ -1380,6 +1380,44 @@ mod ech_tests {
         }
     }
 
+    /// Our server does not know ECH and answers the outer ClientHello, as one without the key does.
+    #[test]
+    fn a_refused_key_is_an_error_of_its_own() {
+        let mut client = client_provider(Some(&fixture_ech_config_list()));
+        let mut profile = TlsProfile::chrome_130();
+        profile.timing_jitter = None;
+        client.configure(&profile).expect("configure profile");
+        let mut server = RustlsProvider::new(true, false, PROTOCOL_VERSION, &[]).expect("server");
+        let (_, hello) = client
+            .next_crypto_frame(Level::Initial, usize::MAX)
+            .expect("ClientHello")
+            .expect("frame");
+        server.provide_quic_data(Level::Initial, &hello).expect("outer ClientHello");
+        let mut outcome = Ok(());
+        for level in [Level::Initial, Level::Handshake] {
+            while let (Ok(()), Some((_, bytes))) =
+                (&outcome, server.next_crypto_frame(level, usize::MAX).expect("server flight"))
+            {
+                outcome = client.provide_quic_data(level, &bytes);
+            }
+        }
+        assert_eq!(outcome, Err(ConnectionError::EchRejected(None)));
+    }
+
+    /// The keys of a refusal have to come back as the list that the next dial takes.
+    #[test]
+    fn the_keys_of_a_refusal_are_a_complete_list() {
+        use rustls::internal::msgs::{codec::Codec, handshake::EchConfigPayload};
+        let list = fixture_ech_config_list();
+        let keys = Vec::<EchConfigPayload>::read_bytes(&list).expect("list");
+        let refusal = rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::ServerRejectedEncryptedClientHello(Some(keys)),
+        );
+        let error = super::rustls_provider::handshake_error(refusal);
+        assert_eq!(error, ConnectionError::EchRejected(Some(list.clone())));
+        assert!(super::rustls_provider::ech_mode_for_config_list(Some(&list)).is_ok());
+    }
+
     #[test]
     fn ech_persona_gate_suppresses_extension() {
         // Brave's captured persona never sends ECH. Even with a DNS record

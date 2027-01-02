@@ -608,7 +608,13 @@ impl IoDriver {
                 }
                 Err(_) => {}
             }
-            let cause = conn.lock().close_cause();
+            let (cause, refused) = {
+                let guard = conn.lock();
+                (guard.close_cause(), guard.physical().conn.local_error().cloned())
+            };
+            if let Some(crate::error::ConnectionError::EchRejected(keys)) = refused {
+                return Err(EngineError::EchRejected(keys));
+            }
             if let Some(cause) = cause {
                 return Err(terminal_receive_error.unwrap_or_else(|| {
                     EngineError::Connection(format!(

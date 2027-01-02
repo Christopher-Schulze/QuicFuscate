@@ -1217,6 +1217,7 @@ impl QuicFuscateConnection {
             Err(
                 error @ (crate::error::ConnectionError::TlsError(_)
                 | crate::error::ConnectionError::TlsAlert(_)
+                | crate::error::ConnectionError::EchRejected(_)
                 | crate::error::ConnectionError::PeerCertificateUnsupported),
             ) if packet_opened => Err(error),
             Err(error) if packet_opened => {

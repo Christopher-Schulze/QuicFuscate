@@ -1815,7 +1815,7 @@ In `stealth`, `Stealth MAX` and `dynamic` the connection IDs have the length of 
 
 A Firefox persona starts to count its packets at a random number, as the browser does: 1 to 32, and one time in eight up to 992 more. Anyone can read this number in the first packet. The other personas start at 0.
 
-What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Firefox starts with a random packet number. Both always send the ECH extension, with or without a real key.
+What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Both always send the ECH extension, with or without a real key.
 
 Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no P-521 group, no P-256 key share of Firefox, no control over all extension positions, and its own list of signature algorithms, which includes Ed25519. By a rule of this project ChaCha20 is not offered, while browsers offer it as their second or third suite. A tunnel test opens our own first packets and compares everything else with the captures. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).
 
@@ -1847,6 +1847,7 @@ The key exchange uses `crates/qf-hpke`, a pure Rust HPKE provider: X25519, P-256
 Known limits (TODO-1081):
 
 - A running connection keeps its key. A standby circuit gets its own.
+- A hop that refuses an outdated key may send its present ones along. The client then dials once more with them. They count for this dial only and are never stored, so a server cannot recognize a client by them. A refusal without new keys ends the attempt with its own error. The client never repeats it without ECH, because that would show the name.
 - "ECH offered" in the log means that a key was found. "ECH hides the name" means that the dial uses it. Neither says that the hop accepted it.
 - The QuicFuscate server does not terminate ECH.
 

@@ -131,6 +131,13 @@ pub fn refresh_outer_hop_ech(config: &mut EngineConfig) {
     }
 }
 
+/// Put the keys of a refusal into `config`. Returns whether they are others than the refused ones.
+pub(super) fn offer_keys_once(config: &mut EngineConfig, keys: Vec<u8>) -> bool {
+    let Some(hop) = outer_hop_mut(config) else { return false };
+    let refused = hop.ech_config_list.replace(keys);
+    refused != hop.ech_config_list
+}
+
 fn look_up_blocking(config: &EngineConfig, hostname: &str) -> KeyLookup {
     // The caller may be on a thread of any runtime, which could not drive another one.
     let lookup = std::thread::scope(|scope| {
@@ -362,6 +369,19 @@ mod tests {
         }
         assert_eq!(known.0.len(), KNOWN_KEYS_MAX);
         assert!(known.find("hop39.example").is_some() && known.find("hop0.example").is_none());
+    }
+
+    #[test]
+    fn keys_of_a_refusal_count_for_one_dial_and_are_not_remembered() {
+        let mut config = base_config();
+        assert!(!offer_keys_once(&mut config, vec![1]), "no hop uses ECH");
+        config.connection.outer_hop = OuterHop::Masque;
+        config.connection.outer_hop_relay = Some(relay_hop("refused.example", "203.0.113.5:4433"));
+        outer_hop_mut(&mut config).unwrap().ech_config_list = Some(vec![1]);
+        assert!(!offer_keys_once(&mut config, vec![1]), "the same key would be refused again");
+        assert!(offer_keys_once(&mut config, vec![2]));
+        assert_eq!(outer_hop_ref(&config).unwrap().ech_config_list, Some(vec![2]));
+        assert!(KNOWN_KEYS.lock().find("refused.example").is_none());
     }
 
     #[test]

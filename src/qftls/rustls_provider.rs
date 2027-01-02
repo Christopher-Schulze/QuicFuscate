@@ -1596,9 +1596,7 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
             Level::Handshake => rustls::quic::Space::Handshake,
             Level::EarlyData | Level::Application => rustls::quic::Space::ApplicationData,
         };
-        self.connection
-            .read_hs_in_space(data, space)
-            .map_err(|e| ConnectionError::TlsError(format!("Read handshake error: {}", e)))?;
+        self.connection.read_hs_in_space(data, space).map_err(handshake_error)?;
         self.flush_handshake_io()?;
         Ok(())
     }
@@ -1864,6 +1862,17 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
     }
     fn supports_ch_override(&self) -> bool {
         false
+    }
+}
+
+pub(super) fn handshake_error(error: rustls::Error) -> ConnectionError {
+    use rustls::internal::msgs::codec::Codec;
+    use rustls::PeerIncompatible::ServerRejectedEncryptedClientHello;
+    match error {
+        rustls::Error::PeerIncompatible(ServerRejectedEncryptedClientHello(keys)) => {
+            ConnectionError::EchRejected(keys.map(|keys| keys.get_encoding()))
+        }
+        error => ConnectionError::TlsError(format!("Read handshake error: {error}")),
     }
 }
 

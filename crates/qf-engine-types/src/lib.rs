@@ -1250,6 +1250,8 @@ pub enum EngineError {
     Connection(String),
     /// The server never answered over UDP: silence or an unreachable message.
     NoAnswer(String),
+    /// The first server of the way refused the key for the encrypted ClientHello, and may have sent its present keys.
+    EchRejected(Option<Vec<u8>>),
     /// A bounded connection queue is full and the caller may retry.
     Backpressure,
     /// The connection is fine and has nothing to do right now, or too little room for it. The next turn tries again.
@@ -1276,6 +1278,12 @@ impl std::fmt::Display for EngineError {
             Self::Tun(error) => write!(formatter, "TUN error: {error}"),
             Self::Connection(error) => write!(formatter, "Connection error: {error}"),
             Self::NoAnswer(error) => write!(formatter, "No answer from the server: {error}"),
+            Self::EchRejected(None) => formatter.write_str(
+                "Connection error: the server refused the ECH key and offers no other one",
+            ),
+            Self::EchRejected(Some(_)) => formatter.write_str(
+                "Connection error: the server refused the ECH key and offers another one",
+            ),
             Self::Backpressure => formatter.write_str("Connection backpressure"),
             Self::NotReady(reason) => write!(formatter, "Connection not ready: {reason}"),
             Self::Transport(error) => write!(formatter, "Transport error: {error}"),
