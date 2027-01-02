@@ -925,6 +925,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_relay_keeps_to_its_hops_associations_and_datagram_size() {
+        let sink = UdpSocket::bind("127.0.0.1:0").await.expect("bind relay sink");
+        let sink_address = sink.local_addr().expect("sink address");
+        let mut policy = MasqueRelayPolicy {
+            enabled: true,
+            allow_non_global_targets: true,
+            max_associations: 2,
+            max_associations_per_session: 1,
+            max_datagram_bytes: 8,
+            ..MasqueRelayPolicy::default()
+        };
+        policy.allowed_hosts.insert("127.0.0.1".to_string());
+        policy.allowed_cidrs.push(RelayCidr::parse("127.0.0.0/8").expect("CIDR"));
+        policy.allowed_ports.insert(sink_address.port());
+        let owner = MasqueRelayOwner::start(policy).expect("start relay owner");
+        let target = MasqueUdpTarget::parse_authority(&sink_address.to_string()).expect("target");
+        let responses = RelayResponseSink {
+            queue: Arc::new(Mutex::new(MasqueRelayResponseQueue::new(4, 256))),
+            wake: Arc::new(tokio::sync::Notify::new()),
+        };
+        let admit = |session, circuit, hops| {
+            owner.authorize_flow(session, 1, target.clone(), [circuit; 16], hops, responses.clone())
+        };
+        const MOST_HOPS: u8 = qf_engine_types::MAX_CIRCUIT_HOPS;
+        for hops in [0, MOST_HOPS + 1] {
+            let error = admit(1, 1, hops).await.expect_err("impossible circuit");
+            assert_eq!(error, "MASQUE circuit hop budget is invalid");
+        }
+        admit(1, 1, MOST_HOPS).await.expect("longest circuit");
+        let quota = "MASQUE relay association quota exceeded";
+        let second = owner.authorize_flow(1, 2, target.clone(), [2; 16], 1, responses.clone());
+        assert_eq!(second.await.expect_err("one per session"), quota);
+        admit(2, 2, 1).await.expect("another session");
+        assert_eq!(admit(3, 3, 1).await.expect_err("two at most"), quota);
+
+        let handler = owner.handler(1);
+        {
+            let mut handler = handler.lock().expect("handler lock");
+            (handler)(1, &target, b"too large");
+            (handler)(1, &target, b"just fit");
+        }
+        let mut buffer = [0u8; 64];
+        let (length, _) = tokio::time::timeout(Duration::from_secs(1), sink.recv_from(&mut buffer))
+            .await
+            .expect("a datagram in time")
+            .expect("receive");
+        assert_eq!(&buffer[..length], b"just fit");
+        drop(handler);
+        owner.shutdown().await.expect("relay shutdown");
+    }
+
+    #[tokio::test]
     async fn rate_quota_closes_and_releases_circuit_ownership() {
         let sink = UdpSocket::bind("127.0.0.1:0").await.expect("bind relay sink");
         let sink_address = sink.local_addr().expect("sink address");

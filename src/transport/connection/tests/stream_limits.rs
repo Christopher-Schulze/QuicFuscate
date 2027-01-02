@@ -296,3 +296,21 @@ fn lost_control_frames_return_with_their_present_value() {
     ];
     assert_eq!(returned, expected);
 }
+
+/// A peer may only raise the limit of the whole connection. An old frame that arrives late takes nothing back.
+#[test]
+fn the_connection_limit_of_a_peer_only_grows() {
+    let BenchConnectionPair { mut client, mut server, recv_info } = bench_paired_1rtt_connections();
+    let to_client = RecvInfo { from: recv_info.to, to: recv_info.from, ecn: None };
+    let start = client.peer_max_data;
+    for (announced, expected) in [
+        (start + 1_000, start + 1_000),
+        (start + 10, start + 1_000),
+        (start + 2_000, start + 2_000),
+        (u64::from(u32::MAX) << 29, MAX_PEER_MAX_DATA),
+    ] {
+        server.pending_control.push_back(Frame::MaxData { max: announced });
+        move_packets(&mut server, &mut client, &to_client, false);
+        assert_eq!(client.peer_max_data, expected, "announced {announced}");
+    }
+}

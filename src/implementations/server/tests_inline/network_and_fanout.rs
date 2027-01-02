@@ -1,4 +1,4 @@
-use super::dns_and_packets::test_ipv4_udp_packet;
+use super::dns_and_packets::{test_ipv4_udp_packet, test_ipv6_udp_packet};
 use super::*;
 
 #[test]
@@ -559,6 +559,39 @@ fn oversized_ipv4_packets_get_ptb_before_any_tun_write_for_both_df_states() {
         assert_eq!(ones_complement_checksum(&response[..20]), 0);
         assert_eq!(ones_complement_checksum(&response[20..]), 0);
         assert!(responses.lock().expect("response queue must not be poisoned").is_empty());
+    }
+}
+
+#[test]
+fn an_ipv6_packet_expires_at_the_last_hop_and_not_before() {
+    let [server, client, destination] =
+        [1, 2, 3].map(|last| Ipv6Addr::new(0xfd00, 0, 0, last / 3, 0, 0, 0, last));
+    let (server_ipv4, client_ipv4) = (Ipv4Addr::new(10, 0, 1, 1), Ipv4Addr::new(10, 0, 1, 2));
+    let forwarding_policy =
+        ClientIsolationManager::with_network(server_ipv4, Ipv4Addr::new(255, 255, 255, 0), false);
+    let assigned = AssignedClientIps { ipv4: client_ipv4, ipv6: Some(client) };
+    forwarding_policy.assign_client("client", assigned);
+    for (hop_limit, expires) in [(0, true), (1, true), (2, false)] {
+        let mut packet = test_ipv6_udp_packet(client, destination, 40_000, 33_434, &[1]);
+        packet[7] = hop_limit;
+        let metrics = Metrics::new();
+        let responses =
+            Arc::new(std::sync::Mutex::new(qf_transport_types::MasqueDownlinkQueue::new(8, 4096)));
+        let route = allow_client_uplink(
+            &forwarding_policy,
+            &metrics,
+            Some(assigned),
+            &packet,
+            OsFingerprintProfile::Linux,
+            ServerTunIps { ipv4: server_ipv4, ipv6: Some(server) },
+            1280,
+            &responses,
+        );
+        assert_eq!(route.is_none(), expires, "hop limit {hop_limit}");
+        assert_eq!(metrics.routing_time_exceeded.load(Ordering::Relaxed), u64::from(expires));
+        let response = responses.lock().expect("responses").pop_front();
+        let kind = response.map(|response| response[40]);
+        assert_eq!(kind, expires.then_some(icmp::icmpv6_type::TIME_EXCEEDED));
     }
 }
 

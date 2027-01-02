@@ -102,3 +102,27 @@ fn decode_varint_scalar(buf: &[u8]) -> Option<(u64, usize)> {
     }
     Some((value, len))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The path of this processor and the plain one, which another processor takes, write the same bytes.
+    #[test]
+    fn every_length_changes_at_the_same_value_on_every_path() {
+        for (limit, shorter, longer) in
+            [(1u64 << 6, 1, 2), (1 << 14, 2, 4), (1 << 30, 4, 8), (1 << 62, 8, 0)]
+        {
+            for (value, length) in [(limit - 1, shorter), (limit, longer)] {
+                let (mut native, mut plain) = ([0u8; 8], [0u8; 8]);
+                assert_eq!(encode_varint_scalar(value, &mut plain), length, "{value}");
+                assert_eq!(encode_varint(value, &mut native), length, "{value}");
+                assert_eq!(native, plain, "{value}");
+                if length > 0 {
+                    assert_eq!(decode_varint(&native[..length]), Some((value, length)));
+                    assert_eq!(decode_varint_scalar(&native[..length]), Some((value, length)));
+                }
+            }
+        }
+    }
+}

@@ -9,6 +9,15 @@ fn test_server_config_from_listen_addr_resolves_socket() {
     assert_eq!(config.listen, "127.0.0.1:4433".parse().unwrap());
 }
 
+#[test]
+fn clients_reach_each_other_only_if_the_operator_says_so() {
+    assert!(!ServerConfig::default().allow_client_to_client);
+    let backend = crate::firewall::FirewallBackend::Iptables;
+    assert!(
+        !server_config_from_listen_addr("127.0.0.1:4433", backend).unwrap().allow_client_to_client
+    );
+}
+
 #[cfg(feature = "rate_limiter")]
 #[test]
 fn test_server_config_carries_geoip_and_blacklist_defaults() {

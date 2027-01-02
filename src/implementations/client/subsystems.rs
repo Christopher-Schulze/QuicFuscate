@@ -87,6 +87,27 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_configuration_starts_nothing() {
+        let mut config = EngineConfig::default();
+        config.engine.shutdown_timeout_ms = 0;
+        let error = init_subsystems_with_runtime(&config, None).err().expect("refused");
+        assert!(
+            matches!(error, EngineError::Config(message) if message.contains("shutdown_timeout_ms"))
+        );
+    }
+
+    #[test]
+    fn background_work_belongs_to_the_owner_of_the_client_until_the_client_ends() {
+        let owner = Arc::new(StealthRuntimeOwner::new());
+        let subsystems =
+            init_subsystems_with_runtime(&EngineConfig::default(), Some(Arc::clone(&owner)))
+                .expect("subsystems");
+        assert_eq!(Arc::strong_count(&owner), 2);
+        drop(subsystems);
+        assert_eq!(Arc::strong_count(&owner), 1);
+    }
+
+    #[test]
     fn test_init_subsystems_manual_mode() {
         let mut config = EngineConfig::default();
         config.stealth.mode = qf_engine_types::StealthMode::Manual;

@@ -115,7 +115,7 @@ pub(super) fn test_ipv4_udp_packet(
     pkt
 }
 
-fn test_ipv6_udp_packet(
+pub(super) fn test_ipv6_udp_packet(
     src_ip: Ipv6Addr,
     dst_ip: Ipv6Addr,
     src_port: u16,

@@ -538,13 +538,7 @@ impl BlacklistSync {
             if cancellation.is_cancelled() {
                 return Err(BlacklistError::Cancelled);
             }
-            if body.len().saturating_add(chunk.len()) > self.max_body_bytes {
-                return Err(BlacklistError::FetchError(format!(
-                    "feed body exceeds {} bytes",
-                    self.max_body_bytes
-                )));
-            }
-            body.extend_from_slice(&chunk);
+            append_bounded(&mut body, &chunk, self.max_body_bytes)?;
         }
 
         if !cancellation.begin_publication() {
@@ -660,6 +654,15 @@ impl BlacklistSync {
             &self.clock,
         )
     }
+}
+
+/// Takes in the next part of a feed. A server that never ends its answer must not fill the memory.
+fn append_bounded(body: &mut Vec<u8>, chunk: &[u8], max: usize) -> Result<(), BlacklistError> {
+    if body.len().saturating_add(chunk.len()) > max {
+        return Err(BlacklistError::FetchError(format!("feed body exceeds {max} bytes")));
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
 }
 
 fn parse_blacklist_feed(
@@ -812,4 +815,21 @@ pub(super) fn current_epoch_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_feed_without_a_length_ends_at_the_limit() {
+        let mut body = Vec::new();
+        append_bounded(&mut body, &[1; 6], 10).expect("fits");
+        append_bounded(&mut body, &[2; 4], 10).expect("fits exactly");
+        let error = append_bounded(&mut body, &[3], 10).expect_err("too much");
+        assert!(
+            matches!(error, BlacklistError::FetchError(message) if message.contains("10 bytes"))
+        );
+        assert_eq!(body.len(), 10);
+    }
 }

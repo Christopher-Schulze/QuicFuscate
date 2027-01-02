@@ -272,11 +272,8 @@ impl ClientConnection {
             hop.qkey_hidden_id,
             crate::transport::rand::rand_bytes,
         );
-        let mut stealth_config =
-            Self::apply_hop_stealth_policy(base_stealth_config, &hop.policy, index)?;
-        if hop.ech_config_list.is_some() && config.stealth.uses_utls() {
-            prefer_ech_persona(&mut stealth_config, &hop.sni);
-        }
+        let stealth_config =
+            Self::hop_stealth_config(base_stealth_config, hop, config.stealth.uses_utls(), index)?;
         let fec_config = Self::build_hop_fec_config(config, &hop.policy, index, hop_count)?;
         Self::build_core_connection(
             config,
@@ -303,6 +300,20 @@ impl ClientConnection {
             // shared outer hop (TODO-1064); inner hops keep `None`.
             hop.ech_config_list.as_deref(),
         )
+    }
+
+    /// Stealth settings of one hop: its own policy, and a persona that can use the ECH key of the hop.
+    fn hop_stealth_config(
+        base: &crate::stealth::StealthConfig,
+        hop: &qf_engine_types::HopConfig,
+        imitates_browser: bool,
+        index: usize,
+    ) -> Result<crate::stealth::StealthConfig, EngineError> {
+        let mut stealth = Self::apply_hop_stealth_policy(base, &hop.policy, index)?;
+        if hop.ech_config_list.is_some() && imitates_browser {
+            prefer_ech_persona(&mut stealth, &hop.sni);
+        }
+        Ok(stealth)
     }
 
     fn resolve_stealth_config(
@@ -1267,6 +1278,24 @@ mod tests {
             prefer_ech_persona(&mut stealth, "hop");
             assert_eq!(stealth, unchanged);
         }
+    }
+
+    #[test]
+    fn only_a_hop_with_a_key_changes_the_persona() {
+        use crate::stealth::{BrowserProfile as Browser, OsProfile as Os, RotationMode};
+        let mut base = ClientConnection::build_stealth_config(&EngineConfig::default()).unwrap();
+        base.enable_fingerprint_rotation = true;
+        base.fingerprint_rotation_mode = RotationMode::All;
+        (base.initial_browser, base.initial_os) = (Browser::Safari, Os::MacOS);
+        let browser = |key: Option<Vec<u8>>, imitates_browser| {
+            let hop = qf_engine_types::HopConfig { ech_config_list: key, ..Default::default() };
+            ClientConnection::hop_stealth_config(&base, &hop, imitates_browser, 0)
+                .expect("hop settings")
+                .initial_browser
+        };
+        assert_eq!(browser(None, true), Browser::Safari);
+        assert_eq!(browser(Some(vec![1]), false), Browser::Safari);
+        assert_ne!(browser(Some(vec![1]), true), Browser::Safari);
     }
 
     #[test]
