@@ -1,7 +1,7 @@
 //! Root-independent stealth configuration value contracts.
 
 /// High-level stealth operating modes controlling which obfuscation features are active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum StealthMode {
     /// No stealth features.
     #[serde(rename = "off")]
@@ -15,17 +15,18 @@ pub enum StealthMode {
     /// Aggressive stealth.
     #[serde(rename = "Stealth MAX")]
     StealthMax,
-    /// Operator-selected stealth flags.
+    /// Operator-selected stealth flags and payload cipher.
     #[serde(rename = "manual")]
     Manual,
     /// Starts like performance and escalates.
+    #[default]
     #[serde(rename = "dynamic")]
     Dynamic,
 }
 
 impl StealthMode {
     /// The one config name for this mode.
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Performance => "performance",
@@ -34,6 +35,33 @@ impl StealthMode {
             Self::Manual => "manual",
             Self::Dynamic => "dynamic",
         }
+    }
+
+    /// The mode with this config name, or `None` for any other text.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Off, Self::Performance, Self::Stealth, Self::StealthMax, Self::Manual, Self::Dynamic]
+            .into_iter()
+            .find(|mode| mode.as_str() == name)
+    }
+
+    /// The mode that a QKey names. Releases up to September 2026 issued `auto` and
+    /// `max` for today's `dynamic` and `Stealth MAX`.
+    pub fn from_qkey_name(name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        Self::from_name(name)
+            .or_else(|| match name.to_ascii_lowercase().as_str() {
+                "auto" => Some(Self::Dynamic),
+                "max" => Some(Self::StealthMax),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                format!("the QKey names the unknown stealth mode '{name}'; update QuicFuscate or request a new QKey")
+            })
+    }
+
+    /// Whether a configuration file can leave this mode out.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

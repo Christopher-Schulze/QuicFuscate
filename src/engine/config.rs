@@ -30,18 +30,9 @@ pub fn engine_mode_uses_libaegis(mode: StealthMode, manual_selected_aegis: bool)
     }
 }
 
-/// Runtime twin of `engine_mode_uses_libaegis` for the qf-stealth mode enum.
-pub fn runtime_mode_uses_libaegis(
-    mode: qf_stealth::StealthMode,
-    manual_selected_aegis: bool,
-) -> bool {
-    match mode {
-        qf_stealth::StealthMode::Off | qf_stealth::StealthMode::Performance => true,
-        qf_stealth::StealthMode::Manual => manual_selected_aegis,
-        qf_stealth::StealthMode::Stealth
-        | qf_stealth::StealthMode::StealthMax
-        | qf_stealth::StealthMode::Dynamic => false,
-    }
+/// The same answer under its former name for the runtime configuration.
+pub fn runtime_mode_uses_libaegis(mode: StealthMode, manual_selected_aegis: bool) -> bool {
+    engine_mode_uses_libaegis(mode, manual_selected_aegis)
 }
 
 /// Resolve the packet-protection policy applied to one live connection.
