@@ -158,6 +158,8 @@ pub struct Bbr2 {
     probed_min_rtt: Option<Duration>,
     // RTT tracking
     min_rtt: Duration,
+    /// No round trip was measured yet, so the minimum is only assumed.
+    min_rtt_assumed: bool,
     rtt: Duration,
     /// EWMA RTT variance propagated from recovery (RFC 6298 `rttvar`).
     rtt_var: Duration,
@@ -262,6 +264,7 @@ impl Bbr2 {
             expired_min_rtt: None,
             probed_min_rtt: None,
             min_rtt: INITIAL_RTT,
+            min_rtt_assumed: true,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
             min_rtt_stamp: now,
@@ -661,7 +664,9 @@ impl Bbr2 {
             self.probed_min_rtt = Some(self.probed_min_rtt.map_or(rtt, |min| min.min(rtt)));
         }
         let age = now.saturating_duration_since(self.min_rtt_stamp);
-        if rtt <= self.model_rtt() {
+        // A longer first round trip is no queue. Kept as one, it would halve the window of a far server for ten seconds.
+        let is_first = std::mem::take(&mut self.min_rtt_assumed);
+        if rtt <= self.model_rtt() || is_first {
             self.min_rtt = rtt;
             self.expired_min_rtt = None;
             self.min_rtt_stamp = now;
@@ -775,6 +780,11 @@ impl CongestionController for Bbr2 {
         Bbr2::update_rtt_at(self, rtt, now);
     }
 
+    fn assume_rtt(&mut self, rtt: Duration, now: Instant) {
+        self.update_rtt_at(rtt, now);
+        self.min_rtt_assumed = true;
+    }
+
     fn update_rtt_var(&mut self, rtt_var: Duration) {
         self.rtt_var = rtt_var;
     }
@@ -813,6 +823,7 @@ impl CongestionController for Bbr2 {
             self.max_bw_filter = MaxBwFilter::new();
             self.max_bw = 0;
             self.min_rtt = event.validation_rtt;
+            self.min_rtt_assumed = true;
             self.expired_min_rtt = None;
             self.probed_min_rtt = None;
             self.trusted_until = None;

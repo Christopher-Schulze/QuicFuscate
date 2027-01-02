@@ -484,3 +484,22 @@ fn model_based_controllers_take_no_clump_of_acknowledgements_for_bandwidth() {
         }
     }
 }
+
+/// The controllers assumed a round trip of 100 ms and only took over shorter ones. A server twice as far away got half
+/// the window it needed, so the rate never grew: 2% of this link for the first ten seconds.
+#[test]
+fn model_based_controllers_reach_a_far_server_at_full_rate() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for (rate, round_trip, half_seconds) in [(100.0, 100, 2), (50.0, 150, 3), (200.0, 200, 5)] {
+            let phases = [Phase { seconds: 0.5, ..steady(rate, 0.0) }; 10];
+            let outcomes =
+                Link { settle: 0.0, ..link(round_trip, 100.0, 4) }.run(algorithm, &phases);
+            let place = format!("{algorithm:?}, {rate} Mbit/s, {round_trip} ms");
+            for outcome in &outcomes[half_seconds..] {
+                assert!(outcome.used > 0.85, "{place}: {outcomes:#?}");
+            }
+            let overflowing = outcomes.iter().filter(|outcome| outcome.overflow > 0.05).count();
+            assert!(overflowing <= 2, "{place} stayed in Startup: {outcomes:#?}");
+        }
+    }
+}

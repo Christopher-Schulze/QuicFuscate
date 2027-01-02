@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::{
     configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, rate_window,
     rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, SendUse,
-    ACK_ROOM_PACKETS, MIN_RATE_WINDOW,
+    ACK_ROOM_PACKETS, MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,9 @@ const STARTUP_PACING_GAIN: f64 = 2.77;
 
 /// Default pacing gain cycle (standard BBR3 - no stealth shaping).
 const PROBE_BW_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+
+/// Loss that ends Startup if the queue has grown as well, as in the BBR draft. A radio link loses as much without a queue.
+const OVERFLOW_LOSS: f64 = 0.02;
 
 /// Fewest packets that give a usable loss share.
 const LOSS_SAMPLE_PACKETS: usize = 32;
@@ -88,12 +91,16 @@ pub struct Bbr3 {
     cycle_use: SendUse,
     /// Since the last round of Startup.
     round_use: SendUse,
+    /// Acknowledged and lost bytes since then.
+    round_answers: [usize; 2],
     queue_watch: QueueWatch,
     /// Minimum RTT that a queue of several cycles called into question.
     doubted_min_rtt: Option<Duration>,
     /// A measurement that confirmed the minimum RTT answers all doubts until then.
     trusted_until: Option<Instant>,
     min_rtt: Duration,
+    /// No round trip was measured yet, so the minimum is only assumed.
+    min_rtt_assumed: bool,
     rtt: Duration,
     /// EWMA RTT variance propagated from recovery (RFC 6298 `rttvar`).
     rtt_var: Duration,
@@ -193,10 +200,12 @@ impl Bbr3 {
             cycle_loss: 0.0,
             cycle_use: SendUse::new(now),
             round_use: SendUse::new(now),
+            round_answers: [0; 2],
             queue_watch: QueueWatch::new(now),
             doubted_min_rtt: None,
             trusted_until: None,
             min_rtt: INITIAL_RTT,
+            min_rtt_assumed: true,
             rtt: INITIAL_RTT,
             rtt_var: Duration::ZERO,
             min_rtt_window: configured_min_rtt_window_with_snapshot(environment),
@@ -296,7 +305,13 @@ impl Bbr3 {
         if self.round_start && !self.full_bw_reached {
             let quiet = self.round_use.is_quiet(self.pacing_rate, now);
             self.round_use = SendUse::new(now);
-            if quiet {
+            let [acked, lost] = std::mem::take(&mut self.round_answers);
+            if lost as f64 > (acked + lost) as f64 * OVERFLOW_LOSS
+                && self.rtt > self.min_rtt + UNDENIABLE_QUEUE
+            {
+                // The queue is full and overflows. More rounds would only lose more.
+                self.full_bw_reached = true;
+            } else if quiet {
                 // Such a round measures the application. Leaving Startup on it would freeze the
                 // rate at that trickle.
             } else if self.full_bw == 0
@@ -512,7 +527,9 @@ impl Bbr3 {
             self.probed_min_rtt = Some(self.probed_min_rtt.map_or(rtt, |min| min.min(rtt)));
         }
         let age = now.saturating_duration_since(self.probe_rtt_min_stamp);
-        if rtt <= self.model_rtt() {
+        // A longer first round trip is no queue. Kept as one, it would halve the window of a far server for ten seconds.
+        let is_first = std::mem::take(&mut self.min_rtt_assumed);
+        if rtt <= self.model_rtt() || is_first {
             self.min_rtt = rtt;
             self.expired_min_rtt = None;
             self.probe_rtt_min_stamp = now;
@@ -557,6 +574,7 @@ impl CongestionController for Bbr3 {
         self.flights.on_acked(newest, acked_bytes, self.min_rtt, self.mss, now);
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(acked_bytes);
         self.path_cycle.acked = self.path_cycle.acked.saturating_add(acked_bytes);
+        self.round_answers[0] += acked_bytes;
         self.bbr3_on_ack(acked_bytes, now);
 
         let decay = 1.0 - self.loss_alpha;
@@ -571,6 +589,7 @@ impl CongestionController for Bbr3 {
     fn on_loss_packet(&mut self, packet_num: u64, lost_bytes: usize, _now: Instant) {
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(lost_bytes);
         self.path_cycle.lost = self.path_cycle.lost.saturating_add(lost_bytes);
+        self.round_answers[1] += lost_bytes;
         self.flights.on_lost(lost_bytes);
 
         if let Some(ref cb) = self.fec_on_lost {
@@ -591,6 +610,11 @@ impl CongestionController for Bbr3 {
 
     fn update_rtt_at(&mut self, rtt: Duration, now: Instant) {
         Bbr3::update_rtt_at(self, rtt, now);
+    }
+
+    fn assume_rtt(&mut self, rtt: Duration, now: Instant) {
+        self.update_rtt_at(rtt, now);
+        self.min_rtt_assumed = true;
     }
 
     fn update_rtt_var(&mut self, rtt_var: Duration) {
@@ -641,6 +665,7 @@ impl CongestionController for Bbr3 {
             self.btlbw = 0;
             self.path_cycle = PathCycle::default();
             self.min_rtt = event.validation_rtt;
+            self.min_rtt_assumed = true;
             self.expired_min_rtt = None;
             self.probed_min_rtt = None;
             self.trusted_until = None;

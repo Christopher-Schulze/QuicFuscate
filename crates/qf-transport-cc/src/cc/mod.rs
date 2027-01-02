@@ -215,6 +215,11 @@ pub trait CongestionController: Send {
         self.update_rtt(rtt);
     }
 
+    /// Take a configured RTT until the first one is measured.
+    fn assume_rtt(&mut self, rtt: Duration, now: Instant) {
+        self.update_rtt_at(rtt, now);
+    }
+
     /// Update the EWMA RTT variance (RFC 6298 `rttvar`, propagated by
     /// [`Recovery`](super::recovery::Recovery)). Default no-op: controllers
     /// without variance consumers ignore it.
@@ -335,6 +340,9 @@ impl CongestionController for CcImpl {
     }
     fn update_rtt_at(&mut self, rtt: Duration, now: Instant) {
         cc_dispatch!(self, update_rtt_at, rtt, now);
+    }
+    fn assume_rtt(&mut self, rtt: Duration, now: Instant) {
+        cc_dispatch!(self, assume_rtt, rtt, now);
     }
     fn update_rtt_var(&mut self, rtt_var: Duration) {
         cc_dispatch!(self, update_rtt_var, rtt_var);

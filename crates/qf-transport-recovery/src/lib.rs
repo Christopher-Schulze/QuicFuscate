@@ -694,7 +694,7 @@ impl Recovery {
     /// Override the initial RTT estimate used before real measurements arrive.
     pub fn set_initial_rtt(&mut self, rtt: Duration) {
         self.rtt = rtt;
-        self.cc.update_rtt_at(rtt, self.clock.now());
+        self.cc.assume_rtt(rtt, self.clock.now());
     }
 
     /// Lowers the PTO backoff exponent ceiling (values are clamped to

@@ -30,6 +30,23 @@ describe.each(["off", "auto"])("repair %s", (repair) => {
   }));
 });
 
+// The controllers once took the 100 ms that they assume at the start for the shortest round trip of a server farther away.
+test.each(["bbr2", "bbr3"])("%s uses a fast link to a server on another continent", (algorithm) => withNetwork(async (net) => {
+  const args = ["--cc-algorithm", algorithm];
+  const { server, client, gateways } = await net.standard();
+  const link = ["delay", "100ms", "rate", "50mbit", "limit", "3000"];
+  await server.run(["tc", "qdisc", "replace", "dev", gateways[0], "root", "netem", ...link]);
+  await client.impair(...link);
+  for (const node of [client, server]) await node.run(["sysctl", "-w", "net.ipv4.tcp_congestion_control=cubic"]);
+  const vpn = await net.startServer(server, { args });
+  await net.connect(vpn, client, { args });
+  await server.serve([SERVER]);
+  const { seconds } = await client.tcp(SERVER, 20_000_000, 60_000);
+  console.log(`${algorithm}: ${(160 / seconds).toFixed(1)} Mbit/s over 200 ms`);
+  // 6.7 before, 10 to 24 now. The TCP connection inside needs most of the time to get going.
+  expect(160 / seconds).toBeGreaterThan(8);
+}), 90_000);
+
 test("stays usable on a bad mobile path", () => withNetwork(async (net) => {
   const { client } = await net.tunnel();
   await client.impair("delay", "100ms", "10ms", "25%", "loss", "5%", "rate", "10mbit");
