@@ -42,12 +42,15 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     const ids = [];
     /** @type {string[]} */
     const frames = [];
+    /** @type {number[]} */
+    const numbers = [];
     let hello = null;
     for (const { payload } of packets) {
       const initials = openInitials(payload.subarray(8));
       sizes.push(payload.length - 8);
       ids.push(...initials.map(({ scid, dcid }) => /** @type {[number, number]} */ ([scid.length / 2, dcid.length / 2])));
       frames.push(...initials.flatMap((initial) => initial.frames));
+      numbers.push(...initials.map(({ packetNumber }) => packetNumber));
       parts.push(...initials.flatMap(({ crypto }) => crypto));
       hello = joinHandshake(parts);
       if (hello) break;
@@ -80,6 +83,9 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     expect(forServer).toBeGreaterThanOrEqual(shortest);
     expect(forServer).toBeLessThanOrEqual(longest);
     expect(new Set(sizes)).toEqual(new Set([real.initial_datagram_len ?? 1200]));
+    expect(numbers).toEqual(numbers.map((_, index) => numbers[0] + index));
+    if (real.random_first_packet_number) expect(numbers[0]).toBeGreaterThan(0);
+    else expect(numbers[0]).toBe(0);
     const pieces = frames.filter((frame) => frame.startsWith("crypto"));
     if (real.initial_layout === "split-name") {
       const middle = (sent.server_name_at ?? 0) + (SERVER_NAME.length >> 1);

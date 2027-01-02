@@ -1522,7 +1522,19 @@ impl Connection {
         }
         provider.configure(&effective)?;
         self.tls_profile = Some(effective);
+        self.start_packet_numbers();
         self.adopt_advertised_limits()
+    }
+
+    /// Count the first packets from where the browser does. Without effect once one was sent.
+    pub(super) fn start_packet_numbers(&mut self) {
+        let Some(profile) = self.tls_profile.as_ref().filter(|_| !self.is_server) else { return };
+        let initial = &mut self.next_send_pn_by_space[0];
+        if *initial == 0 {
+            let family = qf_stealth::EngineFamily::from_browser(profile.browser);
+            *initial = qf_stealth::transport_params::transport_param_fixture(family)
+                .first_packet_number(&mut ::rand::rng());
+        }
     }
 
     /// Process TLS handshake with optional cover CH override.

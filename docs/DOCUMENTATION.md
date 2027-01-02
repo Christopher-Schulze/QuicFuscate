@@ -1813,6 +1813,8 @@ A Chrome or Edge persona cuts its ClientHello into random pieces with pings and 
 
 In `stealth`, `Stealth MAX` and `dynamic` the connection IDs have the length of the browser too: 0 bytes for the own one and 8 for the server with Chrome and Edge, 3 and 8 to 20 with Firefox. This also saves up to 20 bytes in every packet from the server. All other connections use 20 bytes for both.
 
+A Firefox persona starts to count its packets at a random number, as the browser does: 1 to 32, and one time in eight up to 992 more. Anyone can read this number in the first packet. The other personas start at 0.
+
 What the captures show and a persona does not do yet: both browsers start with QUIC v1, while `transport.quic_versions` starts with v2. Firefox starts with a random packet number. Both always send the ECH extension, with or without a real key.
 
 Differences from a real browser that rustls causes: no GREASE and ALPS extensions, no P-521 group, no P-256 key share of Firefox, no control over all extension positions, and its own list of signature algorithms, which includes Ed25519. By a rule of this project ChaCha20 is not offered, while browsers offer it as their second or third suite. A tunnel test opens our own first packets and compares everything else with the captures. Captured groups that the provider cannot create are left out, never faked. JA3 or JA4 equality with a browser is not claimed (TODO-1082).

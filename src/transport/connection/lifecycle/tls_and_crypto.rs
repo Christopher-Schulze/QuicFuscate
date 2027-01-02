@@ -566,6 +566,7 @@ impl Connection {
             pnspace::PktNumSpace::new_with_clock(self.clock.clone()),
         ];
         self.next_send_pn_by_space = [0, 0, 0];
+        self.start_packet_numbers();
         self.pending_control.clear();
         self.recovery.discard_space(recovery::PacketSpace::Initial);
         self.recovery.discard_space(recovery::PacketSpace::Handshake);

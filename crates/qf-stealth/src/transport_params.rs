@@ -157,6 +157,8 @@ struct FixtureEntry {
     reserved_version: ReservedVersion,
     #[serde(default)]
     initial_layout: crate::InitialLayout,
+    #[serde(default)]
+    random_first_packet_number: bool,
     /// UDP payload of the first packets, if it is more than the minimum of 1200 bytes.
     #[serde(default)]
     initial_datagram_len: usize,
@@ -210,6 +212,7 @@ pub struct TransportParamFixture {
     grease_value_len_max: usize,
     reserved_version: ReservedVersion,
     initial_layout: crate::InitialLayout,
+    random_first_packet_number: bool,
     initial_datagram_len: usize,
     source_id_len: Option<usize>,
     destination_id_len: Option<[usize; 2]>,
@@ -256,6 +259,16 @@ impl TransportParamFixture {
     /// How the engine cuts its ClientHello into frames.
     pub fn initial_layout(&self) -> crate::InitialLayout {
         self.initial_layout
+    }
+
+    /// Number of the first packet of a connection. Everybody can read it.
+    pub fn first_packet_number(&self, random: &mut dyn rand::RngCore) -> u64 {
+        if !self.random_first_packet_number {
+            return 0;
+        }
+        // Firefox: 1 to 32, and one time in eight a multiple of 32 up to 992 on top.
+        let [low, high, ..] = random.next_u32().to_le_bytes();
+        u64::from(low & 0x1f) + (u64::from(high.saturating_sub(224)) << 5) + 1
     }
 
     /// UDP payload of the first packets of the engine, or 0 for the minimum.
@@ -571,6 +584,7 @@ fn convert_entry(entry: FixtureEntry) -> Result<TransportParamFixture, Transport
         grease_value_len_max: entry.grease_value_len_max,
         reserved_version: entry.reserved_version,
         initial_layout: entry.initial_layout,
+        random_first_packet_number: entry.random_first_packet_number,
         initial_datagram_len: entry.initial_datagram_len,
         source_id_len: entry.initial_source_connection_id_len,
         destination_id_len: entry.initial_destination_connection_id_len,
@@ -1029,6 +1043,18 @@ mod tests {
         let firefox = lens(EngineFamily::Firefox);
         assert!(firefox.iter().all(|lens| matches!(lens, Some((3, 8..=20)))), "{firefox:?}");
         assert!(firefox.contains(&Some((3, 8))) && firefox.contains(&Some((3, 20))));
+    }
+
+    #[test]
+    fn packets_are_counted_from_where_the_browser_starts() {
+        let first = |family| transport_param_fixture(family).first_packet_number(&mut rand::rng());
+        for family in [EngineFamily::Chromium, EngineFamily::WebKit] {
+            assert!((0..100).all(|_| first(family) == 0));
+        }
+        let firefox: Vec<_> = (0..8_000).map(|_| first(EngineFamily::Firefox)).collect();
+        assert!(firefox.iter().all(|number| (1..=1_024).contains(number)));
+        let large = firefox.iter().filter(|number| **number > 32).count();
+        assert!((700..1_250).contains(&large), "{large} of 8000 are large");
     }
 
     #[test]
