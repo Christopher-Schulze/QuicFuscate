@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, rate_window,
-    rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, RoundLoss,
-    SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS, MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
+    configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, has_any_queue,
+    rate_window, rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch,
+    RoundLoss, SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS, MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,7 +275,9 @@ impl Bbr3 {
         let delivery_rate = if window_elapsed >= self.rate_window {
             let rate =
                 (self.rate_window_acked as f64 / window_elapsed.as_secs_f64()).max(0.0) as u64;
-            let rate = self.flights.confirm(rate, 0.0);
+            let confirmed = self.flights.confirm(rate, 0.0);
+            let matters = !self.full_bw_reached || has_any_queue(self.min_rtt, self.rtt);
+            let rate = if matters { confirmed } else { rate };
             self.rate_window_acked = 0;
             self.delivered_time = now;
             self.path_cycle.bandwidth = self.path_cycle.bandwidth.max(rate);
@@ -645,6 +647,9 @@ impl CongestionController for Bbr3 {
         self.startup_pacing_floor =
             Self::startup_pacing_rate(self.cwnd, self.rtt, self.pacing_gain);
         self.pacing_rate = self.startup_pacing_floor;
+        // The path may have changed meanwhile, so its next round trip counts as the shortest one (RFC 9002, section 5.2).
+        self.expired_min_rtt = None;
+        self.min_rtt_assumed = true;
         self.cwnd_gain = 2.0;
         self.packet_conservation = false;
     }

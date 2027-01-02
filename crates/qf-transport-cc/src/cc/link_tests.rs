@@ -586,3 +586,21 @@ fn model_based_controllers_return_to_full_speed_after_an_outage() {
         }
     }
 }
+
+/// A device that changes from one network to another has no connection for a moment and a longer way afterwards. The round
+/// trip from before then halved the window: 10 to 50% of the path for many seconds.
+#[test]
+fn model_based_controllers_use_a_longer_path_after_an_outage() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for detour in [20, 50, 100] {
+            let detour = Duration::from_millis(detour);
+            let before = Phase { seconds: 5.0, ..steady(20.0, 0.0) };
+            let outage = Phase { seconds: 4.0, ..steady(20.0, 100.0) };
+            let search = Phase { seconds: 2.0, restart: true, detour, ..steady(20.0, 0.0) };
+            let after = Phase { seconds: 2.0, detour, ..steady(20.0, 0.0) };
+            let path = Link { settle: 0.0, ..link(50, 100.0, 4) };
+            let outcome = path.run(algorithm, &[before, outage, search, after])[3];
+            assert!(outcome.used > 0.9, "{algorithm:?}, {detour:?} more: {outcome:?}");
+        }
+    }
+}
