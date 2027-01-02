@@ -1797,7 +1797,7 @@ fn full_retained_entry_ledger_preserves_new_stream_until_ack_frees_capacity() {
     assert_eq!(pair.client.stats.stream_sent_bytes, 0);
 
     pair.client.lose_stream_transmission_packet(0);
-    pair.client.acknowledge_late_stream_packets(&[(0, 0)]);
+    pair.client.acknowledge_late_stream_packets(&[(0, 1)]);
     let (length, _) = pair.client.send(&mut packet).expect("entry capacity restored");
     pair.server.recv(&mut packet[..length], &pair.recv_info).expect("peer opens new stream");
     let mut received = [0; 32];

@@ -2251,8 +2251,9 @@ The transport accepts RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset-11)
 | Packet threshold | 3 |
 | Time threshold | 9/8 of the larger of smoothed and latest RTT, at least 1 ms |
 | Default maximum ACK delay | 25 ms |
-| RTT before the first sample | 333 ms in the crate; `transport.initial_rtt_ms` sets it (default 100) |
+| RTT before the first sample | `transport.initial_rtt_ms`, default 100, with half of it as variation |
 | PTO backoff exponent limit | 16; 3 for circuits with more than one hop |
+| Probe after a timeout | Two packets, the first with the oldest data that has no ACK |
 | Persistent congestion multiplier | 3 |
 | Retained sent packets per space | 16,384 packets or 64 MiB, oldest evicted first |
 

@@ -613,8 +613,10 @@ impl Connection {
                             let ack_delay = Duration::from_micros(ack_delay_us);
                             // Late ACKs retire stream transmissions whose packet was
                             // previously declared lost (spurious-loss accounting).
-                            self.acknowledge_late_stream_packets(&ranges);
                             let space = recovery::PacketSpace::from_index(space_idx);
+                            if space == recovery::PacketSpace::Application {
+                                self.acknowledge_late_stream_packets(&ranges);
+                            }
                             let now = self.clock.now();
                             let outcome = self.recovery.on_ack_received(
                                 space,

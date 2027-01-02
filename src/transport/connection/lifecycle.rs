@@ -173,9 +173,7 @@ impl Connection {
             &environment,
             &self.clock,
         );
-        if self.config.initial_rtt_ms != 100 {
-            recovery.set_initial_rtt(Duration::from_millis(self.config.initial_rtt_ms));
-        }
+        recovery.set_initial_rtt(Duration::from_millis(self.config.initial_rtt_ms));
         self.recovery = recovery;
         // The replacement recovery carries a fresh congestion controller without
         // the FEC send/loss callbacks installed at construction; without this
@@ -356,9 +354,7 @@ impl Connection {
         // Inherit strike register from config (server-side 0-RTT anti-replay).
         conn.strike_register = conn.config.strike_register.clone();
         // Apply configured initial RTT estimate before the first real measurement.
-        if conn.config.initial_rtt_ms != 100 {
-            conn.recovery.set_initial_rtt(Duration::from_millis(conn.config.initial_rtt_ms));
-        }
+        conn.recovery.set_initial_rtt(Duration::from_millis(conn.config.initial_rtt_ms));
         conn.install_recovery_fec_callbacks();
         conn.refresh_path_count();
         Ok(conn)
@@ -771,6 +767,18 @@ impl Connection {
         )
     }
 
+    /// Let a probe carry what has waited longest for its ACK (RFC 9002, section 6.2.4). A bare PING would only find out that
+    /// it is missing, and the data would follow another round trip later. If the first copy arrives after all, its ACK
+    /// retires both.
+    fn resend_oldest_data(&mut self) {
+        if let Some(number) = self.stream_transmission_by_pn.keys().min().copied() {
+            self.lose_stream_transmission_packet(number);
+        }
+        if let Some(number) = self.sent_control.keys().min().copied() {
+            self.restore_lost_control_frames(number);
+        }
+    }
+
     /// Queue what a lost packet carried. A limit returns with its present value, because an old
     /// one would be a promise that is long outdated.
     pub(super) fn restore_lost_control_frames(&mut self, packet_number: u64) {
@@ -866,12 +874,14 @@ impl Connection {
         }
     }
 
+    /// Retire what a packet carried that was taken for lost and arrived after all. `ranges` are half-open like those of
+    /// every ACK: the packet at their end is the first one that is missing.
     pub(super) fn acknowledge_late_stream_packets(&mut self, ranges: &[(u64, u64)]) {
         let mut transmission_ids = Vec::new();
-        for (start, end) in ranges {
+        for (start, end) in ranges.iter().filter(|(start, end)| start < end) {
             transmission_ids.extend(
                 self.lost_stream_transmission_by_pn
-                    .range(*start..=*end)
+                    .range(*start..*end)
                     .flat_map(|(_, transmission_ids)| transmission_ids.iter().copied()),
             );
         }
@@ -950,10 +960,14 @@ impl Connection {
         }
         // PTO probes: handshake spaces requeue their retained CRYPTO (the
         // flight loop re-emits it or sends a PING-only probe), the app space
-        // gets a PING in the 1-RTT assembly.
+        // gets a PING in the 1-RTT assembly, together with its oldest data.
         for space in outcome.probe_spaces {
             match space {
-                recovery::PacketSpace::Application => {}
+                recovery::PacketSpace::Application => {
+                    self.resend_oldest_data();
+                    // Two packets, so that one more loss does not double the wait again.
+                    self.pending_probe_spaces.push_back(space);
+                }
                 recovery::PacketSpace::Initial | recovery::PacketSpace::Handshake => {
                     self.requeue_all_crypto(space);
                 }
@@ -1048,7 +1062,13 @@ impl Connection {
         if space == recovery::PacketSpace::Application {
             self.fec_acked_packets = self.fec_acked_packets.saturating_add(acked_packet_count);
         }
-        if space == recovery::PacketSpace::Handshake && !outcome.newly_acked.is_empty() {
+        // An ACK of a mere probe says nothing about Finished. Without the keys it could never be sent again, and both ends
+        // would wait for each other for good.
+        if space == recovery::PacketSpace::Handshake
+            && !outcome.crypto_acked.is_empty()
+            && !self.recovery.has_unacked_crypto(space)
+            && self.tls_handshake_complete()
+        {
             self.confirm_client_handshake();
         }
         if let Some(evidence) = outcome.persistent_congestion_evidence {

@@ -191,55 +191,12 @@ fn test_tls_connection_pair_with(
     optimization_manager: Arc<OptimizationManager>,
     wait: impl Fn(std::time::Duration),
 ) -> (QuicFuscateConnection, QuicFuscateConnection) {
-    let client_addr = "127.0.0.1:29101".parse().unwrap();
-    let server_addr = "127.0.0.1:29102".parse().unwrap();
-    let client_scid = b"core-client-scid";
-    let server_scid = b"core-server-scid";
-    let mut client_config =
-        crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION)
-            .expect("client transport config");
-    client_config.verify_peer = false;
-    let mut server_config =
-        crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION)
-            .expect("server transport config");
-    server_config.verify_peer = false;
-
-    let mut client_transport = crate::transport::Connection::new_client(
-        client_scid,
-        client_addr,
-        server_addr,
-        client_config,
-    )
-    .expect("client transport");
-    client_transport.set_initial_dcid(crate::transport::ConnectionId::from_ref(server_scid));
-    let mut server_transport = crate::transport::packet::accept(
-        server_scid,
-        Some(server_scid),
-        server_addr,
-        client_addr,
-        &mut server_config,
-    )
-    .expect("accept server transport");
-    server_transport.set_destination_cid(crate::transport::ConnectionId::from_ref(client_scid));
-
-    let mut client = wrap_test_connection_in_pool(
-        client_transport,
-        client_addr,
-        server_addr,
-        client_stealth,
-        Arc::clone(&optimization_manager),
-    );
-    let mut server = wrap_test_connection_in_pool(
-        server_transport,
-        server_addr,
-        client_addr,
-        server_stealth,
-        optimization_manager,
-    );
+    let (mut client, mut server) =
+        fresh_connection_pair(client_stealth, server_stealth, optimization_manager);
     let client_to_server =
-        crate::transport::RecvInfo { from: client_addr, to: server_addr, ecn: None };
+        crate::transport::RecvInfo { from: client.local_addr, to: server.local_addr, ecn: None };
     let server_to_client =
-        crate::transport::RecvInfo { from: server_addr, to: client_addr, ecn: None };
+        crate::transport::RecvInfo { from: server.local_addr, to: client.local_addr, ecn: None };
     let mut packet = [0u8; 2048];
     for _ in 0..64 {
         let mut progressed = false;
@@ -273,6 +230,60 @@ fn test_tls_connection_pair_with(
         }
     }
     panic!("real QUIC/TLS handshake did not complete within the bounded packet pump");
+}
+
+/// Both ends before the first packet.
+fn fresh_connection_pair(
+    client_stealth: StealthConfig,
+    server_stealth: StealthConfig,
+    optimization_manager: Arc<OptimizationManager>,
+) -> (QuicFuscateConnection, QuicFuscateConnection) {
+    let client_addr = "127.0.0.1:29101".parse().unwrap();
+    let server_addr = "127.0.0.1:29102".parse().unwrap();
+    let client_scid = b"core-client-scid";
+    let server_scid = b"core-server-scid";
+    let mut client_config =
+        crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION)
+            .expect("client transport config");
+    client_config.verify_peer = false;
+    let mut server_config =
+        crate::transport::Config::new_with_version(crate::transport::PROTOCOL_VERSION)
+            .expect("server transport config");
+    server_config.verify_peer = false;
+
+    let mut client_transport = crate::transport::Connection::new_client(
+        client_scid,
+        client_addr,
+        server_addr,
+        client_config,
+    )
+    .expect("client transport");
+    client_transport.set_initial_dcid(crate::transport::ConnectionId::from_ref(server_scid));
+    let mut server_transport = crate::transport::packet::accept(
+        server_scid,
+        Some(server_scid),
+        server_addr,
+        client_addr,
+        &mut server_config,
+    )
+    .expect("accept server transport");
+    server_transport.set_destination_cid(crate::transport::ConnectionId::from_ref(client_scid));
+
+    let client = wrap_test_connection_in_pool(
+        client_transport,
+        client_addr,
+        server_addr,
+        client_stealth,
+        Arc::clone(&optimization_manager),
+    );
+    let server = wrap_test_connection_in_pool(
+        server_transport,
+        server_addr,
+        client_addr,
+        server_stealth,
+        optimization_manager,
+    );
+    (client, server)
 }
 
 #[test]
@@ -2744,3 +2755,86 @@ mod forged;
 mod idle;
 mod in_quic_fec;
 mod shared_pool;
+
+/// Time until a client has its tunnel, over a path that takes 50 ms each way and loses `loss` of the packets. Nothing waits
+/// for a real clock.
+fn login_time(loss: f64, seed: u64) -> Duration {
+    use rand::{Rng, SeedableRng};
+    const DELAY: Duration = Duration::from_millis(50);
+    const LIMIT: Duration = Duration::from_secs(60);
+    let time = crate::time_source::test_support::ManualTimeSource::new(
+        std::time::Instant::now(),
+        std::time::SystemTime::now(),
+    );
+    let _guard = crate::time_source::install_for_test(time.clone());
+    let stealth = StealthConfig::default;
+    let (client, server) = fresh_connection_pair(stealth(), stealth(), test_packet_pool());
+    let mut ends = [client, server];
+    for end in &mut ends {
+        end.conn.enable_datagrams(256, 256);
+        end.set_masque_datagram_cb(Arc::new(std::sync::Mutex::new(Box::new(|_: &[u8]| {}))));
+    }
+    let mut dice = rand::rngs::StdRng::seed_from_u64(seed);
+    let mut wire: Vec<(std::time::Instant, usize, Vec<u8>)> = Vec::new();
+    let start = ends[0].clock.now();
+    let mut buffer = [0u8; 2048];
+    let mut asked = false;
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        assert!(rounds < 100_000, "the simulation makes no progress");
+        let now = ends[0].clock.now();
+        if now - start > LIMIT {
+            return LIMIT;
+        }
+        while let Some(index) = wire.iter().position(|(at, ..)| *at <= now) {
+            let (_, to, mut packet) = wire.remove(index);
+            let (from, local) = (ends[1 - to].local_addr, ends[to].local_addr);
+            let _ = ends[to].recv_on_path_mut(&mut packet, from, local);
+        }
+        if ends[0].conn.is_established() {
+            if !asked {
+                ends[0].ensure_http3_initialized().expect("HTTP/3");
+                ends[0].ensure_masque_tunnel().expect("CONNECT-IP");
+                asked = true;
+            }
+            ends[0].poll_http3().expect("client poll");
+            if ends[0].masque_tunnel_established() {
+                return now - start;
+            }
+        }
+        if ends[1].conn.is_established() {
+            ends[1].ensure_http3_initialized().expect("HTTP/3");
+            ends[1].poll_http3().expect("server poll");
+            ends[1].accept_peer_masque_tunnel().expect("response");
+        }
+        for (from, end) in ends.iter_mut().enumerate() {
+            let mut sent = 0;
+            while let Ok(length @ 1..) = end.send(&mut buffer) {
+                sent += 1;
+                assert!(sent < 200, "endless sending of {from}");
+                if !dice.random_bool(loss) {
+                    wire.push((now + DELAY, 1 - from, buffer[..length].to_vec()));
+                }
+            }
+        }
+        let next = wire
+            .iter()
+            .map(|(at, ..)| *at)
+            .chain(ends.iter().filter_map(|end| end.next_send_deadline()))
+            .min();
+        let wait = next.map_or(Duration::from_millis(1), |at| at.saturating_duration_since(now));
+        time.advance(wait.clamp(Duration::from_millis(1), Duration::from_millis(20)));
+    }
+}
+
+/// Every eighth login once waited for ever on such a path. An ACK of a mere probe made the client drop the keys that Finished
+/// needed, and the first missing packet of an ACK counted as received, so what it carried was not sent a third time.
+#[test]
+fn a_login_survives_lost_packets() {
+    let mut times: Vec<_> = (0..60).map(|seed| login_time(0.1, seed)).collect();
+    times.sort();
+    assert!(times[59] < Duration::from_secs(60), "{times:?}");
+    assert!(times[30] < Duration::from_millis(900), "{times:?}");
+    assert!(times[54] < Duration::from_secs(3), "{times:?}");
+}

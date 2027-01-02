@@ -647,9 +647,7 @@ impl Connection {
             &self.environment,
             &self.clock,
         );
-        if self.config.initial_rtt_ms != 100 {
-            self.recovery.set_initial_rtt(Duration::from_millis(self.config.initial_rtt_ms));
-        }
+        self.recovery.set_initial_rtt(Duration::from_millis(self.config.initial_rtt_ms));
         self.install_recovery_fec_callbacks();
         self.crypto = Arc::new(parking_lot::RwLock::new(packet::CryptoContext::default()));
         self.crypto_1rtt.store(None);

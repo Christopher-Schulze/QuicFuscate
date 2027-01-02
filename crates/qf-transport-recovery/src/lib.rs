@@ -694,6 +694,8 @@ impl Recovery {
     /// Override the initial RTT estimate used before real measurements arrive.
     pub fn set_initial_rtt(&mut self, rtt: Duration) {
         self.rtt = rtt;
+        // RFC 9002, section 5.3.
+        self.rtt_var = rtt / 2;
         self.cc.assume_rtt(rtt, self.clock.now());
     }
 
@@ -1502,6 +1504,11 @@ impl Recovery {
             space, largest_in_frame, outcome.newly_acked.len(), outcome.lost.len(), self.bytes_in_flight, self.cwnd);
         self.lost_scratch = lost;
         outcome
+    }
+
+    /// Whether a packet with CRYPTO data still waits for its ACK.
+    pub fn has_unacked_crypto(&self, space: PacketSpace) -> bool {
+        self.spaces[space.index()].sent.iter().any(|packet| packet.crypto_range.is_some())
     }
 
     /// Earliest loss/PTO deadline across all spaces (RFC 9002 sec. 6.1.2, sec. 6.2.1).

@@ -264,6 +264,39 @@ fn late_ack_of_pre_split_packet_retires_every_retransmission_segment() {
 }
 
 #[test]
+fn an_ack_that_ends_before_a_lost_packet_does_not_retire_it() {
+    let mut pair = bench_paired_1rtt_connections();
+    pair.client.pmtu = pmtu_state(false, PmtuPolicy::default());
+    pair.client.stream_send(0, b"lost twice", false).unwrap();
+    let mut packet = [0u8; 1500];
+    for _ in 0..3 {
+        let number = pair.client.next_send_pn_by_space[2];
+        pair.client.send(&mut packet).unwrap();
+        pair.client.lose_stream_transmission_packet(number);
+        // Ranges are half-open: the packets before and behind this one arrived.
+        pair.client.acknowledge_late_stream_packets(&[(number, number), (number + 1, number + 9)]);
+        assert_eq!(pair.client.stream_transmissions.len(), 1, "packet {number}");
+        assert_eq!(pair.client.stream_retransmit_queue.len(), 1, "packet {number}");
+    }
+}
+
+#[test]
+fn a_probe_carries_the_oldest_data_that_waits_for_its_ack() {
+    let mut pair = bench_paired_1rtt_connections();
+    pair.client.pmtu = pmtu_state(false, PmtuPolicy::default());
+    pair.client.stream_send(0, b"request", true).unwrap();
+    let mut packet = [0u8; 1500];
+    while pair.client.send(&mut packet).is_ok() {}
+    let deadline = pair.client.recovery_deadline().expect("a probe timeout");
+    pair.client.on_recovery_timeout(deadline);
+    let (length, _) = pair.client.send(&mut packet).expect("probe");
+    pair.server.recv(&mut packet[..length], &pair.recv_info).expect("the probe arrives");
+    let mut received = [0; 32];
+    let (read, fin) = pair.server.stream_recv(0, &mut received).expect("data in the probe");
+    assert_eq!((&received[..read], fin), (&b"request"[..], true));
+}
+
+#[test]
 fn late_ack_of_lost_copy_retires_active_retransmission_exactly_once() {
     let mut pair = bench_paired_1rtt_connections();
     pair.client.pmtu = pmtu_state(false, PmtuPolicy::default());
@@ -878,13 +911,17 @@ fn pto_probe_bypasses_congestion_gate_and_emits_ack_eliciting_packet() {
     pair.client.on_recovery_timeout(Instant::now());
     let tracked_before =
         pair.client.recovery.tracked_sent_pns(recovery::PacketSpace::Application).len();
-    let (probe_len, probe_info) = pair.client.send(&mut packet).expect("probe must emit");
-    assert!(probe_len > 0);
-    assert!(probe_info.congestion_controlled); // probes count as in flight (sec. 7.5)
+    // Two packets (sec. 6.2.4), and then the gate is closed again.
+    for _ in 0..2 {
+        let (probe_len, probe_info) = pair.client.send(&mut packet).expect("probe must emit");
+        assert!(probe_len > 0);
+        assert!(probe_info.congestion_controlled); // probes count as in flight (sec. 7.5)
+    }
+    assert_eq!(pair.client.send(&mut packet).unwrap_err(), crate::error::ConnectionError::Done);
     assert!(!pair.client.pending_probe_spaces.contains(&recovery::PacketSpace::Application));
     let tracked_after =
         pair.client.recovery.tracked_sent_pns(recovery::PacketSpace::Application).len();
-    assert_eq!(tracked_after, tracked_before + 1);
+    assert_eq!(tracked_after, tracked_before + 2);
 }
 
 #[test]
