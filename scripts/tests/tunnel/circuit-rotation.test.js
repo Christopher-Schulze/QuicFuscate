@@ -30,13 +30,14 @@ test("four changes of the circuit keep the tunnel open and leave nothing behind"
   // One request every 20 ms over all changes. Each exit answers on the same address.
   const { loss, sent } = await client.pingUntil(EXIT.v4, engine, 0.02);
   expect(await engine.waitForExit(30_000)).toBe(0);
-  const changes = [...engine.output.matchAll(/^change \d+ ms=(\d+) standby=(\w+) files=(\d+) threads=(\d+)/gm)].map(([, ...values]) => values);
+  const changes = [...engine.output.matchAll(/^change \d+ ms=(\d+) standby=(\w+) files=(\d+) threads=(\d+) kib=\d+ kernel=(\d+)/gm)].map(([, ...values]) => values);
   console.log(`${Math.round(loss * sent)} of ${sent} requests lost, changes took ${changes.map(([ms]) => ms).join(" ")} ms`);
   console.log(engine.output.match(/^(?:connected|change) .*/gm)?.join("\n"));
   // About 65 ms per change, most of it on an old circuit whose answers nobody reads any more.
   expect(loss * sent).toBeLessThan(CHANGES * 10);
   expect(changes.map(([, standby]) => standby)).toEqual(Array(CHANGES).fill("true"));
   for (const column of [2, 3]) expect(Number(changes.at(-1)?.[column])).toBeLessThanOrEqual(Number(changes[1][column]));
+  for (const [, , , threads, kernel] of changes) expect(Number(kernel)).toBeLessThanOrEqual(Number(threads));
   expect(await client.hasTunnel()).toBe(false);
   expect(await client.hostState()).toEqual(before);
 }), 120_000);

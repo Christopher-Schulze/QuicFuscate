@@ -215,7 +215,8 @@ fn connect_repeatedly(
     Ok(())
 }
 
-/// Open files, threads and resident memory of this process, and how many threads have which name.
+/// Open files, own threads and resident memory of this process, and how many threads have which name. The kernel lists its
+/// helpers for io_uring here too. It starts and ends them as it likes, at most one for each thread that uses a ring.
 fn held_resources() -> std::io::Result<String> {
     let files = std::fs::read_dir("/proc/self/fd")?.count();
     let mut names = std::collections::BTreeMap::<String, usize>::new();
@@ -225,11 +226,15 @@ fn held_resources() -> std::io::Result<String> {
             *names.entry(name.trim().to_string()).or_default() += 1;
         }
     }
-    let threads: usize = names.values().sum();
+    let (kernel, own): (Vec<_>, Vec<_>) =
+        names.iter().partition(|(name, _)| name.starts_with("iou-wrk-"));
+    let count =
+        |threads: Vec<(&String, &usize)>| -> usize { threads.iter().map(|(_, n)| **n).sum() };
+    let (kernel, threads) = (count(kernel), count(own));
     let status = std::fs::read_to_string("/proc/self/status")?;
     let resident = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).unwrap_or_default();
     let resident = resident.trim().trim_end_matches(" kB");
-    Ok(format!("files={files} threads={threads} kib={resident} {names:?}"))
+    Ok(format!("files={files} threads={threads} kib={resident} kernel={kernel} {names:?}"))
 }
 
 /// Connects with the configuration file `QF_E2E_CONFIG` and changes as often as asked between its two circuits, as the
