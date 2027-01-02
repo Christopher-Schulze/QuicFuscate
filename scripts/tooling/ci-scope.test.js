@@ -208,5 +208,5 @@ test("compares with a commit the shallow checkout does not have yet", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  // More than thirty git processes, on a computer that may be busy with other projects.
-}, 30_000);
+  // More than thirty git processes, on a computer that may be busy with other projects. The limit only ends a hanging one.
+}, 120_000);
