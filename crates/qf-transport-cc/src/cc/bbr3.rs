@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use super::{
     configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, has_any_queue,
-    rate_window, rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch,
-    RoundLoss, SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS, MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
+    rate_window, rtt_has_grown, AckAggregation, CongestionController, PathChangeEvent,
+    PathChangeKind, QueueWatch, RoundLoss, SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS,
+    MIN_RATE_WINDOW, UNDENIABLE_QUEUE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +125,7 @@ pub struct Bbr3 {
     cycle_stamp: Instant,
     ack_epoch_acked: usize,
     extra_acked: usize,
+    aggregation: AckAggregation,
     epoch_start: bool,
     idle_restart: bool,
     probe_rtt_min_stamp: Instant,
@@ -222,6 +224,7 @@ impl Bbr3 {
             cycle_stamp: now,
             ack_epoch_acked: 0,
             extra_acked: 0,
+            aggregation: AckAggregation::new(now),
             epoch_start: false,
             idle_restart: false,
             probe_rtt_min_stamp: now,
@@ -296,6 +299,7 @@ impl Bbr3 {
             self.ack_epoch_acked = 0;
         }
         self.ack_epoch_acked += acked_bytes;
+        self.aggregation.on_acked(acked_bytes, self.btlbw, self.model_rtt(), now);
 
         if delivery_rate > self.btlbw {
             self.btlbw = delivery_rate;
@@ -426,9 +430,10 @@ impl Bbr3 {
         // Update cwnd
         self.extra_acked = self.ack_epoch_acked.saturating_sub(self.cwnd);
         let burst_boost = ((self.extra_acked / self.mss).min(4)) * self.mss;
-        let mut target_cwnd = (self.cwnd_gain * self.btlbw as f64 * self.model_rtt().as_secs_f64())
-            as usize
-            + burst_boost;
+        let bdp = self.btlbw as f64 * self.model_rtt().as_secs_f64();
+        let mut target_cwnd =
+            self.aggregation.widen((self.cwnd_gain * bdp) as usize, bdp as usize, self.mss)
+                + burst_boost;
         // After persistent congestion the window first has to grow back.
         if self.min_cwnd >= self.restored_min_cwnd {
             target_cwnd += ACK_ROOM_PACKETS * self.mss;
@@ -638,6 +643,7 @@ impl CongestionController for Bbr3 {
         self.btlbw = 0;
         self.path_cycle = PathCycle::default();
         self.round_loss = RoundLoss::default();
+        self.aggregation.reset();
         self.full_bw = 0;
         self.full_bw_reached = false;
         self.full_bw_count = 0;
@@ -660,6 +666,7 @@ impl CongestionController for Bbr3 {
         self.restored_min_cwnd = self.min_cwnd;
         self.ack_epoch_acked = 0;
         self.extra_acked = 0;
+        self.aggregation.reset();
         self.epoch_start = false;
         self.idle_restart = false;
         self.probe_rtt_done_stamp = None;

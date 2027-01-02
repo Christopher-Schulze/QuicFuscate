@@ -90,6 +90,23 @@ test.each(["bbr2", "bbr3"])("%s keeps its speed on a link that loses every seven
   await flood.waitForExit(10_000);
 }), 60_000);
 
+// A radio link delivers in time slots. Between two of them no acknowledgement arrives, and the sender once stood still.
+test.each(["bbr2", "bbr3"])("%s keeps sending while the acknowledgements wait for their time slot", (algorithm) => withNetwork(async (net) => {
+  const args = ["--cc-algorithm", algorithm];
+  const { server, client, gateways } = await net.standard();
+  for (const node of [client, server]) await node.run(["sysctl", "-w", "net.ipv4.tcp_congestion_control=cubic"]);
+  const vpn = await net.startServer(server, { args });
+  await server.run(["tc", "qdisc", "replace", "dev", gateways[0], "root", "netem", "delay", "5ms", "limit", "9000", "slot", "40ms", "40ms"]);
+  await client.impair("delay", "5ms", "rate", "150mbit", "limit", "3000");
+  await net.connect(vpn, client, { args });
+  await server.serve([SERVER]);
+  const rates = [];
+  for (let run = 0; run < 3; run += 1) rates.push(64 / (await client.tcp(SERVER, 8_000_000, 60_000)).seconds);
+  console.log(`${algorithm}: ${rates.map((rate) => rate.toFixed(1)).join(" ")} Mbit/s with slots of 40 ms`);
+  // 8 to 9 before, about 29 now.
+  expect(Math.max(...rates)).toBeGreaterThan(18);
+}), 90_000);
+
 test("stays usable on a bad mobile path", () => withNetwork(async (net) => {
   const { client } = await net.tunnel();
   await client.impair("delay", "100ms", "10ms", "25%", "loss", "5%", "rate", "10mbit");

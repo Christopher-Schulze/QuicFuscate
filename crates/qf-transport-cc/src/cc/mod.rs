@@ -103,6 +103,65 @@ const UNDENIABLE_QUEUE: Duration = Duration::from_millis(30);
 /// lowers the bandwidth estimate within two cycles, and its queue is gone by then.
 const QUEUED_CYCLES: u32 = 4;
 
+/// Measures how much more than the bandwidth a clump of acknowledgements brings at once. A radio link holds them back and
+/// then delivers all of them. Until the next clump nothing is acknowledged, so that much more has to be on its way
+/// (`extra_acked` of the BBR draft).
+#[derive(Debug, Clone, Copy)]
+struct AckAggregation {
+    since: Instant,
+    acked: u64,
+    /// The most in this period and in the two before.
+    most: [u64; 3],
+    period_began: Instant,
+}
+
+impl AckAggregation {
+    /// Clumps of a longer time are an outage and no aggregation.
+    const LONGEST: Duration = Duration::from_millis(100);
+
+    fn new(now: Instant) -> Self {
+        Self { since: now, acked: 0, most: [0; 3], period_began: now }
+    }
+
+    fn on_acked(&mut self, bytes: usize, bandwidth: u64, round_trip: Duration, now: Instant) {
+        let expected = bandwidth as f64 * now.saturating_duration_since(self.since).as_secs_f64();
+        if self.acked as f64 <= expected {
+            self.since = now;
+            self.acked = 0;
+        }
+        self.acked += bytes as u64;
+        let expected = bandwidth as f64 * now.saturating_duration_since(self.since).as_secs_f64();
+        let limit = bandwidth as f64 * Self::LONGEST.as_secs_f64();
+        let extra = (self.acked as f64 - expected).min(limit).max(0.0) as u64;
+        if now.saturating_duration_since(self.period_began) > (round_trip * 5).max(Self::LONGEST) {
+            self.most = [0, self.most[0], self.most[1]];
+            self.period_began = now;
+        }
+        self.most[0] = self.most[0].max(extra);
+    }
+
+    /// Window that keeps the path busy between two clumps, given the bandwidth-delay product and the window so far. That one
+    /// has room for more than one round trip, which already covers short clumps. What a single ACK frame brings at once has its
+    /// own room, [`ACK_ROOM_PACKETS`].
+    fn widen(&self, window: usize, bdp: usize, mss: usize) -> usize {
+        // A single train of packets is no property of the path, so a second one has to confirm it. That one may be smaller,
+        // because the clumps grow with the speed.
+        let [.., second, largest] = {
+            let mut sorted = self.most;
+            sorted.sort_unstable();
+            sorted
+        };
+        let extra = largest.min(4 * second) as usize;
+        window.max(bdp + extra.saturating_sub(ACK_ROOM_PACKETS * mss))
+    }
+
+    /// The path may be another one now.
+    fn reset(&mut self) {
+        self.most = [0; 3];
+        self.acked = 0;
+    }
+}
+
 /// Whether packets wait on the path at all. Without a queue a bandwidth estimate that is a little too high does no harm. It
 /// keeps the sender ahead of its acknowledgements: on a fast link with 1% loss BBR3 is an eighth faster with it.
 pub(crate) fn has_any_queue(min_rtt: Duration, rtt: Duration) -> bool {

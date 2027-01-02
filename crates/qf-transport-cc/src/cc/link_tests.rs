@@ -604,3 +604,28 @@ fn model_based_controllers_use_a_longer_path_after_an_outage() {
         }
     }
 }
+
+/// A radio link holds acknowledgements back and delivers them together. The window only reached for two round trips, so the
+/// sender stood still until the next clump: 5% of 400 Mbit/s with 20 ms. Slow links must not get a longer queue for that.
+#[test]
+fn model_based_controllers_keep_sending_between_clumps_of_acknowledgements() {
+    for algorithm in [Algorithm::Bbr2, Algorithm::Bbr3] {
+        for (rate, round_trip, clump, most_queued) in [
+            (50.0, 20, 20, 5.0),
+            (50.0, 20, 40, 5.0),
+            (100.0, 10, 20, 5.0),
+            (200.0, 10, 20, 5.0),
+            (400.0, 10, 20, 5.0),
+            (400.0, 10, 40, 5.0),
+            (5.0, 20, 10, 42.0),
+            (20.0, 40, 20, 20.0),
+        ] {
+            let path = Link { clump: Duration::from_millis(clump), ..link(round_trip, 200.0, 8) };
+            let outcome = path.run(algorithm, &[steady(rate, 0.0)])[0];
+            let place =
+                format!("{algorithm:?}, {rate} Mbit/s, {round_trip} ms, clumps of {clump} ms");
+            assert!(outcome.used > 0.88, "{place}: {outcome:?}");
+            assert!(outcome.queue_ms < most_queued, "{place}: {outcome:?}");
+        }
+    }
+}

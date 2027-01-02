@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use super::{
     configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, has_any_queue,
-    rate_window, rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch,
-    RoundLoss, SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS, MIN_RATE_WINDOW,
+    rate_window, rtt_has_grown, AckAggregation, CongestionController, PathChangeEvent,
+    PathChangeKind, QueueWatch, RoundLoss, SendUse, ACK_ROOM_PACKETS, LOSS_SAMPLE_PACKETS,
+    MIN_RATE_WINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -207,6 +208,7 @@ pub struct Bbr2 {
     idle_restart: bool,
     ack_epoch_acked: usize,
     extra_acked: usize,
+    aggregation: AckAggregation,
     // FEC callbacks
     fec_on_sent: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
     fec_on_lost: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
@@ -302,6 +304,7 @@ impl Bbr2 {
             idle_restart: false,
             ack_epoch_acked: 0,
             extra_acked: 0,
+            aggregation: AckAggregation::new(now),
             fec_on_sent: None,
             fec_on_lost: None,
         }
@@ -345,7 +348,10 @@ impl Bbr2 {
         let ack_room =
             if self.window_floor < self.restored_floor { 0 } else { ACK_ROOM_PACKETS * self.mss };
         let room = self.extra_acked.min(self.mss * 4) + ack_room;
-        max((bdp as f64 * self.cwnd_gain) as usize + room, self.min_pipe_cwnd())
+        max(
+            self.aggregation.widen((bdp as f64 * self.cwnd_gain) as usize, bdp, self.mss) + room,
+            self.min_pipe_cwnd(),
+        )
     }
 
     /// Current loss rate [0.0, 1.0].
@@ -668,6 +674,7 @@ impl Bbr2 {
 
         // Track ack epoch
         self.ack_epoch_acked += acked_bytes;
+        self.aggregation.on_acked(acked_bytes, self.max_bw, self.model_rtt(), now);
 
         // Idle restart detection
         if self.bytes_in_flight == 0 {
@@ -836,6 +843,7 @@ impl CongestionController for Bbr2 {
         self.window_floor = self.min_pipe_cwnd();
         self.ack_epoch_acked = 0;
         self.extra_acked = 0;
+        self.aggregation.reset();
         self.sent_since_restart = 0;
         self.startup_pacing_floor =
             Self::startup_pacing_rate(self.cwnd, self.rtt, self.pacing_gain);
@@ -849,6 +857,7 @@ impl CongestionController for Bbr2 {
         self.cwnd = event.congestion_window.max(self.mss * 2);
         self.ack_epoch_acked = 0;
         self.extra_acked = 0;
+        self.aggregation.reset();
         self.idle_restart = false;
         self.probe_rtt_done_stamp = None;
         self.prior_cwnd = event.probe_target.max(self.cwnd);
