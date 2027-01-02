@@ -47,6 +47,7 @@ use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 
+use crate::implementations::service_shutdown::ServiceShutdown;
 use crate::interface::{TunConfig, TunInterface};
 use crate::optimize::{MemoryPool, OptimizationManager};
 use crate::stealth::StealthRuntimeOwner;
@@ -106,6 +107,8 @@ pub struct ClientRuntime {
     loss_watchdog: Option<LossWatchdogRegistration>,
     /// Fully authenticated replacement kept live without TUN ownership.
     standby_transport: Option<StandbyClientTransport>,
+    /// Ends a dial from another thread.
+    dial_stop: Arc<ServiceShutdown>,
 }
 
 /// Client subsystem handles (initialized during start).
@@ -260,7 +263,13 @@ impl ClientRuntime {
             data_plane_fault: Arc::new(parking_lot::Mutex::new(None)),
             loss_watchdog: None,
             standby_transport: None,
+            dial_stop: Arc::new(ServiceShutdown::default()),
         })
+    }
+
+    /// Let this handle end the dials of the runtime.
+    pub(crate) fn stop_dials_with(&mut self, dial_stop: Arc<ServiceShutdown>) {
+        self.dial_stop = dial_stop;
     }
 
     /// Start the client runtime and initialize subsystems without opening TUN.
@@ -659,10 +668,24 @@ impl ClientRuntime {
                 self.clock.checked_deadline_after(Self::assignment_timeout(config)).ok_or_else(
                     || EngineError::Connection("client assignment deadline overflow".to_string()),
                 )?;
-            let assignment = runtime::block_on(
-                &runtime,
-                io_driver.negotiate_assignment(&shared_connection, &socket, generation, deadline),
-            )?;
+            let assignment = runtime::block_on(&runtime, async {
+                let negotiation = io_driver.negotiate_assignment(
+                    &shared_connection,
+                    &socket,
+                    generation,
+                    deadline,
+                );
+                tokio::pin!(negotiation);
+                tokio::select! {
+                    biased;
+                    () = self.dial_stop.requested() => {
+                        // It still tells the servers that the client goes.
+                        io_driver.shutdown();
+                        negotiation.await
+                    }
+                    assignment = &mut negotiation => assignment,
+                }
+            })?;
             let ingress = ClientTunnelIngress::new();
             let tunnel_stream_id = {
                 let mut connection_guard = shared_connection.lock();

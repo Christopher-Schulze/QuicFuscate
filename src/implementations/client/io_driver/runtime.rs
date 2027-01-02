@@ -475,8 +475,13 @@ impl IoDriver {
         deadline: Instant,
     ) -> Result<crate::control_plane::ClientAssignment, EngineError> {
         let mut send_buf = vec![0u8; 65_535];
-        let result =
-            self.receive_assignment(conn, socket, generation, deadline, &mut send_buf).await;
+        let result = tokio::select! {
+            biased;
+            () = self.shutdown.requested() => {
+                Err(EngineError::Connection("stopped before the login was complete".to_string()))
+            }
+            result = self.receive_assignment(conn, socket, generation, deadline, &mut send_buf) => result,
+        };
         let Err(original) = result else { return result };
         {
             let mut conn = conn.lock();

@@ -982,7 +982,11 @@ pub(super) fn client_startup_error_with_cleanup(
     )
 }
 
+/// Undo a start that did not get through. After a failure the network stays closed, as after a lost tunnel. Whoever asked
+/// for the end gets it back.
 async fn cleanup_client_startup_failure(
+    shutdown: &ServiceShutdown,
+    socket: &tokio::net::UdpSocket,
     conn: &mut QuicFuscateConnection,
     stealth_runtime: &Arc<StealthRuntimeOwner>,
     kill_switch: Option<&Arc<quicfuscate::implementations::client::KillSwitch>>,
@@ -993,8 +997,19 @@ async fn cleanup_client_startup_failure(
     if let Err(error) = conn.conn.close(true, 0, close_reason) {
         cleanup_errors.push(format!("QUIC close failed: {error:?}"));
     }
+    if conn.conn.is_established() {
+        // The server would keep the session and its address until the idle timeout.
+        let mut out = vec![0u8; 65_535];
+        if let Err(fault) = flush_connected_outgoing(socket, conn, &mut out, None).await {
+            info!("The server was not told about the end of the connection: {fault}");
+        }
+    }
     if let Some(kill_switch) = kill_switch {
-        if let Err(error) = kill_switch.on_vpn_disconnected() {
+        if shutdown.is_requested() {
+            if let Err(error) = kill_switch.disable() {
+                cleanup_errors.push(format!("kill switch cleanup on shutdown failed: {error}"));
+            }
+        } else if let Err(error) = kill_switch.on_vpn_disconnected() {
             cleanup_errors.push(format!("kill switch fail-closed cleanup failed: {error}"));
         }
     }

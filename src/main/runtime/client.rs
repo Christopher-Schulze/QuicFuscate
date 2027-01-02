@@ -49,10 +49,19 @@ async fn run_circuit_client(
             format!("invalid circuit configuration {}: {error}", config_path.display()),
         )
     })?;
-    engine
-        .start()
+    // The start and the dial change the host and block this task, so a signal has to reach them from another one.
+    let shutdown = listen_for_shutdown()?;
+    let dial_stop = engine.dial_stop();
+    tokio::spawn({
+        let shutdown = Arc::clone(&shutdown);
+        async move {
+            shutdown.requested().await;
+            dial_stop.request();
+        }
+    });
+    super::blocking_step(|| engine.start())
         .map_err(|error| std::io::Error::other(format!("circuit engine start failed: {error}")))?;
-    if let Err(error) = engine.connect() {
+    if let Err(error) = super::blocking_step(|| engine.connect()) {
         let cleanup = engine.stop().err();
         return Err(std::io::Error::other(match cleanup {
             Some(cleanup) => {
@@ -65,12 +74,10 @@ async fn run_circuit_client(
     info!("Circuit client connected from canonical engine configuration {}", config_path.display());
     let mut health_tick = interval(Duration::from_millis(250));
     health_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let shutdown_signal = wait_shutdown_signal();
-    tokio::pin!(shutdown_signal);
 
     let runtime_error = loop {
         tokio::select! {
-            _ = &mut shutdown_signal => break None,
+            () = shutdown.requested() => break None,
             _ = health_tick.tick() => {
                 match engine.service_connection_health() {
                     Ok(false) => {}
@@ -305,6 +312,10 @@ pub(super) async fn run_client(
     // Do not publish firewall state until all explicit client configuration, including
     // the CA trust root, has been accepted. Configuration failures must not strand a
     // connecting kill switch without entering the normal cleanup path.
+    // From here on the host's firewall, routes and DNS change, so a signal has to unwind them instead of ending the process.
+    let shutdown = listen_for_shutdown()?;
+    let shutdown_signal = shutdown.requested();
+    tokio::pin!(shutdown_signal);
     let kill_switch = if security.kill_switch {
         quicfuscate::implementations::client::KillSwitch::cleanup_stale_rules().map_err(
             |error| std::io::Error::other(format!("stale firewall cleanup failed: {error}")),
@@ -471,6 +482,8 @@ pub(super) async fn run_client(
         Err(error) => {
             error!("Initial client packet construction failed: {}", error);
             return Err(cleanup_client_startup_failure(
+                &shutdown,
+                &socket,
                 &mut conn,
                 &stealth_runtime,
                 kill_switch.as_ref(),
@@ -488,6 +501,8 @@ pub(super) async fn run_client(
         Err(error) => {
             error!("Initial client handshake send failed: {}", error);
             return Err(cleanup_client_startup_failure(
+                &shutdown,
+                &socket,
                 &mut conn,
                 &stealth_runtime,
                 kill_switch.as_ref(),
@@ -512,7 +527,16 @@ pub(super) async fn run_client(
     }
 
     let assignment = if tun_enable {
-        match negotiate_standalone_assignment(&mut conn, &socket, &mut buf, &mut out, 1).await {
+        let negotiated = tokio::select! {
+            biased;
+            () = &mut shutdown_signal => Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "shutdown requested during the login",
+            )),
+            negotiated =
+                negotiate_standalone_assignment(&mut conn, &socket, &mut buf, &mut out, 1) => negotiated,
+        };
+        match negotiated {
             Ok(assignment) => {
                 info!(
                     "Accepted authenticated client assignment: session_id={} generation={} mode={:?} ipv4={:?} ipv6={:?} mtu={} dns_servers={:?}",
@@ -529,6 +553,8 @@ pub(super) async fn run_client(
             Err(error) => {
                 error!("Standalone client assignment negotiation failed: {error}");
                 return Err(cleanup_client_startup_failure(
+                    &shutdown,
+                    &socket,
                     &mut conn,
                     &stealth_runtime,
                     kill_switch.as_ref(),
@@ -565,10 +591,6 @@ pub(super) async fn run_client(
 
     // Optional TUN bridging setup
     let tun_notify = Arc::new(tokio::sync::Notify::new());
-    // From here on the host's routes and DNS change, so a signal has to unwind
-    // them instead of ending the process.
-    let shutdown_signal = wait_shutdown_signal();
-    tokio::pin!(shutdown_signal);
     let mut client_routes: Option<quicfuscate::implementations::client::ClientRoutes> = None;
     let tun_batch = Arc::new(quicfuscate::interface::TunWriteBatch::default());
     #[allow(clippy::type_complexity)]
@@ -864,6 +886,8 @@ pub(super) async fn run_client(
         Err(error) => {
             error!("Standalone client TUN activation failed: {error}");
             return Err(cleanup_client_startup_failure(
+                &shutdown,
+                &socket,
                 &mut conn,
                 &stealth_runtime,
                 kill_switch.as_ref(),

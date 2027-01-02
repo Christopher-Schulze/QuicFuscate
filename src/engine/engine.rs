@@ -21,6 +21,7 @@ use crate::implementations::server::{
     metrics::Metrics, normalize_runtime_optimize_config, AdminAction, PreparedStandaloneLaunch,
     ServerRuntime,
 };
+use crate::implementations::service_shutdown::ServiceShutdown;
 use qf_memory_lock::MemoryLockPolicy;
 use tokio::runtime::Builder as TokioRuntimeBuilder;
 
@@ -87,6 +88,8 @@ pub struct QuicFuscateEngine {
     start_time: Option<Instant>,
     /// Kill switch (client mode, optional)
     kill_switch: Option<Arc<KillSwitch>>,
+    /// Ends a dial from another thread.
+    dial_stop: Arc<ServiceShutdown>,
 }
 
 impl QuicFuscateEngine {
@@ -152,9 +155,16 @@ impl QuicFuscateEngine {
             server_metrics: None,
             start_time: None,
             kill_switch: None,
+            dial_stop: Arc::new(ServiceShutdown::default()),
         };
 
         Ok(engine)
+    }
+
+    /// Handle that ends a running [`Self::connect`] with an error, and every later one of this engine. The engine is
+    /// borrowed while it dials, so whoever may want to stop it takes the handle before.
+    pub fn dial_stop(&self) -> Arc<ServiceShutdown> {
+        Arc::clone(&self.dial_stop)
     }
 
     /// Get the current engine state.
@@ -327,6 +337,7 @@ impl QuicFuscateEngine {
                 EngineMode::Client => {
                     let mut runtime =
                         ClientRuntime::new_with_clock(self.config.clone(), self.clock.clone())?;
+                    runtime.stop_dials_with(Arc::clone(&self.dial_stop));
                     runtime.start()?;
                     self.client_runtime = Some(runtime);
                     Ok(())

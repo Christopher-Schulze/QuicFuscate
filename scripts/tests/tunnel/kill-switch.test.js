@@ -1,8 +1,9 @@
 // Fail-closed firewall of the client. The server host stays reachable the whole time, so any gap would show on the link.
 import { expect, test } from "bun:test";
 import { symlinkSync } from "node:fs";
+import { directConfig } from "../../tooling/circuit.js";
 import { executable, waitFor } from "../../tooling/product.js";
-import { clientSubnet, INTERNET, outsideTunnel, PORT, SERVER_ADDRESS, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
+import { clientSubnet, INTERNET, outsideTunnel, PORT, qkeyParts, SERVER_ADDRESS, TUN, TUNNEL, withNetwork } from "../../tooling/netns.js";
 
 const HEARTBEAT = 5000;
 const LINK = clientSubnet(1);
@@ -59,6 +60,33 @@ test("nothing leaves outside the tunnel while connected, after a lost server and
   expect(await client.succeeds(["nft", "list", "chain", "inet", "foreign", "kept"])).toBe(true);
   for (const host of outside) expect(await client.reaches(host)).toBe(true);
 }, { faults: true }));
+
+// Whoever stops a client wants the network back, also before the tunnel exists. Only a failure keeps it closed.
+test.each(["one server", "a circuit"])("a stop while the client still waits for %s leaves nothing behind", (kind) => withNetwork(async (net) => {
+  const { server, client } = await net.standard();
+  const before = await client.hostState();
+  const vpn = await net.startServer(server);
+  const qkey = await vpn.issueQKey();
+  const isCircuit = kind === "a circuit";
+  // It keeps its socket but never answers.
+  vpn.process.child.kill("SIGSTOP");
+  const { id, token } = qkeyParts(qkey);
+  const owned = isCircuit
+    ? client.start([executable(), "client", "--remote", `${SERVER_ADDRESS}:${PORT}`, "--config", directConfig(net, client, { host: SERVER_ADDRESS, id, browser: "chrome", os: "windows" }), "--kill-switch"], { QF_HOP: token })
+    : net.startClient(client, qkey, { args: ["--kill-switch"] }).process;
+  await waitFor("closed network", async () => (await client.rules("quicfuscate_ks")).includes("policy drop"), { needs: [owned] });
+  const waiting = isCircuit ? "QUIC connection established to" : "Sent initial client packet";
+  await waitFor("first packet", () => owned.output.includes(waiting), { needs: [owned] });
+  expect(await client.reaches(SERVER_ADDRESS)).toBe(false);
+  const asked = performance.now();
+  owned.child.kill("SIGTERM");
+  expect(await owned.waitForExit()).not.toBe(0);
+  expect(performance.now() - asked).toBeLessThan(3000);
+  expect(await client.rules("quicfuscate_ks")).toBe("");
+  expect(await client.hostState()).toEqual(before);
+  expect(await client.reaches(SERVER_ADDRESS)).toBe(true);
+  vpn.process.child.kill("SIGCONT");
+}));
 
 test("the iptables backend applies the same policy and an ordered end removes it", () => withNetwork(async (net) => {
   const config = '[security.firewall]\nbackend = "iptables"\n';

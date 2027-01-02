@@ -440,10 +440,10 @@ sudo quicfuscate client \
 - The client accepts IPv4 and IPv6 address, prefix, MTU and DNS servers only from the authenticated server assignment. `--tun-ip`, `--tun-netmask`, `--tun-ip6`, `--tun-prefix6` and `--tun-mtu` are rejected with `client --tun`.
 - Configuration, URL, CA file and QKey errors stop the client before a tunnel opens. The first datagram must be built and accepted by the socket within 10 seconds, otherwise startup fails and is cleaned up.
 - The tunnel counts as connected only when QUIC is established, the TUN device is open and the server has accepted the tunnel request. Routes, DNS and the connected firewall policy are activated then.
-- SIGINT and SIGTERM close the connection, restore routes and DNS, stop the workers and remove the kill switch. Any other end is an error exit. If the kill switch is active, it then stays in block mode.
+- SIGINT and SIGTERM close the connection, restore routes and DNS, stop the workers and remove the kill switch. This also holds while the client still connects. Any other end is an error exit. If the kill switch is active, it then stays in block mode.
 - With `connection.outer_hop = "masque"` or a `[circuit]` section in `--config`, the CLI hands over to the engine runtime. That path takes its connection from the file and ignores flags such as `--remote` and `--qkey`. The stealth flags, `--kill-switch` and `--heartbeat-timeout-ms` apply there too.
 
-The engine runtime (`QuicFuscateEngine`) is also used by the desktop app and by embedding programs. It owns memory pool, stealth manager, FEC, I/O driver, TUN and optional kill switch as one unit. A failed step rolls back everything opened before. Failed cleanup keeps ownership for a retry, and the engine does not report `Stopped` in between.
+The engine runtime (`QuicFuscateEngine`) is also used by the desktop app and by embedding programs. It owns memory pool, stealth manager, FEC, I/O driver, TUN and optional kill switch as one unit. `connect()` blocks its caller, `dial_stop()` gives a handle that ends it from another thread. A failed step rolls back everything opened before. Failed cleanup keeps ownership for a retry, and the engine does not report `Stopped` in between.
 
 ### Server Quick Start
 

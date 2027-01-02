@@ -8,6 +8,7 @@ use quicfuscate::engine::{
 use quicfuscate::error::ConnectionError;
 use quicfuscate::fec::FecConfig;
 use quicfuscate::implementations::server::ServerRuntime;
+use quicfuscate::implementations::service_shutdown::ServiceShutdown;
 use quicfuscate::optimize::OptimizationManager;
 use quicfuscate::optimize::OptimizeConfig;
 #[cfg(unix)]
@@ -102,33 +103,34 @@ impl ClientIoDiagnostics {
     }
 }
 
-/// Wait for a shutdown signal (SIGINT/SIGTERM on Unix, Ctrl+C on Windows).
-async fn wait_shutdown_signal() {
+/// Listen for SIGINT and SIGTERM, on Windows for Ctrl+C. From this call on they no longer end the process, so whoever
+/// changes the host listens first and undoes the change when a shutdown is requested.
+fn listen_for_shutdown() -> std::io::Result<Arc<ServiceShutdown>> {
+    let shutdown = Arc::new(ServiceShutdown::default());
+    let request = Arc::clone(&shutdown);
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("Failed to install SIGTERM handler: {}, falling back to ctrl_c only", e);
-                let _ = tokio::signal::ctrl_c().await;
-                return;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = interrupt.recv() => info!("SIGINT received"),
+                _ = terminate.recv() => info!("SIGTERM received"),
             }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                info!("SIGINT received");
-            }
-            _ = sigterm.recv() => {
-                info!("SIGTERM received");
-            }
-        }
+            request.request();
+        });
     }
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
-        info!("Shutdown signal received");
+        let mut interrupt = tokio::signal::windows::ctrl_c()?;
+        tokio::spawn(async move {
+            interrupt.recv().await;
+            info!("Shutdown signal received");
+            request.request();
+        });
     }
+    Ok(shutdown)
 }
 
 #[cfg(unix)]
