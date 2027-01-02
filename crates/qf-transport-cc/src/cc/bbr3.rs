@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    configured_min_rtt_window_with_snapshot, delivery_rate::DeliveryRate, rate_window,
+    configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, rate_window,
     rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, SendUse,
     ACK_ROOM_PACKETS, MIN_RATE_WINDOW,
 };
@@ -28,10 +28,6 @@ const STARTUP_PACING_GAIN: f64 = 2.77;
 
 /// Default pacing gain cycle (standard BBR3 - no stealth shaping).
 const PROBE_BW_GAINS: [f64; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
-
-/// Fewest packets in a flight that measures the path. Fewer fill at most two acknowledgements, and the receiver holds
-/// the second one back.
-const FLIGHT_PACKETS: usize = 2 * ACK_ROOM_PACKETS + 1;
 
 /// Fewest packets that give a usable loss share.
 const LOSS_SAMPLE_PACKETS: usize = 32;
@@ -134,10 +130,7 @@ pub struct Bbr3 {
     /// is taken over a whole window, never per ACK frame.
     rate_window_acked: u64,
     rate_window: Duration,
-    flights: DeliveryRate,
-    /// The fastest flight since the last measurement. The first acknowledgement of a clump lacks the rest of it, the last
-    /// one has all.
-    flight_rate: Option<u64>,
+    flights: FlightLimit,
     app_limited: u64,
     round_count: u64,
     round_start: bool,
@@ -231,8 +224,7 @@ impl Bbr3 {
             delivered_time: now,
             rate_window_acked: 0,
             rate_window: MIN_RATE_WINDOW,
-            flights: DeliveryRate::new(now),
-            flight_rate: None,
+            flights: FlightLimit::new(now),
             app_limited: 0,
             round_count: 0,
             round_start: false,
@@ -278,9 +270,7 @@ impl Bbr3 {
         let delivery_rate = if window_elapsed >= self.rate_window {
             let rate =
                 (self.rate_window_acked as f64 / window_elapsed.as_secs_f64()).max(0.0) as u64;
-            // A short window takes a clump of acknowledgements for bandwidth. No flight was that fast. The little more
-            // covers what a fast path hides between two readings of the clock.
-            let rate = self.flight_rate.take().map_or(rate, |most| rate.min(most + most / 32));
+            let rate = self.flights.confirm(rate, 0.0);
             self.rate_window_acked = 0;
             self.delivered_time = now;
             self.path_cycle.bandwidth = self.path_cycle.bandwidth.max(rate);
@@ -564,14 +554,7 @@ impl CongestionController for Bbr3 {
     }
 
     fn on_ack_of(&mut self, newest: u64, acked_bytes: usize, now: Instant) {
-        let flight = self.flights.on_acked(
-            newest,
-            acked_bytes,
-            self.min_rtt,
-            FLIGHT_PACKETS * self.mss,
-            now,
-        );
-        self.flight_rate = self.flight_rate.max(flight);
+        self.flights.on_acked(newest, acked_bytes, self.min_rtt, self.mss, now);
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(acked_bytes);
         self.path_cycle.acked = self.path_cycle.acked.saturating_add(acked_bytes);
         self.bbr3_on_ack(acked_bytes, now);
@@ -676,8 +659,7 @@ impl CongestionController for Bbr3 {
             self.delivered = 0;
             self.delivered_time = event.now;
             self.rate_window_acked = 0;
-            self.flights = DeliveryRate::new(event.now);
-            self.flight_rate = None;
+            self.flights = FlightLimit::new(event.now);
             self.app_limited = 0;
             self.round_count = 0;
             self.round_start = false;

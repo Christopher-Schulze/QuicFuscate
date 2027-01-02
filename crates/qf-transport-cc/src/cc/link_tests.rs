@@ -469,14 +469,18 @@ fn model_based_controllers_drain_what_their_probes_leave_behind() {
 /// Measured from one acknowledgement to the next, a clump of them looked like bandwidth. On slow links with a timer of
 /// 10 ms that kept a queue of 30 to 75 ms.
 #[test]
-fn bbr3_takes_no_clump_of_acknowledgements_for_bandwidth() {
-    for (rate, round_trip, most) in
-        [(2.0, 20, 55.0), (5.0, 20, 40.0), (10.0, 20, 35.0), (20.0, 40, 24.0)]
+fn model_based_controllers_take_no_clump_of_acknowledgements_for_bandwidth() {
+    for (algorithm, limits) in
+        [(Algorithm::Bbr2, [55.0, 42.0, 35.0, 36.0]), (Algorithm::Bbr3, [55.0, 40.0, 35.0, 24.0])]
     {
-        let path = Link { clump: Duration::from_millis(10), ..link(round_trip, 1_000.0, 8) };
-        let outcome = path.run(Algorithm::Bbr3, &[steady(rate, 0.0)])[0];
-        let place = format!("{rate} Mbit/s, {round_trip} ms");
-        assert!(outcome.queue_ms < most, "{place}: {outcome:?}");
-        assert!(outcome.used > 0.97, "{place}: {outcome:?}");
+        for ((rate, round_trip), most) in
+            [(2.0, 20), (5.0, 20), (10.0, 20), (20.0, 40)].into_iter().zip(limits)
+        {
+            let path = Link { clump: Duration::from_millis(10), ..link(round_trip, 1_000.0, 8) };
+            let outcome = path.run(algorithm, &[steady(rate, 0.0)])[0];
+            let place = format!("{algorithm:?}, {rate} Mbit/s, {round_trip} ms");
+            assert!(outcome.queue_ms < most, "{place}: {outcome:?}");
+            assert!(outcome.used > 0.97, "{place}: {outcome:?}");
+        }
     }
 }

@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    configured_min_rtt_window_with_snapshot, rate_window, rtt_has_grown, CongestionController,
-    PathChangeEvent, PathChangeKind, QueueWatch, SendUse, ACK_ROOM_PACKETS, MIN_RATE_WINDOW,
+    configured_min_rtt_window_with_snapshot, delivery_rate::FlightLimit, rate_window,
+    rtt_has_grown, CongestionController, PathChangeEvent, PathChangeKind, QueueWatch, SendUse,
+    ACK_ROOM_PACKETS, MIN_RATE_WINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -174,6 +175,7 @@ pub struct Bbr2 {
     /// Bytes acknowledged since `delivered_time`.
     rate_window_acked: u64,
     rate_window: Duration,
+    flights: FlightLimit,
     app_limited: u64,
     // Round counting
     sent_bytes: u64,
@@ -273,6 +275,7 @@ impl Bbr2 {
             delivered_time: now,
             rate_window_acked: 0,
             rate_window: MIN_RATE_WINDOW,
+            flights: FlightLimit::new(now),
             app_limited: 0,
             sent_bytes: 0,
             next_round_sent_bytes: 0,
@@ -615,6 +618,8 @@ impl Bbr2 {
         self.rate_window_acked = self.rate_window_acked.saturating_add(acked_bytes as u64);
         if now.saturating_duration_since(self.delivered_time) >= self.rate_window {
             let delivery_rate = self.compute_delivery_rate(self.rate_window_acked, now);
+            // Lost packets lower the rate that arrives and the one that is sent next, so twice.
+            let delivery_rate = self.flights.confirm(delivery_rate, 2.0 * self.current_loss_rate());
             self.delivered_time = now;
             self.rate_window_acked = 0;
             // A slow sample of a quiet application says nothing about the path.
@@ -679,7 +684,8 @@ impl Bbr2 {
 // ---------------------------------------------------------------------------
 
 impl CongestionController for Bbr2 {
-    fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, _now: Instant) {
+    fn on_packet_sent(&mut self, pkt_num: u64, sent_bytes: usize, now: Instant) {
+        self.flights.on_sent(pkt_num, self.bytes_in_flight == 0, now);
         self.bytes_in_flight = self.bytes_in_flight.saturating_add(sent_bytes);
         self.sent_bytes = self.sent_bytes.saturating_add(sent_bytes as u64);
         self.sent_since_restart = self.sent_since_restart.saturating_add(sent_bytes);
@@ -713,6 +719,11 @@ impl CongestionController for Bbr2 {
     }
 
     fn on_ack(&mut self, acked_bytes: usize, now: Instant) {
+        self.on_ack_of(u64::MAX, acked_bytes, now);
+    }
+
+    fn on_ack_of(&mut self, newest: u64, acked_bytes: usize, now: Instant) {
+        self.flights.on_acked(newest, acked_bytes, self.min_rtt, self.mss, now);
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(acked_bytes);
 
         // Process BBR2 model BEFORE updating delivery timestamp so that
@@ -732,6 +743,7 @@ impl CongestionController for Bbr2 {
     }
 
     fn on_loss_packet(&mut self, packet_num: u64, lost_bytes: usize, _now: Instant) {
+        self.flights.on_lost(lost_bytes);
         self.bytes_in_flight = self.bytes_in_flight.saturating_sub(lost_bytes);
 
         if let Some(ref cb) = self.fec_on_lost {
@@ -815,6 +827,7 @@ impl CongestionController for Bbr2 {
             self.delivered = 0;
             self.delivered_time = event.now;
             self.rate_window_acked = 0;
+            self.flights = FlightLimit::new(event.now);
             self.app_limited = 0;
             self.sent_bytes = 0;
             self.next_round_sent_bytes = 0;

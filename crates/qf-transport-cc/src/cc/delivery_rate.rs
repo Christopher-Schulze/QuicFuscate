@@ -22,8 +22,55 @@ struct Departure {
 /// Most packets that are remembered. A flight of 90 MB has as many.
 const DEPARTURES_MAX: usize = 1 << 16;
 
+/// Fewest packets in a flight that measures the path. Fewer fill at most two acknowledgements, and the receiver holds
+/// the second one back.
+const FLIGHT_PACKETS: usize = 2 * super::ACK_ROOM_PACKETS + 1;
+
+/// Limits what a controller measures between two acknowledgements to what whole flights confirm.
 #[derive(Debug)]
-pub(crate) struct DeliveryRate {
+pub(crate) struct FlightLimit {
+    flights: DeliveryRate,
+    /// The fastest flight since the last measurement. The first acknowledgement of a clump lacks the rest of it, the last
+    /// one has all.
+    fastest: Option<u64>,
+}
+
+impl FlightLimit {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self { flights: DeliveryRate::new(now), fastest: None }
+    }
+
+    pub(crate) fn on_sent(&mut self, number: u64, is_first: bool, now: Instant) {
+        self.flights.on_sent(number, is_first, now);
+    }
+
+    pub(crate) fn on_lost(&mut self, bytes: usize) {
+        self.flights.on_lost(bytes);
+    }
+
+    pub(crate) fn on_acked(
+        &mut self,
+        newest: u64,
+        bytes: usize,
+        min_rtt: Duration,
+        mss: usize,
+        now: Instant,
+    ) {
+        let flight = self.flights.on_acked(newest, bytes, min_rtt, FLIGHT_PACKETS * mss, now);
+        self.fastest = self.fastest.max(flight);
+    }
+
+    /// A short measurement takes a clump of acknowledgements for bandwidth. No flight was that fast. The little more covers
+    /// what a fast path hides between two readings of the clock, and `loss`, for a controller that does not make up for lost
+    /// packets in another way.
+    pub(crate) fn confirm(&mut self, rate: u64, loss: f64) -> u64 {
+        let limit = |most: u64| (most as f64 * (1.0 + 1.0 / 32.0 + loss)) as u64;
+        self.fastest.take().map_or(rate, |most| rate.min(limit(most)))
+    }
+}
+
+#[derive(Debug)]
+struct DeliveryRate {
     departures: VecDeque<Departure>,
     passed: u64,
     answered_at: Option<Instant>,
@@ -31,12 +78,12 @@ pub(crate) struct DeliveryRate {
 }
 
 impl DeliveryRate {
-    pub(crate) fn new(now: Instant) -> Self {
+    fn new(now: Instant) -> Self {
         Self { departures: VecDeque::new(), passed: 0, answered_at: None, flight_began: now }
     }
 
     /// `is_first` if nothing else is on its way.
-    pub(crate) fn on_sent(&mut self, number: u64, is_first: bool, now: Instant) {
+    fn on_sent(&mut self, number: u64, is_first: bool, now: Instant) {
         // Every packet number space counts on its own. Numbers that go back belong to another one.
         if is_first || self.departures.back().is_some_and(|last| last.number >= number) {
             self.departures.clear();
@@ -57,12 +104,12 @@ impl DeliveryRate {
     }
 
     /// A lost packet went through the path as well, unless it found no room, and then the limit is only too generous.
-    pub(crate) fn on_lost(&mut self, bytes: usize) {
+    fn on_lost(&mut self, bytes: usize) {
         self.passed += bytes as u64;
     }
 
     /// Bytes per second over the flight of `newest`, the last packet that this acknowledgement is the first to name.
-    pub(crate) fn on_acked(
+    fn on_acked(
         &mut self,
         newest: u64,
         bytes: usize,
