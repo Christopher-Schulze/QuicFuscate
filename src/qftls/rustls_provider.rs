@@ -191,6 +191,22 @@ fn standard_cipher_suite(
     }
 }
 
+/// Key exchanges of a persona in its captured order (TODO-1047), as far as somebody here can compute them. Groups that
+/// nobody can (P-521 and FFDHE) are dropped, never faked.
+pub(crate) fn key_exchanges(
+    profile: &TlsProfile,
+) -> Vec<&'static dyn rustls::crypto::SupportedKxGroup> {
+    let mut available = rustls::crypto::ring::ALL_KX_GROUPS.to_vec();
+    available.push(super::hybrid_key_exchange::X25519_MLKEM768);
+    profile
+        .groups
+        .iter()
+        .filter_map(|requested| {
+            available.iter().copied().find(|group| u16::from(group.name()) == *requested)
+        })
+        .collect()
+}
+
 fn crypto_provider_for_profile(
     profile: &TlsProfile,
 ) -> Result<rustls::crypto::CryptoProvider, ConnectionError> {
@@ -222,19 +238,7 @@ fn crypto_provider_for_profile(
     }
     provider.cipher_suites = projected;
 
-    // supported_groups/key shares: advertise only groups rustls can mint
-    // real key shares for, in captured persona order (TODO-1047). Groups the
-    // engine offers but nobody here can mint (P-521 and FFDHE) are dropped,
-    // never faked.
-    let mut mintable = provider.kx_groups.clone();
-    mintable.push(super::hybrid_key_exchange::X25519_MLKEM768);
-    let projected_groups: Vec<_> = profile
-        .groups
-        .iter()
-        .filter_map(|requested| {
-            mintable.iter().copied().find(|group| u16::from(group.name()) == *requested)
-        })
-        .collect();
+    let projected_groups = key_exchanges(profile);
     if !projected_groups.is_empty() {
         provider.kx_groups = projected_groups;
     }

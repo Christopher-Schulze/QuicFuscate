@@ -736,6 +736,7 @@ pub(crate) fn create_provider_for_version_with_ca_with_snapshot_and_clock_and_ma
 // ===============================
 
 mod rustls_provider;
+pub(crate) use rustls_provider::key_exchanges;
 
 /// Thin wrapper around the rustls QUIC provider implementing `QuicTlsProvider`.
 pub struct RustlsProvider(rustls_provider::RustlsProviderImpl);

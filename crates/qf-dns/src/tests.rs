@@ -797,8 +797,7 @@ async fn test_doh_client_is_cached_and_shared() {
         listen_port: 53,
         admission: DnsAdmissionConfig::client_default(),
         allow_udp_fallback: true,
-        doh_persona_ciphers: None,
-        doh_browser: None,
+        doh_persona: None,
         doh_addresses: Vec::new(),
         doh_client: Arc::new(parking_lot::Mutex::new(None)),
     };
@@ -906,12 +905,29 @@ async fn test_off_policy_still_attempts_udp_fallback() {
     assert!(after > before, "permitted fallback must attempt a real UDP send");
 }
 
+fn persona(ciphers: &[u16]) -> DohPersona {
+    DohPersona { ciphers: ciphers.to_vec(), key_exchanges: Vec::new(), browser: None }
+}
+
+#[test]
+fn the_key_exchanges_of_the_persona_replace_those_of_the_library() {
+    use rustls::crypto::ring::kx_group::{SECP256R1, X25519};
+    let names = |persona: &DohPersona| -> Vec<_> {
+        let config = forwarding::persona_rustls_config(persona).expect("persona");
+        config.crypto_provider().kx_groups.iter().map(|group| group.name()).collect()
+    };
+    let mut persona = persona(&[0x1301]);
+    assert_eq!(names(&persona).len(), 3);
+    persona.key_exchanges = vec![SECP256R1, X25519];
+    assert_eq!(names(&persona), [rustls::NamedGroup::secp256r1, rustls::NamedGroup::X25519]);
+}
+
 #[test]
 fn test_persona_cipher_list_maps_onto_rustls_provider_order() {
     // The DoH TLS config must install the persona fixture's cipher list in
     // preference order (TODO-1058 acceptance: "DoH TLS cipher list matches
     // the persona fixture"). Firefox order 0x1303-first must survive.
-    let config = forwarding::persona_rustls_config(&[0x1303, 0x1301, 0x1302])
+    let config = forwarding::persona_rustls_config(&persona(&[0x1303, 0x1301, 0x1302]))
         .expect("valid persona cipher list");
     let suites: Vec<rustls::CipherSuite> =
         config.crypto_provider().cipher_suites.iter().map(|suite| suite.suite()).collect();
@@ -928,7 +944,7 @@ fn test_persona_cipher_list_maps_onto_rustls_provider_order() {
 
 #[test]
 fn test_persona_cipher_list_rejects_unmappable_suites() {
-    let result = forwarding::persona_rustls_config(&[0xFFFF, 0x0000]);
+    let result = forwarding::persona_rustls_config(&persona(&[0xFFFF, 0x0000]));
     assert!(matches!(result, Err(DnsProxyError::ConfigError(_))));
 }
 
@@ -946,7 +962,8 @@ fn a_persona_connection_needs_a_server_with_tls_1_3() {
         }
     }
     let answer_of = |version: &'static rustls::SupportedProtocolVersion| {
-        let config = forwarding::persona_rustls_config(&[0x1301, 0x1302, 0x1303]).expect("persona");
+        let config = forwarding::persona_rustls_config(&persona(&[0x1301, 0x1302, 0x1303]))
+            .expect("persona");
         let name = "dns.example".try_into().expect("name");
         let mut client = rustls::ClientConnection::new(config.into(), name).expect("client");
         let mut hello = Vec::new();
@@ -977,7 +994,7 @@ fn test_client_policy_constructor_carries_stealth_flags() {
     )
     .expect("stealth client config");
     assert!(!config.allow_udp_fallback);
-    assert_eq!(config.doh_persona_ciphers, Some(vec![0x1301, 0x1302, 0x1303]));
+    assert_eq!(config.doh_persona.as_ref().expect("persona").ciphers, [0x1301, 0x1302, 0x1303]);
     assert!(config.doh_client_inner(), "persona client must build at prepare time");
 }
 

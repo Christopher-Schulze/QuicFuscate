@@ -18,7 +18,7 @@ use crate::dns::{
     DnsProxyConfig, DnsProxyError, DNS_MESSAGE_MAX_SIZE,
 };
 use crate::time_source::ProtocolClock;
-use qf_dns::DohBrowser;
+use qf_dns::{DohBrowser, DohPersona};
 use qf_engine_types::{EngineConfig, EngineError};
 use qf_stealth::{BrowserProfile, StealthConfig, StealthMode};
 
@@ -45,24 +45,22 @@ impl ClientDnsRuntime {
     /// DoH ClientHello; `off`/`performance` keep plain rustls DoH and may
     /// fall back to cleartext DNS.
     pub fn prepare(stealth: &StealthConfig) -> Result<DnsProxyConfig, EngineError> {
-        let (allow_udp_fallback, persona_ciphers, browser) = stealth_dns_policy(stealth)?;
+        let (allow_udp_fallback, persona) = stealth_dns_policy(stealth)?;
         Self::prepare_endpoint_with_policy(
             &stealth.doh_provider,
             stealth.doh_addresses.clone(),
             allow_udp_fallback,
-            persona_ciphers,
-            browser,
+            persona,
         )
     }
 
     /// Resolve and pin one DoH endpoint under an explicit cleartext policy
-    /// and optional persona cipher list (TODO-1058).
+    /// and optional persona (TODO-1058).
     pub fn prepare_endpoint_with_policy(
         endpoint: &str,
         addresses: Vec<IpAddr>,
         allow_udp_fallback: bool,
-        persona_ciphers: Option<Vec<u16>>,
-        browser: Option<DohBrowser>,
+        persona: Option<DohPersona>,
     ) -> Result<DnsProxyConfig, EngineError> {
         let endpoint = endpoint.trim();
         if endpoint.is_empty() {
@@ -74,8 +72,7 @@ impl ClientDnsRuntime {
             vec![endpoint.to_string()],
             addresses,
             allow_udp_fallback,
-            persona_ciphers,
-            browser,
+            persona,
         )
         .map_err(|error| EngineError::Config(format!("client DNS proxy configuration: {error}")))
     }
@@ -293,20 +290,17 @@ fn redirect_system_resolver(
     Err(EngineError::Internal(format!("client DNS system resolver activation failed: {detail}")))
 }
 
-/// Derive the cleartext-DNS policy and DoH TLS persona cipher list from the
+/// Derive the cleartext-DNS policy and the DoH persona from the
 /// validated stealth configuration (TODO-1058).
 ///
 /// - `off`/`performance`: cleartext UDP fallback stays permitted and no
 ///   persona is claimed — a plain rustls DoH client is the honest shape.
 /// - all stealth modes: UDP/53 is forbidden outright, and the DoH ClientHello
-///   carries the same cipher list the frozen tunnel persona fixture emits
-///   (`profile_from_fingerprint(..).cipher_suites`).
-#[allow(clippy::type_complexity)]
-fn stealth_dns_policy(
-    stealth: &StealthConfig,
-) -> Result<(bool, Option<Vec<u16>>, Option<DohBrowser>), EngineError> {
+///   carries the ciphers and key exchanges of the tunnel persona, so a
+///   recorded name lookup stays closed for as long as the tunnel does.
+fn stealth_dns_policy(stealth: &StealthConfig) -> Result<(bool, Option<DohPersona>), EngineError> {
     if matches!(stealth.mode, StealthMode::Off | StealthMode::Performance) {
-        return Ok((true, None, None));
+        return Ok((true, None));
     }
     let fingerprint =
         crate::stealth::FingerprintProfile::try_new(stealth.initial_browser, stealth.initial_os)
@@ -320,7 +314,8 @@ fn stealth_dns_policy(
         // The system resolves names for Safari, and no request of it was captured.
         BrowserProfile::Safari => None,
     };
-    Ok((false, Some(profile.cipher_suites), browser))
+    let key_exchanges = crate::qftls::key_exchanges(&profile);
+    Ok((false, Some(DohPersona { ciphers: profile.cipher_suites, key_exchanges, browser })))
 }
 
 fn bind_local_socket(runtime: &Handle, address: SocketAddr) -> Result<UdpSocket, EngineError> {
@@ -420,11 +415,16 @@ mod tests {
         ] {
             let mut stealth = StealthConfig { mode: StealthMode::Stealth, ..Default::default() };
             stealth.initial_browser = browser;
-            let (cleartext, ciphers, imitated) = stealth_dns_policy(&stealth).unwrap();
-            assert_eq!((cleartext, imitated), (false, expected));
-            assert!(ciphers.is_some_and(|ciphers| !ciphers.is_empty()));
+            let (cleartext, persona) = stealth_dns_policy(&stealth).unwrap();
+            let persona = persona.expect("persona");
+            assert_eq!((cleartext, persona.browser), (false, expected));
+            assert!(!persona.ciphers.is_empty());
+            // The browsers offer the exchange that also resists quantum computers first, and X25519 behind it.
+            let names: Vec<_> = persona.key_exchanges.iter().map(|group| group.name()).collect();
+            assert!(names
+                .starts_with(&[rustls::NamedGroup::X25519MLKEM768, rustls::NamedGroup::X25519]));
             stealth.mode = StealthMode::Performance;
-            assert_eq!(stealth_dns_policy(&stealth).unwrap(), (true, None, None));
+            assert!(matches!(stealth_dns_policy(&stealth).unwrap(), (true, None)));
         }
     }
 

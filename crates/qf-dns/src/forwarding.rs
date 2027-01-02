@@ -269,6 +269,17 @@ pub enum DohBrowser {
     Firefox,
 }
 
+/// What a DoH connection takes over from the browser of the tunnel.
+#[derive(Clone, Debug)]
+pub struct DohPersona {
+    /// TLS cipher suite IDs in their order, TLS 1.3 only.
+    pub ciphers: Vec<u16>,
+    /// Key exchanges in their order. None keeps those of the TLS library.
+    pub key_exchanges: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    /// Browser whose request headers are sent. Without one no name is sent at all.
+    pub browser: Option<DohBrowser>,
+}
+
 /// Headers that a DoH request carries besides its media types.
 ///
 /// Chromium names itself without a version (`net/dns/dns_http_attempt.cc`), Firefox removes its
@@ -300,8 +311,7 @@ pub(super) fn doh_headers(browser: Option<DohBrowser>) -> reqwest::header::Heade
 /// and HTTP authority, while the connection destination remains stable after
 /// the local resolver becomes active.
 ///
-/// `persona_ciphers` carries the tunnel persona's TLS cipher list (TODO-1058):
-/// the same `cipher_suites` IDs the frozen `TlsProfile` fixture emits, mapped
+/// `persona` carries the ciphers and key exchanges of the tunnel persona, mapped
 /// onto a rustls `ClientConfig` via `use_preconfigured_tls`. `None` keeps the
 /// plain reqwest rustls default. ALPN stays `h2` — the tunnel persona's `h3`
 /// is a QUIC advertisement that no honest TCP-TLS client sends.
@@ -309,8 +319,7 @@ pub fn build_doh_client_for_endpoints(
     endpoints: &[String],
     addresses: &[std::net::IpAddr],
     allow_system_lookup: bool,
-    persona_ciphers: Option<&[u16]>,
-    browser: Option<DohBrowser>,
+    persona: Option<&DohPersona>,
 ) -> Result<reqwest::Client, DnsProxyError> {
     if endpoints.is_empty() {
         return Err(DnsProxyError::ConfigError(
@@ -328,10 +337,10 @@ pub fn build_doh_client_for_endpoints(
         .connect_timeout(std::time::Duration::from_secs(3))
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .default_headers(doh_headers(browser));
+        .default_headers(doh_headers(persona.and_then(|persona| persona.browser)));
 
-    if let Some(ciphers) = persona_ciphers {
-        builder = builder.use_preconfigured_tls(persona_rustls_config(ciphers)?);
+    if let Some(persona) = persona {
+        builder = builder.use_preconfigured_tls(persona_rustls_config(persona)?);
     }
 
     for endpoint in endpoints {
@@ -366,18 +375,19 @@ pub fn build_doh_client_for_endpoints(
         .map_err(|error| DnsProxyError::DohError(format!("HTTP client build failed: {error}")))
 }
 
-/// Build the rustls `ClientConfig` that mirrors the tunnel persona's cipher
-/// list (TODO-1058). The persona fixture only carries TLS 1.3 suites
+/// Build the rustls `ClientConfig` with the ciphers and key exchanges of the
+/// tunnel persona (TODO-1058). The persona fixture only carries TLS 1.3 suites
 /// (0x1301/0x1302/0x1303 in preference order), so the client offers exactly these
 /// and no TLS 1.2. Every public DoH server speaks TLS 1.3. Unknown suite IDs are
 /// skipped; a persona that maps to nothing is a configuration error.
 pub(super) fn persona_rustls_config(
-    ciphers: &[u16],
+    persona: &DohPersona,
 ) -> Result<rustls::ClientConfig, DnsProxyError> {
     use rustls::crypto::ring as ring_provider;
 
     let mut provider = ring_provider::default_provider();
-    let mapped: Vec<rustls::SupportedCipherSuite> = ciphers
+    let mapped: Vec<rustls::SupportedCipherSuite> = persona
+        .ciphers
         .iter()
         .filter_map(|id| match *id {
             0x1301 => Some(rustls::CipherSuite::TLS13_AES_128_GCM_SHA256),
@@ -395,6 +405,9 @@ pub(super) fn persona_rustls_config(
         ));
     }
     provider.cipher_suites = mapped;
+    if !persona.key_exchanges.is_empty() {
+        provider.kx_groups.clone_from(&persona.key_exchanges);
+    }
 
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
