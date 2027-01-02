@@ -1449,11 +1449,13 @@ impl Recovery {
         // 7. Feed the congestion controller and build the outcome. Loss feeds
         //    precede the ACK feed, preserving the previous ordering.
         let mut acked_bytes = 0usize;
+        let mut newest_acked = None;
         let mut cc_accounting_changed = false;
         for pkt in newly_acked {
             if pkt.in_flight {
                 if pkt.path_epoch == self.path_epoch {
                     acked_bytes = acked_bytes.saturating_add(pkt.size);
+                    newest_acked = newest_acked.max(Some(pkt.pn));
                 } else {
                     self.cc.discard_in_flight(pkt.size);
                     cc_accounting_changed = true;
@@ -1482,8 +1484,14 @@ impl Recovery {
         if cc_accounting_changed {
             self.sync_from_cc();
         }
-        if acked_bytes > 0 {
-            self.on_ack(acked_bytes, now);
+        // The handshake spaces count their packets on their own, which the controller cannot tell apart.
+        match newest_acked.filter(|_| space == PacketSpace::Application) {
+            Some(newest) => {
+                self.cc.on_ack_of(newest, acked_bytes, now);
+                self.sync_from_cc();
+            }
+            None if acked_bytes > 0 => self.on_ack(acked_bytes, now),
+            None => {}
         }
         log::trace!("recovery.finish_ack_loss_accounting: space={:?} largest={} newly_acked={} lost={} bytes_in_flight_after={} cwnd={}",
             space, largest_in_frame, outcome.newly_acked.len(), outcome.lost.len(), self.bytes_in_flight, self.cwnd);

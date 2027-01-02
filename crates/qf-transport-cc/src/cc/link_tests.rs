@@ -155,9 +155,10 @@ impl Link {
                         cc.update_rtt_at(sample, now);
                         cc.update_rtt_var(variance);
                     }
+                    let newest = ids.iter().copied().filter(|id| flying.contains_key(id)).max();
                     let acked = ids.iter().filter(|id| flying.remove(id).is_some()).count();
-                    if acked > 0 {
-                        cc.on_ack(acked * PACKET, now);
+                    if let Some(newest) = newest {
+                        cc.on_ack_of(newest, acked * PACKET, now);
                     }
                     let lost: Vec<u64> =
                         flying.range(..largest.saturating_sub(2)).map(|(id, _)| *id).collect();
@@ -462,5 +463,20 @@ fn model_based_controllers_drain_what_their_probes_leave_behind() {
                 }
             }
         }
+    }
+}
+
+/// Measured from one acknowledgement to the next, a clump of them looked like bandwidth. On slow links with a timer of
+/// 10 ms that kept a queue of 30 to 75 ms.
+#[test]
+fn bbr3_takes_no_clump_of_acknowledgements_for_bandwidth() {
+    for (rate, round_trip, most) in
+        [(2.0, 20, 55.0), (5.0, 20, 40.0), (10.0, 20, 35.0), (20.0, 40, 24.0)]
+    {
+        let path = Link { clump: Duration::from_millis(10), ..link(round_trip, 1_000.0, 8) };
+        let outcome = path.run(Algorithm::Bbr3, &[steady(rate, 0.0)])[0];
+        let place = format!("{rate} Mbit/s, {round_trip} ms");
+        assert!(outcome.queue_ms < most, "{place}: {outcome:?}");
+        assert!(outcome.used > 0.97, "{place}: {outcome:?}");
     }
 }

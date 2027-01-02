@@ -6,6 +6,7 @@
 pub mod bbr2;
 pub mod bbr3;
 pub mod cubic;
+mod delivery_rate;
 pub mod reno;
 
 use std::sync::Arc;
@@ -190,6 +191,12 @@ pub trait CongestionController: Send {
     /// Process an ACK: update bandwidth estimate, cwnd, pacing rate.
     fn on_ack(&mut self, acked_bytes: usize, now: Instant);
 
+    /// Process an ACK that names `newest` and no later packet for the first time. Controllers that measure the bandwidth
+    /// override this.
+    fn on_ack_of(&mut self, _newest: u64, acked_bytes: usize, now: Instant) {
+        self.on_ack(acked_bytes, now);
+    }
+
     /// Record a loss event (unknown packet number).
     fn on_loss(&mut self, lost_bytes: usize, now: Instant);
 
@@ -313,6 +320,9 @@ impl CongestionController for CcImpl {
     }
     fn on_ack(&mut self, acked_bytes: usize, now: Instant) {
         cc_dispatch!(self, on_ack, acked_bytes, now);
+    }
+    fn on_ack_of(&mut self, newest: u64, acked_bytes: usize, now: Instant) {
+        cc_dispatch!(self, on_ack_of, newest, acked_bytes, now);
     }
     fn on_loss(&mut self, lost_bytes: usize, now: Instant) {
         cc_dispatch!(self, on_loss, lost_bytes, now);
