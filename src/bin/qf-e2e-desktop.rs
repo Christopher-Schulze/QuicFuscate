@@ -224,7 +224,42 @@ fn held_resources() -> std::io::Result<String> {
     Ok(format!("files={files} threads={threads} kib={}", resident.trim().trim_end_matches(" kB")))
 }
 
+/// Connects with the configuration file `QF_E2E_CONFIG` and changes as often as asked between its two circuits, as the
+/// button of the application does.
+fn rotate_repeatedly(path: &str, changes: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut next = EngineConfig::from_file(path)?;
+    let mut engine = QuicFuscateEngine::new(next.clone())?;
+    engine.start()?;
+    engine.connect()?;
+    println!("connected {}", held_resources()?);
+    for change in 1..=changes {
+        std::thread::sleep(Duration::from_secs(2));
+        std::mem::swap(&mut next.circuit, &mut next.alternate_circuit);
+        let begin = Instant::now();
+        engine.rotate_circuit(next.clone())?;
+        println!(
+            "change {change} ms={} standby={} {}",
+            begin.elapsed().as_millis(),
+            engine.prebuilt_circuit_diagnostics().is_some(),
+            held_resources()?
+        );
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    if let Some(reason) = engine.pending_connection_loss() {
+        return Err(format!("the last circuit was lost: {reason:?}").into());
+    }
+    engine.disconnect()?;
+    engine.stop()?;
+    println!("finished");
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let (Ok(path), Ok(changes)) =
+        (std::env::var("QF_E2E_CONFIG"), std::env::var("QF_E2E_CHANGES"))
+    {
+        return rotate_repeatedly(&path, changes.parse()?);
+    }
     let (qkey_value, timeout_ms, hold_ms, no_tun) = parse_args().map_err(|e| {
         eprintln!("{e}");
         e

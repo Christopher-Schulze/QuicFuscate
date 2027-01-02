@@ -164,7 +164,7 @@ test("builds and reads DNS messages", () => {
 });
 
 test("rejects an unknown test before any work", async () => {
-  await expect(runTunnelTests(["bas"])).rejects.toThrow(/unknown tunnel test: bas[^]*base \| blocked-udp \| clients/);
+  await expect(runTunnelTests(["bas"])).rejects.toThrow(/unknown tunnel test: bas[^]*base \| blocked-udp \| circuit-rotation \| clients/);
 });
 
 test.skipIf(process.platform === "linux")("names the missing platform (Linux runs the tests instead)", async () => {

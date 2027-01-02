@@ -4,6 +4,8 @@ import { SERVER_NAME } from "./product.js";
 
 /** Links from the client to the exit. On each one the server side is host 2. */
 export const CIRCUIT_LINKS = [41, 42, 43].map((part) => ({ v4: `10.${part}.0`, v6: `2001:db8:${part}:` }));
+/** Links of a second circuit that has nothing in common with the first. */
+export const ALTERNATE_LINKS = [51, 52].map((part) => ({ v4: `10.${part}.0`, v6: `2001:db8:${part}:` }));
 /** The exit inside of the tunnel. */
 export const CIRCUIT_EXIT = { v4: `${TUNNEL.v4}.1`, v6: `${TUNNEL.v6}:1` };
 
@@ -27,24 +29,34 @@ export const relayTo = (next) => ({
  * Client configuration of a circuit over these servers, and the login tokens it refers to.
  * @param {import("./netns.js").Network} net @param {import("./netns.js").Node} client
  * @param {import("./netns.js").TunnelServer[]} servers @param {string} [exitName] name that the certificate of the exit must have
+ * @param {import("./netns.js").TunnelServer[]} [alternate] servers on `ALTERNATE_LINKS` that stand by
  */
-export async function circuit(net, client, servers, exitName = SERVER_NAME) {
+export async function circuit(net, client, servers, exitName = SERVER_NAME, alternate = []) {
   /** @type {Record<string, string>} */
   const tokens = {};
   let hops = "";
-  for (const [index, server] of servers.entries()) {
+  const all = [...servers.map((server, index) => ({ server, link: CIRCUIT_LINKS[index], table: "circuit" })),
+    ...alternate.map((server, index) => ({ server, link: ALTERNATE_LINKS[index], table: "alternate_circuit" }))];
+  for (const [index, { server, link, table }] of all.entries()) {
     const { id, token } = qkeyParts(await server.issueQKey());
+    const isExit = server === servers.at(-1) || server === alternate.at(-1);
     tokens[`QF_HOP_${index}`] = token;
+    if (server === alternate[0]) hops += `
+[alternate_circuit]
+max_hops = ${alternate.length}
+max_parallel_circuits = 2
+allow_single_hop_fallback = false
+`;
     hops += `
-[[circuit.hops]]
+[[${table}.hops]]
 label = "${server.node.name}"
-endpoint = "${CIRCUIT_LINKS[index].v4}.2:${PORT}"
-sni = "${server === servers.at(-1) ? exitName : SERVER_NAME}"
+endpoint = "${link.v4}.2:${PORT}"
+sni = "${isExit ? exitName : SERVER_NAME}"
 verify_peer = true
 ca_file = "${net.path("ca.crt")}"
 qkey_id = "${id}"
 qkey_token_ref = "env:QF_HOP_${index}"
-role = "${server === servers.at(-1) ? "exit" : "relay"}"
+role = "${isExit ? "exit" : "relay"}"
 connect_timeout_ms = 30000
 `;
   }

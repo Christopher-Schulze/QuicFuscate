@@ -382,6 +382,17 @@ export class Node {
     return parsePing((await this.run(["ping", "-n", "-c", String(count + 5), "-i", String(interval), "-W", "3", "-I", TUN, ...options, host], { timeout: 60_000, allowFailure: true })).output, count);
   }
 
+  /** Echo requests through the tunnel until another process ends. @param {string} host @param {OwnedProcess} owner @param {number} interval in seconds */
+  async pingUntil(host, owner, interval) {
+    const ping = this.start(["ping", "-n", "-i", String(interval), "-W", "1", "-I", TUN, host]);
+    await waitFor("the end of the observed process", () => owner.output.includes("finished") || owner.ended, { timeout: 90_000, needs: [] });
+    ping.child.kill("SIGINT");
+    await ping.waitForExit();
+    const [, sent, received] = /^(\d+) packets transmitted, (\d+) received/m.exec(ping.output) ?? [];
+    if (!sent) throw new Error(`unreadable ping output: ${ping.tail()}`);
+    return { sent: Number(sent), loss: 1 - Number(received) / Number(sent) };
+  }
+
   /** Whether one echo request gets an answer. @param {string} host @param {string[]} [options] */
   async reaches(host, options = []) {
     // Asks again right away within the same second, because the first packets of a new tunnel may be lost.
