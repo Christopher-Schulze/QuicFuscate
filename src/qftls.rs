@@ -479,6 +479,11 @@ pub trait QuicTlsKeyInstaller: Send + Sync {
     ) -> Result<(), ConnectionError>;
 }
 
+/// Start and end of a ClientHello, each with its offset.
+pub type HelloEnds = [(u64, Vec<u8>); 2];
+/// Names the lengths of both ends for a complete ClientHello, or nothing if it stays in one piece.
+pub type HelloSplit<'a> = dyn FnMut(&[u8]) -> Option<(usize, usize)> + 'a;
+
 pub trait QuicTlsProvider: Send + Sync {
     /// Configure with profile
     fn configure(&mut self, profile: &TlsProfile) -> Result<(), ConnectionError>;
@@ -492,6 +497,11 @@ pub trait QuicTlsProvider: Send + Sync {
         level: Level,
         max_len: usize,
     ) -> Result<Option<(u64, Vec<u8>)>, ConnectionError>;
+    /// Takes the two ends of a ClientHello that has not started to leave. `split` sees all of it and names the lengths.
+    fn take_client_hello_ends(
+        &mut self,
+        split: &mut HelloSplit,
+    ) -> Result<Option<HelloEnds>, ConnectionError>;
     /// CRYPTO bytes at the selected encryption level that were never taken.
     fn unsent_crypto(&self, level: Level) -> &[u8];
     /// Retire an acknowledged CRYPTO range at the selected encryption level.
@@ -874,6 +884,12 @@ impl QuicTlsProvider for RustlsProvider {
         max_len: usize,
     ) -> Result<Option<(u64, Vec<u8>)>, ConnectionError> {
         self.0.next_crypto_frame(level, max_len)
+    }
+    fn take_client_hello_ends(
+        &mut self,
+        split: &mut HelloSplit,
+    ) -> Result<Option<HelloEnds>, ConnectionError> {
+        self.0.take_client_hello_ends(split)
     }
     fn unsent_crypto(&self, level: Level) -> &[u8] {
         self.0.unsent_crypto(level)

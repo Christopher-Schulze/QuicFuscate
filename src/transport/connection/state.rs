@@ -124,6 +124,9 @@ pub struct Connection {
     pub(super) tls_profile: Option<qf_stealth::TlsProfile>,
     /// Where the persona cuts its ClientHello. Found when the message starts to leave, for all of its packets.
     pub(super) client_hello_cut: Option<u64>,
+    /// Both ends of a ClientHello while they are on their way in one packet, as offset and length. They are acknowledged and
+    /// lost together.
+    pub(super) client_hello_ends: Option<[(u64, u64); 2]>,
     /// Immutable environment generation used by all TLS provider rebuilds for this connection.
     pub(super) environment: Arc<crate::env_utils::EnvSnapshot>,
     pub(super) conn_bytes_sent: u64,

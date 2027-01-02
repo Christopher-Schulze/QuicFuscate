@@ -395,7 +395,7 @@ pub fn unprotect_and_decrypt_parsed(
 pub(crate) const MIN_PROTECTED_PACKET_LEN: u64 = (MAX_PKT_NUM_LEN + SAMPLE_LEN) as u64;
 
 /// Widest QUIC varint encoding in bytes.
-const MAX_VARINT_LEN: usize = 8;
+pub(crate) const MAX_VARINT_LEN: usize = 8;
 
 /// Wire length of the long-header prefix for `h`: first byte, version,
 /// connection IDs and - for Initial packets - the token varint plus token

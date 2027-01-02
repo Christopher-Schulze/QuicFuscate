@@ -1610,6 +1610,14 @@ impl super::QuicTlsProvider for RustlsProviderImpl {
         self.flush_handshake_io()?;
         self.crypto_stream_mut(level).next_crypto_frame(max_len)
     }
+    fn take_client_hello_ends(
+        &mut self,
+        split: &mut super::HelloSplit,
+    ) -> Result<Option<super::HelloEnds>, ConnectionError> {
+        self.flush_handshake_io()?;
+        let stream = &mut self.crypto_initial;
+        Ok(split(stream.unsent()).and_then(|(head, tail)| stream.take_ends(head, tail)))
+    }
     fn unsent_crypto(&self, level: Level) -> &[u8] {
         match level {
             Level::Initial => self.crypto_initial.unsent(),

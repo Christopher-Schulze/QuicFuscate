@@ -337,7 +337,14 @@ impl Connection {
                     let crypto = self.crypto.read();
                     packet::preflight_outgoing_packet_keys(&crypto, pkt_ty, pn)?;
                 }
-                let crypto_frame = self.next_crypto_frame(lvl, max_len)?;
+                let starts =
+                    matches!(pkt_ty, PacketType::Initial) && self.client_hello_cut.is_none();
+                let room = self.initial_frame_room(header_reserve, pn_len, out.len());
+                let (crypto_frame, tail) = match starts.then(|| self.take_client_hello_ends(room)) {
+                    Some(Ok(Some([head, tail]))) => (Some(head), Some(tail)),
+                    Some(Err(error)) => return Err(error),
+                    _ => (self.next_crypto_frame(lvl, max_len)?, None),
+                };
                 let probe_pos = self
                     .pending_probe_spaces
                     .iter()
@@ -358,7 +365,7 @@ impl Connection {
                 let sealed = self.seal_handshake_flight(
                     &mut base_hdr,
                     (pn, pn_len),
-                    crypto_frame,
+                    crypto_frame.into_iter().chain(tail).collect(),
                     ack_only,
                     now,
                     out,
@@ -1233,6 +1240,32 @@ impl Connection {
         true
     }
 
+    /// The browser whose first packets this client imitates.
+    fn initial_persona(
+        &self,
+    ) -> Option<&'static qf_stealth::transport_params::TransportParamFixture> {
+        self.tls_profile.as_ref().filter(|_| !self.is_server).map(|profile| {
+            qf_stealth::transport_params::transport_param_fixture(
+                qf_stealth::EngineFamily::from_browser(profile.browser),
+            )
+        })
+    }
+
+    /// Size of an Initial packet. RFC 9000 section 14.1 wants at least 1200 bytes. Everybody can open these packets, so a
+    /// persona also uses the size and the frames of its browser.
+    fn initial_packet_len(&self, out_len: usize) -> usize {
+        self.initial_persona().map_or(MIN_CLIENT_INITIAL_LEN, |fixture| {
+            fixture.initial_datagram_len().min(out_len).max(MIN_CLIENT_INITIAL_LEN)
+        })
+    }
+
+    /// Space for more frames in an Initial packet that is written up to `off`, behind the longest possible header. The real
+    /// one has a length of two bytes and a packet number of `pn_len`.
+    fn initial_frame_room(&self, off: usize, pn_len: usize, out_len: usize) -> usize {
+        let spare = packet::MAX_VARINT_LEN - 2 + packet::MAX_PKT_NUM_LEN - pn_len;
+        (self.initial_packet_len(out_len) + spare).saturating_sub(off + 16)
+    }
+
     /// Write and seal one Initial or Handshake packet without changing any state.
     /// Returns its length and whether it carries an ACK, or `None` if it would be
     /// empty because the pending ACK does not fit.
@@ -1240,28 +1273,15 @@ impl Connection {
         &self,
         header: &mut packet::Header,
         (pn, pn_len): (u64, usize),
-        crypto_frame: Option<(u64, Vec<u8>)>,
+        crypto: Vec<(u64, Vec<u8>)>,
         ack_only: bool,
         now: std::time::Instant,
         out: &mut [u8],
     ) -> Result<Option<(usize, bool)>, crate::error::ConnectionError> {
         let is_initial = matches!(header.ty, PacketType::Initial);
         let header_reserve = packet::long_header_reserve(header)?;
-        // RFC 9000 section 14.1 wants at least 1200 bytes. Everybody can open these packets, so a persona also uses the
-        // size and the frames of its browser.
-        let persona =
-            self.tls_profile.as_ref().filter(|_| is_initial && !self.is_server).map(|profile| {
-                qf_stealth::transport_params::transport_param_fixture(
-                    qf_stealth::EngineFamily::from_browser(profile.browser),
-                )
-            });
-        let min_packet_len = match persona {
-            _ if !is_initial => 0,
-            Some(fixture) => {
-                fixture.initial_datagram_len().clamp(MIN_CLIENT_INITIAL_LEN, out.len())
-            }
-            None => MIN_CLIENT_INITIAL_LEN,
-        };
+        let persona = self.initial_persona().filter(|_| is_initial);
+        let min_packet_len = if is_initial { self.initial_packet_len(out.len()) } else { 0 };
         let mut off = header_reserve;
         let mut wrote_ack = false;
         if let Some((ack_delay, ack_ranges)) = self.pkt_spaces[usize::from(!is_initial)]
@@ -1277,20 +1297,25 @@ impl Connection {
             return Ok(None);
         }
         if !ack_only {
-            let (offset, data) = crypto_frame.unwrap_or_default();
-            let pieces = if data.is_empty() {
+            let parts: Vec<_> =
+                crypto.iter().map(|(offset, data)| *offset..*offset + data.len() as u64).collect();
+            let pieces = if parts.is_empty() {
                 vec![InitialPiece::Ping]
             } else {
                 let layout = persona.map(|fixture| fixture.initial_layout()).unwrap_or_default();
-                let room = min_packet_len.saturating_sub(off + 16);
-                layout.arrange(&data, offset, self.client_hello_cut, room, &mut ::rand::rng())
+                let room = self.initial_frame_room(off, pn_len, out.len());
+                layout.arrange(&parts, self.client_hello_cut, room, &mut ::rand::rng())
             };
             for piece in pieces {
                 let frame = match piece {
-                    InitialPiece::Crypto(part) => Frame::Crypto {
-                        offset: offset + part.start as u64,
-                        data: Cow::Borrowed(&data[part]),
-                    },
+                    InitialPiece::Crypto(part) => {
+                        let (offset, data) = crypto
+                            .iter()
+                            .rfind(|(offset, _)| *offset <= part.start)
+                            .ok_or(crate::error::ConnectionError::InvalidState)?;
+                        let range = (part.start - offset) as usize..(part.end - offset) as usize;
+                        Frame::Crypto { offset: part.start, data: Cow::Borrowed(&data[range]) }
+                    }
                     InitialPiece::Ping => Frame::Ping { mtu_probe: None },
                     InitialPiece::Padding(len) => Frame::Padding { len },
                 };

@@ -415,12 +415,28 @@ impl Connection {
         }
     }
 
+    /// The other end of a ClientHello, if this range is its start and both are still on their way. Only once: a start that is
+    /// sent again travels alone.
+    fn take_client_hello_tail(
+        &mut self,
+        space: recovery::PacketSpace,
+        range: (u64, u64),
+    ) -> Option<(u64, u64)> {
+        let [_, tail] = self
+            .client_hello_ends
+            .take_if(|[head, _]| space == recovery::PacketSpace::Initial && *head == range)?;
+        Some(tail)
+    }
+
     pub(super) fn ack_crypto_range(
         &mut self,
         space: recovery::PacketSpace,
         offset: u64,
         length: u64,
     ) -> Result<(), crate::error::ConnectionError> {
+        if let Some((offset, length)) = self.take_client_hello_tail(space, (offset, length)) {
+            self.ack_crypto_range(space, offset, length)?;
+        }
         if let Some(provider) = &mut self.tls_provider {
             return provider.ack_crypto(Self::encryption_level_for_space(space), offset, length);
         }
@@ -439,6 +455,9 @@ impl Connection {
         offset: u64,
         length: u64,
     ) -> Result<(), crate::error::ConnectionError> {
+        if let Some((offset, length)) = self.take_client_hello_tail(space, (offset, length)) {
+            self.requeue_crypto_range(space, offset, length)?;
+        }
         if let Some(provider) = &mut self.tls_provider {
             return provider.requeue_crypto(
                 Self::encryption_level_for_space(space),
@@ -459,6 +478,9 @@ impl Connection {
         &mut self,
         space: recovery::PacketSpace,
     ) {
+        if space == recovery::PacketSpace::Initial {
+            self.client_hello_ends = None;
+        }
         if let Some(provider) = &mut self.tls_provider {
             provider.requeue_all_crypto(Self::encryption_level_for_space(space));
             return;
@@ -470,6 +492,25 @@ impl Connection {
             recovery::PacketSpace::Application => &mut crypto.crypto_application,
         };
         stream.requeue_all_unacked();
+    }
+
+    /// Both ends of the ClientHello for the first packet, if the browser sends them ahead of the middle. `room` is the space
+    /// for frames in that packet.
+    pub(in crate::transport::connection) fn take_client_hello_ends(
+        &mut self,
+        room: usize,
+    ) -> Result<Option<crate::qftls::HelloEnds>, crate::error::ConnectionError> {
+        let Some(profile) = self.tls_profile.as_ref().filter(|_| !self.is_server) else {
+            return Ok(None);
+        };
+        let Some(provider) = &mut self.tls_provider else { return Ok(None) };
+        let family = qf_stealth::EngineFamily::from_browser(profile.browser);
+        let layout = qf_stealth::transport_params::transport_param_fixture(family).initial_layout();
+        let ends = provider
+            .take_client_hello_ends(&mut |hello| layout.ends_of(hello, room, &mut ::rand::rng()))?;
+        self.client_hello_ends =
+            ends.as_ref().map(|ends| ends.each_ref().map(|(at, data)| (*at, data.len() as u64)));
+        Ok(ends)
     }
 
     pub(crate) fn next_crypto_frame(
@@ -543,6 +584,7 @@ impl Connection {
         super::super::rand::rand_bytes(&mut dcid);
         // New IDs, as long as before.
         self.client_hello_cut = None;
+        self.client_hello_ends = None;
         self.scid = ConnectionId::from_ref(&scid[..self.scid.as_ref().len()]);
         self.initial_dcid = ConnectionId::from_ref(&dcid[..self.initial_dcid.as_ref().len()]);
         self.original_dcid = self.initial_dcid;

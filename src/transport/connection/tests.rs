@@ -1191,6 +1191,46 @@ fn live_v1_and_v2_retry_recover_after_a_lost_post_retry_initial() {
     }
 }
 
+/// The first packet carries the start and the end of the ClientHello, the next one its middle.
+#[test]
+fn a_client_hello_survives_the_loss_of_any_of_its_packets() {
+    for browser in [qf_stealth::BrowserProfile::Chrome, qf_stealth::BrowserProfile::Firefox] {
+        for lost in 1..=2 {
+            let mut config = Config::new_with_version(PROTOCOL_VERSION).unwrap();
+            config.verify_peer = false;
+            let (local, peer) =
+                ("127.0.0.1:29101".parse().unwrap(), "127.0.0.1:29102".parse().unwrap());
+            let mut client =
+                Connection::new_client(b"version-client-scid", local, peer, config).unwrap();
+            client.set_initial_dcid(ConnectionId::from_ref(b"version-original"));
+            client.set_environment_snapshot(std::sync::Arc::default());
+            client.enable_tls("lost-hello-test").unwrap();
+            let mut profile = crate::qftls::TlsProfile::chrome_130();
+            profile.browser = browser;
+            profile.timing_jitter = None;
+            profile.groups.insert(0, 0x11ec);
+            profile.groups.dedup();
+            client.configure_tls(&profile, "localhost").unwrap();
+            let mut packet = [0u8; 4096];
+            client.send(&mut packet).expect("both ends");
+            let [(start, head), (end, tail)] = client.client_hello_ends.expect("two parts");
+            assert!(start == 0 && head < end && tail > 0, "{browser:?}");
+            for _ in 1..lost {
+                client.send(&mut packet).expect("the middle");
+            }
+            let deadline = client.recovery_deadline().expect("a lost packet arms recovery");
+            client.on_recovery_timeout(deadline);
+            assert_eq!(client.client_hello_ends, None, "sent again in parts of their own");
+            complete_live_version_handshake(
+                client,
+                b"server-initial-scid",
+                b"version-original",
+                false,
+            );
+        }
+    }
+}
+
 #[test]
 fn live_server_initial_prevents_later_retry_on_both_versions() {
     for version in [PROTOCOL_VERSION, crate::transport::PROTOCOL_VERSION_V2] {

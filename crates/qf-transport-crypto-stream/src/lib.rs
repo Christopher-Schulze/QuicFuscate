@@ -10,6 +10,8 @@ pub struct CryptoStream {
     send_buf: Vec<u8>,
     /// Current send offset.
     send_off: u64,
+    /// The range that [`Self::take_ends`] sent ahead of `send_buf`: its start and its end.
+    sent_ahead: Option<(u64, u64)>,
     /// Sent-but-unacked ranges retained for retransmission.
     unacked: BTreeMap<u64, Vec<u8>>,
     /// Total bytes held in `unacked`.
@@ -58,6 +60,25 @@ impl CryptoStream {
         Ok(())
     }
 
+    /// Takes the first `head` and the last `tail` bytes of a message that has not started to leave. What lies between them
+    /// follows with the next frames. Nothing happens without at least one byte there, or once something was sent.
+    pub fn take_ends(&mut self, head: usize, tail: usize) -> Option<[(u64, Vec<u8>); 2]> {
+        let length = self.send_buf.len();
+        let rest = length.checked_sub(head.checked_add(tail)?)?;
+        if self.send_off != 0 || head == 0 || tail == 0 || rest == 0 {
+            return None;
+        }
+        let tail = self.send_buf.split_off(length - tail);
+        let head: Vec<u8> = self.send_buf.drain(..head).collect();
+        let (middle, start) = (head.len() as u64, (length - tail.len()) as u64);
+        self.send_off = middle;
+        self.sent_ahead = Some((start, length as u64));
+        self.unacked_bytes += head.len() + tail.len();
+        self.unacked.insert(0, head.clone());
+        self.unacked.insert(start, tail.clone());
+        Some([(0, head), (start, tail)])
+    }
+
     /// Gets the next CRYPTO frame to send, up to `max_len` bytes.
     pub fn next_crypto_frame(
         &mut self,
@@ -97,7 +118,8 @@ impl CryptoStream {
         let available = MAX_CRYPTO_BUFFERED_BYTES
             .checked_sub(self.unacked_bytes)
             .ok_or(ConnectionError::InvalidState)?;
-        let len = max_len.min(self.send_buf.len()).min(available);
+        let gap = self.sent_ahead.map_or(usize::MAX, |(start, _)| (start - self.send_off) as usize);
+        let len = max_len.min(self.send_buf.len()).min(available).min(gap);
         if len == 0 {
             return Ok(None);
         }
@@ -106,7 +128,13 @@ impl CryptoStream {
         let retained_bytes =
             self.unacked_bytes.checked_add(len).ok_or(ConnectionError::CryptoBufferExceeded)?;
         let data: Vec<u8> = self.send_buf.drain(..len).collect();
-        self.send_off = next_offset;
+        self.send_off = match self.sent_ahead {
+            Some((start, end)) if start == next_offset => {
+                self.sent_ahead = None;
+                end
+            }
+            _ => next_offset,
+        };
         self.unacked_bytes = retained_bytes;
         self.unacked.insert(offset, data.clone());
         Ok(Some((offset, data)))
@@ -725,5 +753,29 @@ mod tests {
         assert_eq!(stream.recv_buf.len(), 1_023);
         stream.recv(2_049, vec![0x5A]).expect("released interval slot permits new range");
         assert_eq!(stream.recv_buf.len(), 1_024);
+    }
+
+    #[test]
+    fn the_ends_of_a_message_can_leave_before_its_middle() {
+        let mut stream = CryptoStream::new();
+        stream.send(b"abcdefgh").expect("queue");
+        for (head, tail) in [(0, 3), (3, 0), (4, 4), (9, 1), (usize::MAX, 1)] {
+            assert_eq!(stream.take_ends(head, tail), None);
+        }
+        let ends = [(0, b"ab".to_vec()), (5, b"fgh".to_vec())];
+        assert_eq!(stream.take_ends(2, 3), Some(ends));
+        assert!(stream.has_pending_send());
+        assert_eq!(stream.take_ends(1, 1), None);
+        // Later data goes behind the message, not into the gap.
+        stream.send(b"ij").expect("queue");
+        assert_eq!(stream.next_crypto_frame(2), Ok(Some((2, b"cd".to_vec()))));
+        assert_eq!(stream.next_crypto_frame(9), Ok(Some((4, b"e".to_vec()))));
+        assert_eq!(stream.next_crypto_frame(9), Ok(Some((8, b"ij".to_vec()))));
+        assert_eq!(stream.next_crypto_frame(9), Ok(None));
+        // Each part is lost and acknowledged on its own.
+        stream.requeue_crypto(5, 3).expect("lose the end");
+        assert_eq!(stream.next_crypto_frame(9), Ok(Some((5, b"fgh".to_vec()))));
+        stream.ack_crypto(0, 10).expect("acknowledge everything");
+        assert_eq!(stream.unacked_bytes(), 0);
     }
 }

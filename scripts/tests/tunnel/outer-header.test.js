@@ -44,6 +44,8 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     const frames = [];
     /** @type {number[]} */
     const numbers = [];
+    /** @type {[number, number][][]} start and end of every piece, one list per packet */
+    const pieces = [];
     let hello = null;
     for (const { payload } of packets) {
       const initials = openInitials(payload.subarray(8));
@@ -51,6 +53,7 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
       ids.push(...initials.map(({ scid, dcid }) => /** @type {[number, number]} */ ([scid.length / 2, dcid.length / 2])));
       frames.push(...initials.flatMap((initial) => initial.frames));
       numbers.push(...initials.map(({ packetNumber }) => packetNumber));
+      pieces.push(...initials.map((initial) => initial.crypto.map(([from, bytes]) => /** @type {[number, number]} */ ([from, from + bytes.length]))));
       parts.push(...initials.flatMap(({ crypto }) => crypto));
       hello = joinHandshake(parts);
       if (hello) break;
@@ -86,20 +89,28 @@ test.each(["v4", "v6"])("the outer header belongs to the persona over IP%s", (fa
     expect(numbers).toEqual(numbers.map((_, index) => numbers[0] + index));
     if (real.random_first_packet_number) expect(numbers[0]).toBeGreaterThan(0);
     else expect(numbers[0]).toBe(0);
-    const pieces = frames.filter((frame) => frame.startsWith("crypto"));
+    const end = sent.length;
     if (real.initial_layout === "split-name") {
       const middle = (sent.server_name_at ?? 0) + (SERVER_NAME.length >> 1);
-      const ranges = pieces.map((piece) => piece.slice("crypto ".length).split("+").map(Number)).map(([from, length]) => [from, from + length]);
-      // Two packets, and the one with the name holds it in two halves, the later one first.
-      expect(ranges.length).toBe(3);
-      const later = ranges.findIndex(([from]) => from === middle);
-      expect(later).toBeGreaterThanOrEqual(0);
-      expect(ranges[later + 1][1]).toBe(middle);
+      // The first packet has the end and, behind it, the start, one of them with half of the name. The rest follows.
+      const inFirst = end >> 1;
+      const start = middle <= inFirst ? middle : inFirst - (end - middle);
+      const last = end - (inFirst - start);
+      expect(pieces).toEqual([[[last, end], [0, start]], [[start, last]]]);
+      expect([start, last]).toContain(middle);
     } else if (real.initial_layout === "shuffled") {
-      expect(frames.filter((frame) => frame === "ping").length).toBeGreaterThan(0);
+      // The first packet has the start and the end in pieces, the second one what lies between them.
+      const [first, second] = pieces.map((list) => list.sort(([left], [right]) => left - right));
+      expect(pieces.length).toBe(2);
+      expect([first[0][0], first.at(-1)?.[1]]).toEqual([0, end]);
+      const start = second[0][0];
+      expect(start).toBeGreaterThanOrEqual(55);
+      expect(start).toBeLessThanOrEqual(86);
+      expect(first.some(([from]) => from === second.at(-1)?.[1])).toBe(true);
+      expect(frames.filter((frame) => frame === "ping").length).toBeGreaterThanOrEqual(4);
       expect(frames.filter((frame) => frame.startsWith("padding")).length).toBeGreaterThan(0);
     } else {
-      expect(pieces).toEqual([`crypto 0+${sent.length}`]);
+      expect(pieces).toEqual([[[0, end]]]);
     }
     // The kernel of this computer chooses the ID, whatever the persona is: one counter per connected socket.
     if (family === "v4") expect(new Set(packets.slice(1).map(({ id }, index) => (id - packets[index].id) & 0xffff))).toEqual(new Set([1]));
