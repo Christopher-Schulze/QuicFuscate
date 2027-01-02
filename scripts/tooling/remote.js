@@ -89,6 +89,22 @@ const CHECK_CONSUMERS = `QF_WORKSPACE="$base" bun -e '
         }
       }' || conflict consumer`;
 
+// Ends every process of this workspace, except for the shell that holds its lock. Nobody else may use the workspace.
+const STOP_CONSUMERS = `QF_WORKSPACE="$base" QF_KEEP="$$" bun -e '
+      import { readdirSync, readlinkSync, readFileSync } from "node:fs";
+      const base = process.env.QF_WORKSPACE;
+      const own = [process.env.QF_KEEP];
+      const parentOf = (pid) => readFileSync("/proc/" + pid + "/stat", "utf8").split(") ").at(-1).split(" ")[1];
+      for (let pid = String(process.pid); Number(pid) > 1; pid = parentOf(pid)) own.push(pid);
+      const consumers = () => readdirSync("/proc").filter((pid) => /^[0-9]+$/.test(pid) && !own.includes(pid) && ["cwd", "exe", "cmdline"].some((name) => {
+        try { return (name === "cmdline" ? readFileSync("/proc/" + pid + "/cmdline", "utf8") : readlinkSync("/proc/" + pid + "/" + name)).includes(base + "/"); }
+        catch { return false; }
+      }));
+      for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"]) {
+        for (const pid of consumers()) try { process.kill(Number(pid), signal); } catch {}
+        for (let waited = 0; waited < 5000 && consumers().length > 0; waited += 100) await Bun.sleep(100);
+      }'`;
+
 /** @param {Workspace} run */
 export function cleanupScript(run) {
   return [
@@ -135,11 +151,16 @@ export function remoteScript(args, root, run) {
     // would compile the whole workspace again. The build output stays.
     'find "$base/incoming" -mindepth 1 -delete',
     'tar -xf - -C "$base/incoming"',
+    "exec 8<&0",
     'rsync -rlpc --delete --exclude=/target "$base/incoming/" "$base/source/"',
     'cd "$base/source"',
     ...(root ? ['mkdir -p "$owner/privileged"'] : []),
     // Only the inner runner knows when a build ends and full-speed measurement starts.
-    `status=0; ${root ? "sudo -n " : ""}env ${environment} "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 9>&- || status=$?`,
+    `${root ? "sudo -n " : ""}env ${environment} "$(command -v bun)" scripts/qf.js ${args.join(" ")} </dev/null 8<&- 9>&- & runner=$!`,
+    // The caller keeps this input open. Its end means that the caller is gone, and then nobody needs the run any more.
+    `{ cat <&8; ${root ? STOP_CONSUMERS.replace(" bun -e", ' sudo -n --preserve-env=QF_WORKSPACE,QF_KEEP "$(command -v bun)" -e') : STOP_CONSUMERS}; } >/dev/null 2>&1 9>&- & guard=$!`,
+    'status=0; wait "$runner" || status=$?',
+    'kill "$guard" 2>/dev/null || true',
     // What root built belongs to the owner again, so the next run of either kind continues from it.
     ...(root ? ['verify', 'sudo -n find "$base" -xdev -user root -exec chown -h "$(id -u):$(id -g)" {} +'] : []),
     'exit "$status"',
@@ -163,8 +184,20 @@ function workingTreeArchive(files) {
 /** @param {string} host @param {string} script @param {ReturnType<typeof stagedArchive> | ReturnType<typeof workingTreeArchive> | null} archive */
 async function runSsh(host, script, archive) {
   const child = Bun.spawn(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", host, script], {
-    stdin: archive ? archive.stdout : "ignore", stdout: "inherit", stderr: "inherit",
+    stdin: archive ? "pipe" : "ignore", stdout: "inherit", stderr: "inherit",
   });
+  if (archive && child.stdin) {
+    // Stays open until the run is over, also if this process is killed: then it closes, and the host ends the run.
+    try {
+      for await (const chunk of archive.stdout) {
+        child.stdin.write(chunk);
+        await child.stdin.flush();
+      }
+    } catch (error) {
+      // The host refused the workspace. Its exit code tells it.
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EPIPE") throw error;
+    }
+  }
   const exitCode = await child.exited;
   if (archive && (await archive.exited) !== 0) throw new Error("cannot pack the working tree");
   if (exitCode !== 0) throw new CheckFailure([`remote run on ${host} exited with ${exitCode}`]);

@@ -23,6 +23,13 @@ test("keeps every remote path inside the owned directory", () => {
   expect(asRoot).toMatch(/\|\| status=\$\?\n[^]*-user root -exec chown [^\n]*\nexit "\$status"$/);
   expect(script).toMatch(/\|\| status=\$\?\n[^]*exit "\$status"$/);
   expect(script).not.toContain("chown");
+  // The input outlives the transfer. When it ends, the caller is gone and the guard ends the run, as root if root runs it.
+  for (const [text, runner] of [[script, 'bun -e'], [asRoot, 'sudo -n --preserve-env=QF_WORKSPACE,QF_KEEP']]) {
+    expect(text.indexOf("exec 8<&0")).toBeGreaterThan(text.indexOf("tar -xf -"));
+    expect(text).toMatch(/\{ cat <&8; QF_WORKSPACE=[^]*SIGKILL[^]*\} >\/dev\/null 2>&1 9>&- & guard=\$!/);
+    expect(text.slice(text.indexOf("cat <&8"))).toContain(runner);
+    expect(text).toContain('kill "$guard"');
+  }
   expect(() => cleanupScript(run)).toThrow("invalid remote workspace");
   const cleanup = cleanupScript({ ...run, fresh: false });
   expect(cleanup).toContain(`owner="$base/.owner-${run.token.slice(32)}-$identity-$boot"`);
